@@ -1,6 +1,86 @@
-# Anansi Spider
+<div class="anansi-hero">
+  <div class="anansi-badge">
+    <span class="anansi-badge-dot" aria-hidden="true"></span>
+    <span>Go 1.27 · 零依赖核心 · MITNC-1.0</span>
+  </div>
+  <div class="anansi-hero-head">
+    <img src="assets/logo.svg" alt="Anansi Spider" class="anansi-hero-logo" width="42" height="42">
+    <h1 class="anansi-hero-title">Anansi Spider</h1>
+  </div>
+  <p class="anansi-hero-subtitle">
+    高性能分布式 <strong>Go 1.27</strong> 网络爬虫框架，基于零依赖核心 SPI（<code>package anansi</code>）、Mercator 双层调度、两阶段 GCRA + TTL 并发槽限速、M:N 延迟提交屏障与列式批量入库管线构建。
+  </p>
+  <div class="anansi-hero-actions">
+    <a class="anansi-btn anansi-btn-primary" href="#/zh-cn/guide/quickstart">快速开始 &rarr;</a>
+    <a class="anansi-btn anansi-btn-secondary" href="#/zh-cn/architecture">架构设计 v5</a>
+  </div>
+</div>
 
-高性能分布式 **Go 1.27** 网络爬虫框架，基于零依赖核心 SPI（`package anansi`）、Mercator 双层调度、两阶段 GCRA + TTL 并发槽限速、M:N 延迟提交屏障与列式批量入库管线构建。
+<div class="anansi-stats">
+  <div class="anansi-stat">
+    <div class="anansi-stat-value">16,390.0 QPS</div>
+    <div class="anansi-stat-label">去重吞吐（页/秒）</div>
+    <div class="anansi-stat-note">10,001 唯一页 · 16 并发</div>
+  </div>
+  <div class="anansi-stat">
+    <div class="anansi-stat-value">49.34 MiB</div>
+    <div class="anansi-stat-label">峰值 RSS</div>
+    <div class="anansi-stat-note">比 Colly 低 77.4x</div>
+  </div>
+  <div class="anansi-stat">
+    <div class="anansi-stat-value">0 外部依赖</div>
+    <div class="anansi-stat-label">核心 SPI 模块</div>
+    <div class="anansi-stat-note">纯 Go 1.27 标准库</div>
+  </div>
+  <div class="anansi-stat">
+    <div class="anansi-stat-value">6.29 ms</div>
+    <div class="anansi-stat-label">冷启动耗时</div>
+    <div class="anansi-stat-note">11.98 MiB 空闲 RSS</div>
+  </div>
+</div>
+
+<div class="anansi-cards">
+  <a class="anansi-card" href="#/zh-cn/guide/quickstart">
+    <div class="anansi-card-top">
+      <span class="anansi-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+      </span>
+      <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
+    </div>
+    <div class="anansi-card-title">快速上手</div>
+    <div class="anansi-card-desc">安装 Go 1.27+，编写你的第一个 <code>AirSpider</code>，输出强类型数据并运行内置自包含示例。</div>
+  </a>
+  <a class="anansi-card" href="#/zh-cn/guide/spiders">
+    <div class="anansi-card-top">
+      <span class="anansi-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+      </span>
+      <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
+    </div>
+    <div class="anansi-card-title">运行模式与协调器</div>
+    <div class="anansi-card-desc">从单机内存 <code>AirSpider</code> 平滑演进到分布式 Redis <code>Engine</code> 与 SQL 任务/批次协调器。</div>
+  </a>
+  <a class="anansi-card" href="#/zh-cn/guide/anti-bot-sessions">
+    <div class="anansi-card-top">
+      <span class="anansi-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+      </span>
+      <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
+    </div>
+    <div class="anansi-card-title">反爬对抗与浏览器</div>
+    <div class="anansi-card-desc">软封禁识别、会话与代理池、TLS 指纹伪装（<code>ext/tls</code>）与 SSRF 防护无头 Chromium（<code>ext/rod</code>）。</div>
+  </a>
+  <a class="anansi-card" href="#/zh-cn/guide/pipelines-storage">
+    <div class="anansi-card-top">
+      <span class="anansi-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
+      </span>
+      <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
+    </div>
+    <div class="anansi-card-title">列式管线与持久化</div>
+    <div class="anansi-card-desc">列式 <code>ItemBatch</code> 批量写入，默认幂等 Upsert，支持 PostgreSQL、MySQL、MongoDB、CSV 与 JSONL。</div>
+  </a>
+</div>
 
 ## 为什么选择 Anansi Spider？
 

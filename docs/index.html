@@ -6,78 +6,81 @@
   <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
   <meta name="description" content="High-performance distributed Go 1.27 web crawler framework with a zero-dependency core SPI, Mercator scheduling, two-phase GCRA rate limiting, and columnar batch pipelines.">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@4/lib/themes/vue.css">
-  <style>
-    :root {
-      --theme-color: #2c7a7b;
-      --content-max-width: 58rem;
-    }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-      color: #2c3e50;
-      line-height: 1.65;
-    }
-    .markdown-section {
-      max-width: var(--content-max-width);
-      padding: 2rem 2rem 3rem;
-    }
-    .markdown-section h1,
-    .markdown-section h2,
-    .markdown-section h3 {
-      letter-spacing: -0.01em;
-    }
-    .markdown-section table {
-      display: block;
-      width: 100%;
-      overflow-x: auto;
-      border-collapse: collapse;
-    }
-    .markdown-section th {
-      background-color: #f6f8fa;
-      font-weight: 600;
-    }
-    .markdown-section pre {
-      border-radius: 6px;
-      border: 1px solid #eaecef;
-    }
-    .markdown-section pre > code {
-      font-size: 0.86rem;
-      line-height: 1.5;
-    }
-    .markdown-section code {
-      border-radius: 3px;
-    }
-    .markdown-section blockquote {
-      border-left: 4px solid var(--theme-color);
-      background: #f8fafc;
-      padding: 0.65rem 1rem;
-      border-radius: 0 4px 4px 0;
-    }
-    .mermaid {
-      text-align: center;
-      margin: 1.5rem 0;
-      overflow-x: auto;
-    }
-    .sidebar {
-      border-right: 1px solid #eaecef;
-    }
-    .sidebar ul li p {
-      font-weight: 600;
-      margin-top: 0.75rem;
-    }
-  </style>
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap">
+  <script>
+    (function () {
+      var storageKey = 'anansi-docs-theme';
+      var theme = 'light';
+      try {
+        var saved = window.localStorage.getItem(storageKey);
+        if (saved === 'dark' || saved === 'light') {
+          theme = saved;
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          theme = 'dark';
+        }
+      } catch (_) {
+        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          theme = 'dark';
+        }
+      }
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/theme.css">
 </head>
 <body>
+  <div class="anansi-topbar" aria-hidden="true"></div>
+  <button
+    id="theme-toggle"
+    class="theme-toggle"
+    type="button"
+    aria-label="Toggle dark mode"
+    title="Toggle light/dark mode"
+  >
+    <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+    </svg>
+    <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="5"></circle>
+      <line x1="12" y1="1" x2="12" y2="3"></line>
+      <line x1="12" y1="21" x2="12" y2="23"></line>
+      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+      <line x1="1" y1="12" x2="3" y2="12"></line>
+      <line x1="21" y1="12" x2="23" y2="12"></line>
+      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+    </svg>
+  </button>
+
   <div id="app">Loading Anansi Spider docs...</div>
+
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
   <script>
-    mermaid.initialize({ startOnLoad: false, theme: 'default' });
+    var ANANSI_THEME_KEY = 'anansi-docs-theme';
+    var anansiMermaidQueue = Promise.resolve();
+
+    function getAnansiTheme() {
+      return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    }
 
     function escapeMermaidHTML(str) {
       return String(str)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+    }
+
+    function escapeHTMLAttr(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
 
     function normalizeMermaidCode(code) {
@@ -100,8 +103,140 @@
       );
     }
 
+    function initMermaidForTheme(theme) {
+      if (!window.mermaid || typeof window.mermaid.initialize !== 'function') {
+        return;
+      }
+      var isDark = theme === 'dark';
+      window.mermaid.initialize({
+        startOnLoad: false,
+        theme: isDark ? 'dark' : 'default',
+        fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif',
+        themeVariables: isDark
+          ? {
+              darkMode: true,
+              background: '#111c33',
+              primaryColor: '#1e293b',
+              primaryTextColor: '#e2e8f0',
+              primaryBorderColor: '#6366f1',
+              lineColor: '#818cf8',
+              secondaryColor: '#162033',
+              tertiaryColor: '#0f172a',
+              edgeLabelBackground: '#111c33',
+              clusterBkg: '#0f172a',
+              clusterBorder: '#334155',
+              titleColor: '#e2e8f0'
+            }
+          : {
+              darkMode: false,
+              background: '#ffffff',
+              primaryColor: '#eef2ff',
+              primaryTextColor: '#0f172a',
+              primaryBorderColor: '#6366f1',
+              lineColor: '#4f46e5',
+              secondaryColor: '#f8fafc',
+              tertiaryColor: '#f1f5f9',
+              edgeLabelBackground: '#ffffff',
+              clusterBkg: '#f8fafc',
+              clusterBorder: '#cbd5e1',
+              titleColor: '#0f172a'
+            }
+      });
+    }
+
+    function renderAllMermaid(forceRerender) {
+      if (!window.mermaid || typeof window.mermaid.run !== 'function') {
+        return Promise.resolve();
+      }
+      anansiMermaidQueue = anansiMermaidQueue.then(function () {
+        var nodes = Array.prototype.slice.call(document.querySelectorAll('.mermaid'));
+        if (!nodes.length) {
+          return;
+        }
+        initMermaidForTheme(getAnansiTheme());
+        var targets = [];
+        nodes.forEach(function (el) {
+          var src = el.getAttribute('data-mermaid-src');
+          if (!src) {
+            src = el.textContent || '';
+            el.setAttribute('data-mermaid-src', src);
+          }
+          if (forceRerender || el.getAttribute('data-processed') !== 'true') {
+            el.removeAttribute('data-processed');
+            el.textContent = src;
+            targets.push(el);
+          }
+        });
+        if (!targets.length) {
+          return;
+        }
+        return window.mermaid.run({ nodes: targets }).catch(function (err) {
+          console.error('Mermaid render error:', err);
+        });
+      });
+      return anansiMermaidQueue;
+    }
+
+    function syncThemeToggleLabel(theme) {
+      var btn = document.getElementById('theme-toggle');
+      if (!btn) {
+        return;
+      }
+      var isDark = theme === 'dark';
+      btn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+      btn.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+      btn.setAttribute('title', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+    }
+
+    function applyAnansiTheme(theme, persist) {
+      var normalized = theme === 'dark' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', normalized);
+      syncThemeToggleLabel(normalized);
+      if (persist) {
+        try {
+          window.localStorage.setItem(ANANSI_THEME_KEY, normalized);
+        } catch (_) {
+          // Ignore storage errors in restricted browsing contexts.
+        }
+      }
+      renderAllMermaid(true);
+    }
+
+    initMermaidForTheme(getAnansiTheme());
+    syncThemeToggleLabel(getAnansiTheme());
+
+    (function bindThemeToggle() {
+      var btn = document.getElementById('theme-toggle');
+      if (btn) {
+        btn.addEventListener('click', function () {
+          var next = getAnansiTheme() === 'dark' ? 'light' : 'dark';
+          applyAnansiTheme(next, true);
+        });
+      }
+      if (window.matchMedia) {
+        var mq = window.matchMedia('(prefers-color-scheme: dark)');
+        var onSystemChange = function (ev) {
+          try {
+            if (window.localStorage.getItem(ANANSI_THEME_KEY)) {
+              return;
+            }
+          } catch (_) {
+            // Fall through to system preference.
+          }
+          applyAnansiTheme(ev.matches ? 'dark' : 'light', false);
+        };
+        if (typeof mq.addEventListener === 'function') {
+          mq.addEventListener('change', onSystemChange);
+        }
+      }
+    })();
+
     window.$docsify = {
-      name: 'Anansi Spider',
+      name: '<span class="brand-wrap"><img src="assets/logo.svg" alt="Anansi Spider" class="brand-logo" width="26" height="26"><span class="brand-text">Anansi Spider</span></span>',
+      nameLink: {
+        '/zh-cn/': '#/zh-cn/',
+        '/': '#/'
+      },
       repo: 'ShellMonster/anansi-spider',
       relativePath: true,
       loadSidebar: true,
@@ -134,7 +269,8 @@
         renderer: {
           code: function (code, lang) {
             if (lang === 'mermaid') {
-              return '<div class="mermaid">' + escapeMermaidHTML(normalizeMermaidCode(code)) + '</div>';
+              var normalized = normalizeMermaidCode(code);
+              return '<div class="mermaid" data-mermaid-src="' + escapeHTMLAttr(normalized) + '">' + escapeMermaidHTML(normalized) + '</div>';
             }
             return this.origin.code.apply(this, arguments);
           }
@@ -143,11 +279,7 @@
       plugins: [
         function (hook) {
           hook.doneEach(function () {
-            if (window.mermaid && typeof window.mermaid.run === 'function') {
-              window.mermaid.run({ querySelector: '.mermaid' }).catch(function (err) {
-                console.error('Mermaid render error:', err);
-              });
-            }
+            renderAllMermaid(false);
           });
         }
       ]

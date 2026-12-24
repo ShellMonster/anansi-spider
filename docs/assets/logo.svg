@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="anansi-stroke" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="52%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#4f46e5" />
+    </linearGradient>
+    <linearGradient id="anansi-core" x1="22" y1="22" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a5b4fc" />
+      <stop offset="50%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#4338ca" />
+    </linearGradient>
+  </defs>
+
+  <!-- Radial spokes connecting hub to distributed outer nodes -->
+  <g stroke="url(#anansi-stroke)" stroke-width="2" stroke-linecap="round" stroke-opacity="0.72">
+    <line x1="32" y1="32" x2="32" y2="9" />
+    <line x1="32" y1="32" x2="52" y2="20.5" />
+    <line x1="32" y1="32" x2="52" y2="43.5" />
+    <line x1="32" y1="32" x2="32" y2="55" />
+    <line x1="32" y1="32" x2="12" y2="43.5" />
+    <line x1="32" y1="32" x2="12" y2="20.5" />
+  </g>
+
+  <!-- Outer hexagonal web perimeter -->
+  <polygon
+    points="32,9 52,20.5 52,43.5 32,55 12,43.5 12,20.5"
+    stroke="url(#anansi-stroke)"
+    stroke-width="2.4"
+    stroke-linejoin="round"
+  />
+
+  <!-- Inner hexagonal web ring -->
+  <polygon
+    points="32,19.5 42.8,25.75 42.8,38.25 32,44.5 21.2,38.25 21.2,25.75"
+    stroke="url(#anansi-stroke)"
+    stroke-width="1.75"
+    stroke-linejoin="round"
+    stroke-opacity="0.82"
+  />
+
+  <!-- Outer distributed worker nodes -->
+  <g fill="url(#anansi-stroke)">
+    <circle cx="32" cy="9" r="3.4" />
+    <circle cx="52" cy="20.5" r="3.4" />
+    <circle cx="52" cy="43.5" r="3.4" />
+    <circle cx="32" cy="55" r="3.4" />
+    <circle cx="12" cy="43.5" r="3.4" />
+    <circle cx="12" cy="20.5" r="3.4" />
+  </g>
+
+  <!-- Central coordinator core -->
+  <circle cx="32" cy="32" r="6.2" fill="url(#anansi-core)" />
+  <circle cx="32" cy="32" r="2.3" fill="#ffffff" fill-opacity="0.92" />
+</svg>
