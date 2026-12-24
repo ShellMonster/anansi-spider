@@ -41,6 +41,7 @@
 // # Requests, Responses & Error Disposition
 //
 //   - Request, Depth & Crawl Budget: [Request], [NewRequest], [RequestOption], [MetaKey], [NewMetaKey], [BodyMode], [DepthMetaKey], [RequestDepth], [WithMaxDepth], [WithDepthPriority], [CrawlBudget], [WithCrawlBudget]
+//   - Crawler Utility Helpers: [ParseCookieHeader], [ParseCURL], [StripTrackingParams], [CleanText], [ParseWebTime], [WebTimeOption], [WithWebTimeNow], [WithWebTimeLocation], [RetryDo]
 //   - Response, Sitemap & Feed Helpers: [Response], [ParseSitemap], [SitemapEntry], [SitemapOption], [SitemapRequests], [ParseFeed], [FeedEntry], [FeedOption], [ExtractLinks], [ExtractAttrValues], [ResolveURL], [RegexFindFirst], [RegexFindAll], [RegexFindSubmatch], [ParseRetryAfter], [ResolveRetryAfter], [HasNoResponseBody]
 //   - Error Classification, Soft-Blocks & Backoff: [Retry], [RetryError], [WithRetryAfter], [SoftBlock], [SoftBlockError], [IsSoftBlock], [SoftBlockOption], [Fatal], [FatalError], [ErrDrop], [IsRetryable], [IsFatal], [IsDrop], [IsNonFallbackError], [RetryAfter], [ExponentialBackoff], [SleepContext]
 //   - Closed-Component Sentinels: [ErrEngineClosed], [ErrDownloaderClosed], [ErrClientClosed], [ErrDeadLetterSinkClosed], [ErrFrontierClosed], [ErrFilterClosed], [ErrRateLimiterClosed], [ErrProxyPoolClosed], [ErrAccountPoolClosed], [ErrPipelineClosed], [ErrFreshnessStoreClosed], [ErrBlobStoreClosed]
