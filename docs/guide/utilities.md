@@ -118,7 +118,7 @@ func normalizeScrapedTitle() {
 
 ## Web & Relative Date Parsing (`ParseWebTime`)
 
-`anansi.ParseWebTime` runs `CleanText` first, then parses Unix 10-digit seconds and 13-digit milliseconds, standard timezone-aware layouts (`RFC3339Nano`, `RFC1123Z`/`RFC1123`, `RFC822Z`/`RFC822`), HTML5 local ISO-8601 (`2006-01-02T15:04[:05]`) and `-`/`/`/`. ` local date formats, Chinese dates (`2026年12月24日 14:30`, `12月24日 14:30`), and Chinese/English relative times (`刚刚`, `3分钟前`, `昨天 14:20`, `just now`, `2 hours ago`, `yesterday`).
+`anansi.ParseWebTime` runs `CleanText` first, then parses Unix 10-digit seconds and 13-digit milliseconds, standard timezone-aware layouts (`RFC3339Nano`, `RFC1123Z`/`RFC1123`, `RFC822Z`/`RFC822`), HTML5 local ISO-8601 (`2006-01-02T15:04[:05]`) and `-`/`/`/`.` local date formats, Chinese dates (`2026年12月24日 14:30`, `12月24日 14:30`), and Chinese/English relative times (`刚刚`, `3分钟前`, `昨天 14:20`, `just now`, `2 hours ago`, `yesterday`).
 
 Pass `WithWebTimeNow` and `WithWebTimeLocation` for deterministic unit tests and reproducible timezone handling:
 
@@ -197,7 +197,7 @@ Other zero-dependency helpers available directly in `package anansi`:
 | `RegexFindFirst`, `RegexFindAll`, `RegexFindSubmatch` | Cached regex extraction helpers on `*anansi.Response` | [Request, Response & Routing](request-response.md) |
 | `ParseSitemap`, `ParseFeed` | Streaming XML Sitemap / Sitemap Index and RSS/Atom feed iterators | [Parsing, Selector & Feeds](selector-parsing.md) |
 | `BuiltinUserAgents`, `ProfilePicker` | Curated browser User-Agent sets and coherent browser profile rotation | [Soft-Block, Sessions & TLS](anti-bot-sessions.md) |
-| `RedactURL` | Strip credentials and sensitive query tokens before logging or inspection | [Ops, CLI & Testing](ops-testing.md) |
+| `RedactURL` | Redact URL userinfo credentials (`user:pass@` -> `REDACTED:REDACTED@`, leaving query parameters untouched) before logging or inspection | [Ops, CLI & Testing](ops-testing.md) |
 | `ExponentialBackoff`, `SleepContext`, `WorkHoursWait` | Overflow-safe backoff, cancellable sleeps, and account work-hour waits | [Rate Limiting, Proxies & Accounts](rate-limit-egress.md) |
 | `Notifier` (`Webhook*`, `Feishu*`, `DingTalk*`, `WeCom*`, `RateLimited*`) | Alert delivery and rate-limited health notifications | [Ops, CLI & Testing](ops-testing.md) |
 | `FSBlobStore` (`NewFSBlobStore`) | O(1)-RAM content-addressed streaming blob storage on disk | [Pipelines, Delta & Blobs](pipelines-storage.md) |

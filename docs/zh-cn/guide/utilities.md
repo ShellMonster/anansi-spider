@@ -118,7 +118,7 @@ func normalizeScrapedTitle() {
 
 ## 网页与相对时间解析（`ParseWebTime`）
 
-`anansi.ParseWebTime` 内部先调用 `CleanText`，随后按序解析 10 位秒级/13 位毫秒级 Unix 时间戳、标准带时区格式（`RFC3339Nano`、`RFC1123Z`/`RFC1123`、`RFC822Z`/`RFC822`）、HTML5 本地 ISO-8601（`2006-01-02T15:04[:05]`）及 `-`/`/`/`. ` 本地日期格式、中文日期（`2026年12月24日 14:30`、`12月24日 14:30`），以及中英文相对时间（`刚刚`、`3分钟前`、`昨天 14:20`、`just now`、`2 hours ago`、`yesterday`）。
+`anansi.ParseWebTime` 内部先调用 `CleanText`，随后按序解析 10 位秒级/13 位毫秒级 Unix 时间戳、标准带时区格式（`RFC3339Nano`、`RFC1123Z`/`RFC1123`、`RFC822Z`/`RFC822`）、HTML5 本地 ISO-8601（`2006-01-02T15:04[:05]`）及 `-`/`/`/`.` 本地日期格式、中文日期（`2026年12月24日 14:30`、`12月24日 14:30`），以及中英文相对时间（`刚刚`、`3分钟前`、`昨天 14:20`、`just now`、`2 hours ago`、`yesterday`）。
 
 通过 `WithWebTimeNow` 与 `WithWebTimeLocation` 注入基准时间与时区，可确保单元测试完全确定：
 
@@ -197,7 +197,7 @@ func fetchJSONWithRetry(ctx context.Context, client *anansi.Client, targetURL st
 | `RegexFindFirst`、`RegexFindAll`、`RegexFindSubmatch` | 基于 `*anansi.Response` 的缓存正则提取辅助函数 | [Request、Response 与路由](request-response.md) |
 | `ParseSitemap`、`ParseFeed` | 流式 XML Sitemap / Sitemap Index 与 RSS/Atom 订阅源解析迭代器 | [解析、Selector 与订阅源](selector-parsing.md) |
 | `BuiltinUserAgents`、`ProfilePicker` | 内置浏览器 User-Agent 集合与一致性浏览器指纹画像轮换 | [软封禁、会话与 TLS 指纹](anti-bot-sessions.md) |
-| `RedactURL` | 日志输出与检查前自动脱敏 URL 凭证及敏感查询令牌 | [运维、CLI 与测试](ops-testing.md) |
+| `RedactURL` | 在日志输出与检查前自动脱敏 URL 中的 userinfo 凭证（`user:pass@` -> `REDACTED:REDACTED@`，不处理查询参数） | [运维、CLI 与测试](ops-testing.md) |
 | `ExponentialBackoff`、`SleepContext`、`WorkHoursWait` | 防溢出指数退避、可取消休眠与账号工作时段等待 | [限速、代理池与账号池](rate-limit-egress.md) |
 | `Notifier`（`Webhook*`、`Feishu*`、`DingTalk*`、`WeCom*`、`RateLimited*`） | 告警通知投递与限频健康状态告警 | [运维、CLI 与测试](ops-testing.md) |
 | `FSBlobStore`（`NewFSBlobStore`） | O(1) 内存内容寻址的本地流式 Blob 存储 | [管线、增量与 Blob 存储](pipelines-storage.md) |
