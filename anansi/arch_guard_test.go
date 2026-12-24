@@ -221,10 +221,13 @@ func checkModuleImportBoundaries(relSlashPath string, src []byte) []string {
 		return []string{fmt.Sprintf("%s: parse error: %v", relSlashPath, err)}
 	}
 
-	// Standalone benchmark harness (benchmarks/go.mod) and cross-module E2E suite
-	// (e2e/go.mod) live outside root go.mod and go.work and intentionally exercise
-	// root anansi + testkit alongside ext/* modules.
-	if strings.HasPrefix(relSlashPath, "benchmarks/") || strings.HasPrefix(relSlashPath, "e2e/") {
+	// Standalone benchmark harness (benchmarks/go.mod), cross-module E2E suite
+	// (e2e/go.mod), and extension examples (examples/ext/go.mod) live outside
+	// root go.mod and go.work and intentionally exercise root anansi alongside
+	// ext/* modules.
+	if strings.HasPrefix(relSlashPath, "benchmarks/") ||
+		strings.HasPrefix(relSlashPath, "e2e/") ||
+		strings.HasPrefix(relSlashPath, "examples/ext/") {
 		return nil
 	}
 
@@ -501,6 +504,21 @@ import (
 		// Ensure prefix lookalikes (e.g. anansi/e2e_test.go) remain strictly blocked.
 		if got := checkModuleImportBoundaries("anansi/e2e_test.go", goodE2E); len(got) == 0 {
 			t.Fatal("expected anansi/e2e_test.go importing ext/* to be rejected")
+		}
+		goodExtExample := []byte(`package main
+import (
+	_ "github.com/ShellMonster/anansi-spider/anansi"
+	_ "github.com/ShellMonster/anansi-spider/ext/selector"
+)
+`)
+		if got := checkModuleImportBoundaries("examples/ext/selector_markdown/main.go", goodExtExample); len(got) != 0 {
+			t.Fatalf("expected standalone examples/ext module import to pass, got %v", got)
+		}
+		if got := checkModuleImportBoundaries("examples/air_spider/main.go", goodExtExample); len(got) == 0 {
+			t.Fatal("expected root examples/* importing ext/* to be rejected")
+		}
+		if got := checkModuleImportBoundaries("examples/ext_bad/main.go", goodExtExample); len(got) == 0 {
+			t.Fatal("expected examples/ext_bad/* prefix lookalike importing ext/* to be rejected")
 		}
 	})
 

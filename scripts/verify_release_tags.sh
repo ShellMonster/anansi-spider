@@ -201,14 +201,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Copy repository files into TMP_DIR excluding .git, go.work*, benchmarks, and e2e
-# so verification runs strictly with GOWORK=off and never mutates REPO_ROOT.
+# Copy repository files into TMP_DIR excluding .git, go.work*, benchmarks, e2e,
+# and examples/ext so verification runs strictly with GOWORK=off and never
+# mutates REPO_ROOT.
 tar -C "$REPO_ROOT" \
   --exclude='.git' \
   --exclude='go.work' \
   --exclude='go.work.sum' \
   --exclude='benchmarks' \
   --exclude='e2e' \
+  --exclude='examples/ext' \
   -cf - . | tar -C "$TMP_DIR" -xf -
 
 echo "    -> root module (GOWORK=off go vet & architecture guard)"
