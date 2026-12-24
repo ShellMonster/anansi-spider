@@ -20,6 +20,7 @@
   * [管线、增量与 Blob 存储](/zh-cn/guide/pipelines-storage.md)
 
 * **运维与参考**
+  * [常用工具](/zh-cn/guide/utilities.md)
   * [运维、CLI 与测试](/zh-cn/guide/ops-testing.md)
   * [生产级实践示例](/zh-cn/recipes.md)
   * [常见问题与排障](/zh-cn/guide/faq.md)
