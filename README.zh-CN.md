@@ -134,8 +134,8 @@ go run ./examples/control_plane_pipeline
 ## 文档导航
 
 - **在线文档站（Docsify）**：[简体中文](https://shellmonster.github.io/anansi-spider/#/zh-cn/) | [English](https://shellmonster.github.io/anansi-spider/) — 完整双语指南与参考（本地预览：`python3 -m http.server -d docs 3000`）。
-- [`docs/recipes.zh-CN.md`](docs/recipes.zh-CN.md) — 生产级实践示例（`Client`、反爬与会话、`ext/rod`、`ext/selector`、续爬与增量、分布式 Redis/SQL/Mongo、Day-2 运维）、CLI 及开发测试指南。
-- [`docs/architecture.md`](docs/architecture.md) — 架构设计 v5、SPI 契约、Redis 键/Lua 布局及六大系统不变量。
+- [`docs/zh-cn/recipes.md`](docs/zh-cn/recipes.md) — 生产级实践示例（`Client`、反爬与会话、`ext/rod`、`ext/selector`、续爬与增量、分布式 Redis/SQL/Mongo、Day-2 运维）、CLI 及开发测试指南。
+- [`docs/zh-cn/architecture.md`](docs/zh-cn/architecture.md) — 架构设计 v5、SPI 契约、Redis 键/Lua 布局及六大系统不变量。
 - [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) — 完整多规模与微基准测试报告。
 - [`AGENTS.md`](AGENTS.md) — 工程规范手册、ADR 与 SSOT 规则。
 

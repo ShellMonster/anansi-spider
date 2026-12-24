@@ -147,4 +147,4 @@ func buildBatchCoordinator(
 }
 ```
 
-将 `anansi.WithEventListener(coord)` 传入 `anansi.NewEngine`，并行运行 `coord.Run(ctx)` 与 `eng.Run(ctx, spider)` 即可。完整可运行接线见 [`examples/control_plane_pipeline/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go)，状态机详见 [架构设计 v5](../../architecture.md)。
+将 `anansi.WithEventListener(coord)` 传入 `anansi.NewEngine`，并行运行 `coord.Run(ctx)` 与 `eng.Run(ctx, spider)` 即可。完整可运行接线见 [`examples/control_plane_pipeline/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go)，状态机详见 [架构设计 v5](../architecture.md)。

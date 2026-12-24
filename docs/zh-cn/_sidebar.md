@@ -1,7 +1,7 @@
 * **快速开始**
   * [概览](/zh-cn/README.md)
   * [快速上手](/zh-cn/guide/quickstart.md)
-  * [架构设计 v5](/architecture.md)
+  * [架构设计 v5](/zh-cn/architecture.md)
 
 * **运行模式**
   * [AirSpider、Engine 与协调器](/zh-cn/guide/spiders.md)
@@ -20,5 +20,5 @@
 
 * **运维与参考**
   * [运维、CLI 与测试](/zh-cn/guide/ops-testing.md)
-  * [生产级实践示例](/recipes.zh-CN.md)
+  * [生产级实践示例](/zh-cn/recipes.md)
   * [常见问题与排障](/zh-cn/guide/faq.md)

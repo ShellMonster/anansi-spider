@@ -40,8 +40,8 @@
 
 1. [快速上手](guide/quickstart.md) — 安装 Go 1.27+，编写你的第一个 `AirSpider` 并运行内置自包含示例。
 2. [AirSpider、Engine 与协调器](guide/spiders.md) — 对比单机、分布式 Redis 与 SQL 控制面拓扑。
-3. [架构设计 v5](../architecture.md) — 数据流图、Redis 键/Lua 布局、ADR 决策与六大系统不变量。
-4. [生产级实践示例](../recipes.zh-CN.md) — 覆盖 `Client`、反爬、`ext/rod`、`ext/selector`、SQL/Mongo/Redis 与 Day-2 运维的可复用配置。
+3. [架构设计 v5](architecture.md) — 数据流图、Redis 键/Lua 布局、ADR 决策与六大系统不变量。
+4. [生产级实践示例](recipes.md) — 覆盖 `Client`、反爬、`ext/rod`、`ext/selector`、SQL/Mongo/Redis 与 Day-2 运维的可复用配置。
 
 ## 本地预览与 GitHub Pages 部署
 
