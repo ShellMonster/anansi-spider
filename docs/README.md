@@ -1,6 +1,86 @@
-# Anansi Spider
+<div class="anansi-hero">
+  <div class="anansi-badge">
+    <span class="anansi-badge-dot" aria-hidden="true"></span>
+    <span>Go 1.27 · Zero-Dep Core · MITNC-1.0</span>
+  </div>
+  <div class="anansi-hero-head">
+    <img src="assets/logo.svg" alt="Anansi Spider" class="anansi-hero-logo" width="42" height="42">
+    <h1 class="anansi-hero-title">Anansi Spider</h1>
+  </div>
+  <p class="anansi-hero-subtitle">
+    High-performance distributed <strong>Go 1.27</strong> web crawler framework built on a zero-dependency core SPI (<code>package anansi</code>), Mercator two-level scheduling, two-phase GCRA + TTL-slot rate limiting, delayed M:N commit barriers, and columnar batch pipelines.
+  </p>
+  <div class="anansi-hero-actions">
+    <a class="anansi-btn anansi-btn-primary" href="#/guide/quickstart">Get Started &rarr;</a>
+    <a class="anansi-btn anansi-btn-secondary" href="#/architecture">Architecture v5</a>
+  </div>
+</div>
 
-High-performance distributed **Go 1.27** web crawler framework built on a zero-dependency core SPI (`package anansi`), Mercator two-level scheduling, two-phase GCRA + TTL-slot rate limiting, delayed M:N commit barriers, and columnar batch pipelines.
+<div class="anansi-stats">
+  <div class="anansi-stat">
+    <div class="anansi-stat-value">16,390.0 QPS</div>
+    <div class="anansi-stat-label">Unique Pages/s</div>
+    <div class="anansi-stat-note">10,001 pages · 16 workers</div>
+  </div>
+  <div class="anansi-stat">
+    <div class="anansi-stat-value">49.34 MiB</div>
+    <div class="anansi-stat-label">Peak RSS</div>
+    <div class="anansi-stat-note">77.4x lower than Colly</div>
+  </div>
+  <div class="anansi-stat">
+    <div class="anansi-stat-value">0 External Deps</div>
+    <div class="anansi-stat-label">Core SPI Module</div>
+    <div class="anansi-stat-note">Pure Go 1.27 stdlib</div>
+  </div>
+  <div class="anansi-stat">
+    <div class="anansi-stat-value">6.29 ms</div>
+    <div class="anansi-stat-label">Cold Start</div>
+    <div class="anansi-stat-note">11.98 MiB idle RSS</div>
+  </div>
+</div>
+
+<div class="anansi-cards">
+  <a class="anansi-card" href="#/guide/quickstart">
+    <div class="anansi-card-top">
+      <span class="anansi-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+      </span>
+      <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
+    </div>
+    <div class="anansi-card-title">Quickstart</div>
+    <div class="anansi-card-desc">Install Go 1.27+, build your first <code>AirSpider</code>, emit typed items, and run self-contained examples.</div>
+  </a>
+  <a class="anansi-card" href="#/guide/spiders">
+    <div class="anansi-card-top">
+      <span class="anansi-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+      </span>
+      <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
+    </div>
+    <div class="anansi-card-title">Spider Modes &amp; Coordinators</div>
+    <div class="anansi-card-desc">Scale from in-memory <code>AirSpider</code> to distributed Redis <code>Engine</code> and SQL Task/Batch Coordinators.</div>
+  </a>
+  <a class="anansi-card" href="#/guide/anti-bot-sessions">
+    <div class="anansi-card-top">
+      <span class="anansi-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+      </span>
+      <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
+    </div>
+    <div class="anansi-card-title">Anti-Bot &amp; Browsers</div>
+    <div class="anansi-card-desc">Soft-block detection, session &amp; proxy pools, TLS fingerprints (<code>ext/tls</code>), and SSRF-guarded Chromium (<code>ext/rod</code>).</div>
+  </a>
+  <a class="anansi-card" href="#/guide/pipelines-storage">
+    <div class="anansi-card-top">
+      <span class="anansi-card-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
+      </span>
+      <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
+    </div>
+    <div class="anansi-card-title">Pipelines &amp; Storage</div>
+    <div class="anansi-card-desc">Columnar <code>ItemBatch</code> flushes with idempotent Upsert across PostgreSQL, MySQL, MongoDB, CSV, and JSONL.</div>
+  </a>
+</div>
 
 ## Why Anansi Spider?
 
