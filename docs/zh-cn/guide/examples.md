@@ -18,17 +18,17 @@ Anansi Spider 内置 **12 个可直接运行的实战示例**，完整覆盖单�
 
 ## 扩展子模块示例（`examples/ext/*`）
 
-扩展模块示例位于 `examples/ext/`，以严格保持根包 `anansi` 的零外部依赖约束（ADR-01）。在开启 Go Workspace 时可直接运行，或进入对应子目录执行：
+扩展模块示例位于独立的 Go 模块（`examples/ext/go.mod`，不纳入根目录 `go.work`），以严格保持根模块 `go.mod` 的零外部依赖约束（ADR-01）。请在 `examples/ext` 目录内配合 `GOWORK=off` 运行（或使用 `GOWORK=off go -C examples/ext run ./<name>`）：
 
 | # | 示例名称 | 扩展模块与核心能力 | 前置条件 | 运行命令 | 源码链接 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| 8 | **`ext/selector_markdown`** | `ext/selector`：多字符集（GBK/UTF-8）CSS、XPath、JSONPath、正则、JSON-LD、`MetaMap` 与面向 LLM 的 GFM `Markdown` 提取 | 无（内置本地服务） | `go run ./examples/ext/selector_markdown` | [`examples/ext/selector_markdown/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/selector_markdown/main.go) |
-| 9 | **`ext/tls_fingerprint`** | `ext/tls`：Chrome/Firefox/Safari TLS 与 HTTP/2 指纹模拟、`FallbackDownloader`（`IsTLSHandshakeError`）、`SafeDialer` 与 `SessionEvictor` | 无（本地服务或自定义 `-url`） | `go run ./examples/ext/tls_fingerprint` | [`examples/ext/tls_fingerprint/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/tls_fingerprint/main.go) |
-| 10 | **`ext/rod_spa`** | `ext/rod`：池化无头 Chromium、`RenderSpec` 滚动/点击动作、`StorageState` 登录态复用、XHR 捕获、PNG 截图与本地 `SafeDialer` SSRF 防护代理 | 本机已安装 Chromium / Chrome | `go run ./examples/ext/rod_spa` | [`examples/ext/rod_spa/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/rod_spa/main.go) |
-| 11 | **`ext/distributed_redis`** | `ext/redis`：分片 Mercator `Frontier`、双模式 `BloomFilter`（`BloomAuto`）、GCRA + TTL 槽 `RateLimiter`、`ProxyPool`、`AccountPool` 与 `StreamPipeline` | Redis（`REDIS_ADDR`，默认 `127.0.0.1:6379`） | `go run ./examples/ext/distributed_redis` | [`examples/ext/distributed_redis/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/distributed_redis/main.go) |
-| 12 | **`ext/sql_mongo_pipelines`** | `ext/sql` 与 `ext/mongo`：PostgreSQL `UNNEST` Upsert、MySQL 分块 Upsert 与 MongoDB v2 `BulkWrite` Upsert 管线（不变量 5） | Postgres / MySQL / MongoDB DSN 环境变量 | `go run ./examples/ext/sql_mongo_pipelines` | [`examples/ext/sql_mongo_pipelines/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/sql_mongo_pipelines/main.go) |
+| 8 | **`ext/selector_markdown`** | `ext/selector`：多字符集（GBK/UTF-8）CSS、XPath、JSONPath、正则、JSON-LD、`MetaMap` 与面向 LLM 的 GFM `Markdown` 提取 | 无（内置本地服务） | `(cd examples/ext && GOWORK=off go run ./selector_markdown)` | [`examples/ext/selector_markdown/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/selector_markdown/main.go) |
+| 9 | **`ext/tls_fingerprint`** | `ext/tls`：Chrome/Firefox/Safari TLS 与 HTTP/2 指纹模拟、`FallbackDownloader`（`IsTLSHandshakeError`）、`SafeDialer` 与 `SessionEvictor` | 无（内置本地 TLS 服务） | `(cd examples/ext && GOWORK=off go run ./tls_fingerprint)` | [`examples/ext/tls_fingerprint/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/tls_fingerprint/main.go) |
+| 10 | **`ext/rod_spa`** | `ext/rod`：池化无头 Chromium、`RenderSpec` 滚动/点击动作、`StorageState` 登录态复用、XHR 捕获、PNG 截图与本地 `SafeDialer` SSRF 防护代理 | 本机已安装 Chromium / Chrome | `(cd examples/ext && GOWORK=off go run ./rod_spa)` | [`examples/ext/rod_spa/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/rod_spa/main.go) |
+| 11 | **`ext/distributed_redis`** | `ext/redis`：分片 Mercator `Frontier`、双模式 `BloomFilter`（`BloomAuto`）、GCRA + TTL 槽 `RateLimiter`、`ProxyPool`、`AccountPool` 与 `StreamPipeline` | Redis（`-redis`，默认 `127.0.0.1:6379`） | `(cd examples/ext && GOWORK=off go run ./distributed_redis -redis 127.0.0.1:6379)` | [`examples/ext/distributed_redis/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/distributed_redis/main.go) |
+| 12 | **`ext/sql_mongo_pipelines`** | `ext/sql` 与 `ext/mongo`：PostgreSQL `UNNEST` Upsert、MySQL 分块 Upsert 与 MongoDB v2 `BulkWrite` Upsert 管线（不变量 5） | Postgres / MySQL / MongoDB（`-backend` 与 `-dsn`） | `(cd examples/ext && GOWORK=off go run ./sql_mongo_pipelines -backend postgres -dsn "...")` | [`examples/ext/sql_mongo_pipelines/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/sql_mongo_pipelines/main.go) |
 
-> 若某个扩展子示例包含独立 `go.mod`，请进入该目录运行（`cd examples/ext/<name> && go run .`）。
+> `examples/ext` 刻意不纳入根目录 `go.work`，以确保根模块始终保持零依赖。运行扩展示例时请始终在 `examples/ext` 目录内附加 `GOWORK=off`（或执行 `GOWORK=off go -C examples/ext run ./<name>`）；为 `sql_mongo_pipelines` 传入 `-help` 可查看 `postgres` / `mysql` / `mongo` 参数用法。
 
 ## 按场景速查指南
 

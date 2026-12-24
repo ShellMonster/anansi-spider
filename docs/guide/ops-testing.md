@@ -279,7 +279,7 @@ for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
 done
 
 # Chaos soak harness (429/WAF/slow-drip/reset/redirect/gzip + goroutine/heap/FD bounds)
-(cd benchmarks && go run ./soak -duration 10s -concurrency 8)
+(cd benchmarks && GOWORK=off go run ./soak -duration 10s -concurrency 8)
 
 # Integration suites (//go:build integration)
 (cd ext/redis && go test -race -tags=integration -count=1 ./...)

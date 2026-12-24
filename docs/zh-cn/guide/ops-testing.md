@@ -279,7 +279,7 @@ for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
 done
 
 # 混沌长稳压测（覆盖 429/WAF/慢速响应/连接重置/重定向/gzip 及 Goroutine/堆内存/FD 上限）
-(cd benchmarks && go run ./soak -duration 10s -concurrency 8)
+(cd benchmarks && GOWORK=off go run ./soak -duration 10s -concurrency 8)
 
 # 集成测试套件（//go:build integration）
 (cd ext/redis && go test -race -tags=integration -count=1 ./...)
