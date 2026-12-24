@@ -17,7 +17,7 @@ import (
 func TestParseCookieHeader(t *testing.T) {
 	t.Parallel()
 
-	for _, empty := range []string{"", "   \t\r\n ", "Cookie:", "cookie:   ", "COOKIE:\t"} {
+	for _, empty := range []string{"", "   \t\r\n ", "Cookie:", "cookie:   ", "COOKIE:\t", ";", " ; ; ", "Cookie: ; ; "} {
 		cookies, err := anansi.ParseCookieHeader(empty)
 		if err != nil {
 			t.Fatalf("ParseCookieHeader(%q) unexpected err: %v", empty, err)
@@ -41,6 +41,16 @@ func TestParseCookieHeader(t *testing.T) {
 			name: "leading Cookie prefix mixed case",
 			raw:  "  CoOkIe:  session=xyz; token=1=2=3  ",
 			want: [][2]string{{"session", "xyz"}, {"token", "1=2=3"}},
+		},
+		{
+			name: "trailing semicolon",
+			raw:  "a=1; b=2;",
+			want: [][2]string{{"a", "1"}, {"b", "2"}},
+		},
+		{
+			name: "leading trailing and empty segments",
+			raw:  "Cookie: ; a=1; ; b=2 ; ",
+			want: [][2]string{{"a", "1"}, {"b", "2"}},
 		},
 	}
 
@@ -210,6 +220,83 @@ func TestParseCURL_DevToolsAndFlags(t *testing.T) {
 			t.Errorf("expected X-Empty with empty value, got %v", req.Headers)
 		}
 	})
+
+	t.Run("Host deduplication and HTAB allowed in header values", func(t *testing.T) {
+		req, err := anansi.ParseCURL("curl -H 'Host: first.example.com' -H 'host: second.example.com:8443' -H $'X-Tab: a\\tb' https://origin.example.com/")
+		if err != nil {
+			t.Fatalf("ParseCURL error: %v", err)
+		}
+		if vals := req.Headers.Values("Host"); len(vals) != 1 || vals[0] != "second.example.com:8443" {
+			t.Fatalf("Host values = %v, want [second.example.com:8443]", vals)
+		}
+		if got := req.Headers.Get("X-Tab"); got != "a\tb" {
+			t.Fatalf("X-Tab = %q, want %q", got, "a\tb")
+		}
+		// Deleting Host via `-H 'Host:'` leaves no Host header.
+		reqDel, err := anansi.ParseCURL(`curl -H 'Host: first.example.com' -H 'Host:' https://origin.example.com/`)
+		if err != nil {
+			t.Fatalf("ParseCURL Host delete error: %v", err)
+		}
+		if vals := reqDel.Headers.Values("Host"); len(vals) != 0 {
+			t.Fatalf("expected Host deleted, got %v", vals)
+		}
+	})
+
+	t.Run("-G query encoding preserves fragment and satisfies ValidateHTTPURL", func(t *testing.T) {
+		req, err := anansi.ParseCURL(`curl -G 'https://example.com/s?lang=en#top' -d 'q=hello world#frag' -d 'raw="a<b>` + "`c`" + `'`)
+		if err != nil {
+			t.Fatalf("ParseCURL -G error: %v", err)
+		}
+		want := "https://example.com/s?lang=en&q=hello%20world%23frag&raw=%22a%3Cb%3E%60c%60#top"
+		if req.URL != want {
+			t.Fatalf("URL = %q, want %q", req.URL, want)
+		}
+		u, vErr := anansi.ValidateHTTPURL(req.URL)
+		if vErr != nil {
+			t.Fatalf("ValidateHTTPURL(%q) error: %v", req.URL, vErr)
+		}
+		if u.Fragment != "top" {
+			t.Fatalf("Fragment = %q, want top", u.Fragment)
+		}
+		// --data-urlencode with newline encodes safely to %0A and passes ValidateHTTPURL.
+		reqEnc, err := anansi.ParseCURL("curl -G https://example.com/s --data-urlencode $'q=line1\\nline2'")
+		if err != nil {
+			t.Fatalf("ParseCURL -G --data-urlencode error: %v", err)
+		}
+		if reqEnc.URL != "https://example.com/s?q=line1%0Aline2" {
+			t.Fatalf("URL = %q", reqEnc.URL)
+		}
+		if _, vErr := anansi.ValidateHTTPURL(reqEnc.URL); vErr != nil {
+			t.Fatalf("ValidateHTTPURL(%q) error: %v", reqEnc.URL, vErr)
+		}
+	})
+
+	t.Run("all sibling proxy value flags ignore credentials in space and equals syntax", func(t *testing.T) {
+		proxyFlags := []string{
+			"--proxy1.0", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname",
+			"--proxy-pass", "--proxy-cacert", "--proxy-capath", "--proxy-cert", "--proxy-key",
+			"--proxy-ciphers", "--proxy-tlsuser", "--proxy-tlspassword", "--haproxy-clientip",
+			"--proxy-service-name", "--proxy-pinnedpubkey", "--proxy-crlfile", "--proxy-cert-type",
+			"--proxy-key-type", "--proxy-tls13-ciphers", "--noproxy",
+		}
+		for _, flag := range proxyFlags {
+			for _, cmd := range []string{
+				"curl " + flag + " http://u:psecret@proxy.internal:1080 https://target.example.com/ok",
+				"curl " + flag + "=http://u:psecret@proxy.internal:1080 https://target.example.com/ok",
+			} {
+				req, err := anansi.ParseCURL(cmd)
+				if err != nil {
+					t.Fatalf("ParseCURL(%q) error: %v", cmd, err)
+				}
+				if req.URL != "https://target.example.com/ok" {
+					t.Fatalf("ParseCURL(%q) URL = %q, want target URL", cmd, req.URL)
+				}
+				if strings.Contains(req.URL, "psecret") || strings.Contains(req.Headers.Get("Authorization"), "psecret") {
+					t.Fatalf("ParseCURL(%q) leaked proxy secret", cmd)
+				}
+			}
+		}
+	})
 }
 
 func TestParseCURL_Errors(t *testing.T) {
@@ -232,6 +319,34 @@ func TestParseCURL_Errors(t *testing.T) {
 		{name: "blocked ftp scheme", cmd: "curl ftp://example.com/file", wantIs: anansi.ErrBlockedAddress},
 		{name: "blocked file scheme", cmd: "curl file:///etc/passwd", wantIs: anansi.ErrBlockedAddress},
 		{name: "oversized input", cmd: "curl https://example.com -d " + strings.Repeat("a", (1<<20)+1), wantSubs: "exceeds"},
+		{name: "invalid method spaces", cmd: "curl -X 'GET POST' https://example.com", wantSubs: "invalid HTTP method"},
+		{name: "invalid method crlf", cmd: "curl -X $'GET\\r\\n' https://example.com", wantSubs: "invalid HTTP method"},
+		{name: "invalid method colon", cmd: "curl -X 'GET:1' https://example.com", wantSubs: "invalid HTTP method"},
+		{name: "invalid method empty", cmd: "curl -X '' https://example.com", wantSubs: "invalid HTTP method"},
+		{name: "invalid header name space", cmd: "curl -H 'Bad Name: 1' https://example.com", wantSubs: "invalid header name"},
+		{name: "invalid header name trailing space", cmd: "curl -H 'BadName : 1' https://example.com", wantSubs: "invalid header name"},
+		{name: "invalid header name empty colon", cmd: "curl -H ': val' https://example.com", wantSubs: "invalid header name"},
+		{name: "invalid header name empty semicolon", cmd: "curl -H ';' https://example.com", wantSubs: "invalid header name"},
+		{name: "invalid header name non-tchar", cmd: "curl -H 'Bad(Name): 1' https://example.com", wantSubs: "invalid header name"},
+		{name: "header crlf injection", cmd: "curl -H $'X-A: 1\\r\\nX-Evil: 2' https://example.com", wantSubs: "invalid control character"},
+		{name: "header trailing crlf", cmd: "curl -H $'X-A: 1\\r\\n' https://example.com", wantSubs: "invalid control character"},
+		{name: "header nul byte", cmd: "curl -H $'X-A: a\\x00b' https://example.com", wantSubs: "invalid control character"},
+		{name: "header del byte", cmd: "curl -H $'X-A: a\\x7fb' https://example.com", wantSubs: "invalid control character"},
+		{name: "user-agent crlf injection", cmd: "curl -A $'UA\\r\\nEvil: 1' https://example.com", wantSubs: "invalid control character"},
+		{name: "referer crlf injection", cmd: "curl -e $'https://ref.test\\nEvil: 1' https://example.com", wantSubs: "invalid control character"},
+		{name: "cookie crlf injection", cmd: "curl -b $'sid=1\\r\\nEvil: 1' https://example.com", wantSubs: "invalid control character"},
+		{name: "basic auth nul injection", cmd: "curl -u $'alice:p\\x00w' https://example.com", wantSubs: "invalid control character"},
+		{name: "basic auth crlf injection", cmd: "curl -u $'alice:p\\r\\nw' https://example.com", wantSubs: "invalid control character"},
+		{name: "invalid Host userinfo", cmd: "curl -H 'Host: user@evil.com' https://example.com", wantSubs: "invalid Host header"},
+		{name: "invalid Host path", cmd: "curl -H 'Host: evil.com/path' https://example.com", wantSubs: "invalid Host header"},
+		{name: "invalid Host query", cmd: "curl -H 'Host: evil.com?q=1' https://example.com", wantSubs: "invalid Host header"},
+		{name: "invalid Host fragment", cmd: "curl -H 'Host: evil.com#frag' https://example.com", wantSubs: "invalid Host header"},
+		{name: "invalid Host whitespace", cmd: "curl -H 'Host: a.com b.com' https://example.com", wantSubs: "invalid Host header"},
+		{name: "invalid Host empty semicolon", cmd: "curl -H 'Host;' https://example.com", wantSubs: "Host header must not be empty"},
+		{name: "-G query newline rejected", cmd: "curl -G https://example.com -d $'a=1\\nb'", wantSubs: "invalid control character"},
+		{name: "-G query cr rejected", cmd: "curl -G https://example.com -d $'a=1\\rb'", wantSubs: "invalid control character"},
+		{name: "-G query nul rejected", cmd: "curl -G https://example.com -d $'a=1\\x00b'", wantSubs: "invalid control character"},
+		{name: "-G query del rejected", cmd: "curl -G https://example.com -d $'a=1\\x7fb'", wantSubs: "invalid control character"},
 	}
 
 	for _, tc := range errorCases {
@@ -333,6 +448,8 @@ func TestCleanText(t *testing.T) {
 		{name: "NBSP full-width and tabs collapse", in: "\u3000  Hello\u00A0\u00A0\t\n\r\u3000World\u2003!  ", want: "Hello World !"},
 		{name: "invisible between spaces still collapses", in: "foo \u200B \uFEFF bar", want: "foo bar"},
 		{name: "ASCII control bytes stripped", in: "a\x00b\x07c\x1Bd\x7Fe", want: "abcde"},
+		{name: "vertical tab and form feed collapse to space", in: "hello\fworld\vagain", want: "hello world again"},
+		{name: "leading and trailing vertical tab and form feed trimmed", in: "\v\f hello\f\v world \v\f", want: "hello world"},
 	}
 
 	for _, tc := range cases {
@@ -366,6 +483,8 @@ func TestParseWebTime(t *testing.T) {
 		{name: "RFC1123", raw: "Thu, 24 Dec 2026 07:30:45 GMT", want: time.Date(2026, 12, 24, 7, 30, 45, 0, time.UTC)},
 		{name: "RFC822Z", raw: "24 Dec 26 15:30 +0800", want: time.Date(2026, 12, 24, 15, 30, 0, 0, cst)},
 		{name: "RFC822", raw: "24 Dec 26 07:30 UTC", want: time.Date(2026, 12, 24, 7, 30, 0, 0, time.UTC)},
+		{name: "HTML5 local ISO datetime", raw: "2026-12-24T14:30:05", want: time.Date(2026, 12, 24, 14, 30, 5, 0, cst)},
+		{name: "HTML5 local ISO date min", raw: "2026-12-24T14:30", want: time.Date(2026, 12, 24, 14, 30, 0, 0, cst)},
 		{name: "dash datetime", raw: "2026-12-24 14:30:05", want: time.Date(2026, 12, 24, 14, 30, 5, 0, cst)},
 		{name: "dash date min", raw: "2026-12-24 14:30", want: time.Date(2026, 12, 24, 14, 30, 0, 0, cst)},
 		{name: "slash datetime", raw: "2026/01/05 09:05:03", want: time.Date(2026, 1, 5, 9, 5, 3, 0, cst)},
@@ -509,13 +628,20 @@ func TestRetryDo(t *testing.T) {
 		})
 	})
 
-	t.Run("stops immediately on Fatal and ErrDrop without sleeping", func(t *testing.T) {
+	t.Run("stops immediately on non-retryable errors without sleeping", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			err  error
 		}{
 			{"fatal", anansi.Fatal(errors.New("boom"))},
 			{"drop", anansi.ErrDrop},
+			{"blocked_address", anansi.ErrBlockedAddress},
+			{"host_not_allowed", anansi.ErrHostNotAllowed},
+			{"disallowed_content_type", anansi.ErrDisallowedContentType},
+			{"robots_disallowed", anansi.ErrRobotsDisallowed},
+			{"client_closed", anansi.ErrClientClosed},
+			{"downloader_closed", anansi.ErrDownloaderClosed},
+			{"engine_closed", anansi.ErrEngineClosed},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
@@ -610,6 +736,8 @@ func FuzzParseCURL(f *testing.F) {
 		`curl "unclosed`,
 		`curl $'unclosed\`,
 		`curl -G https://example.com?a=1 -d b=2`,
+		`curl -G https://example.com#top -d $'a=1 2#3\n4'`,
+		`curl -H 'Host: a.com' -H 'Host: b.com' --proxy1.0 http://u:p@127.0.0.1:8080 https://example.com`,
 		`curl file:///etc/passwd`,
 	}
 	for _, s := range seeds {

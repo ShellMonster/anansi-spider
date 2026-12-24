@@ -25,13 +25,13 @@ func CleanText(s string) string {
 	b.Grow(len(s))
 	pendingSpace, hasWritten := false, false
 	for _, r := range s {
-		if isInvisibleOrControlRune(r) {
-			continue
-		}
 		if r == '\u00A0' || r == '\u3000' || unicode.IsSpace(r) {
 			if hasWritten {
 				pendingSpace = true
 			}
+			continue
+		}
+		if isInvisibleOrControlRune(r) {
 			continue
 		}
 		if pendingSpace {
@@ -45,7 +45,7 @@ func CleanText(s string) string {
 }
 
 func isInvisibleOrControlRune(r rune) bool {
-	if r == '\t' || r == '\n' || r == '\r' {
+	if unicode.IsSpace(r) {
 		return false
 	}
 	return r < 0x20 || r == 0x7F || r == '\u00AD' || r == '\uFEFF' ||
@@ -84,6 +84,7 @@ var (
 		time.RFC3339Nano, time.RFC1123Z, time.RFC1123, time.RFC822Z, time.RFC822,
 	}
 	webTimeLocalLayouts = []string{
+		"2006-01-02T15:04:05", "2006-01-02T15:04",
 		"2006-1-2 15:04:05", "2006-1-2 15:04",
 		"2006/1/2 15:04:05", "2006/1/2 15:04",
 		"2006.1.2 15:04:05", "2006.1.2 15:04",
@@ -311,10 +312,12 @@ func parseOptionalHMS(hStr, mStr, sStr string) (int, int, int, error) {
 }
 
 // RetryDo executes fn up to attempts times (minimum 1) with context-aware
-// exponential backoff. It stops immediately on nil error, FatalError, ErrDrop,
-// context cancellation, or the final attempt. Between attempts it honors
-// RetryAfter(err) when present and positive, falling back to
-// ExponentialBackoff(base, maxDur, attempt), and waits via SleepContext.
+// exponential backoff. It stops immediately on nil error, any non-retryable
+// error per [IsRetryable] (including [FatalError], [ErrDrop], policy
+// rejections, and closed-component errors), context cancellation, or the final
+// attempt. Between attempts it honors RetryAfter(err) when present and
+// positive, falling back to ExponentialBackoff(base, maxDur, attempt), and
+// waits via SleepContext.
 func RetryDo[T any](
 	ctx context.Context,
 	attempts int,
@@ -342,7 +345,7 @@ func RetryDo[T any](
 			return val, nil
 		}
 		lastErr = err
-		if IsFatal(err) || IsDrop(err) || ctx.Err() != nil || attempt == attempts-1 {
+		if !IsRetryable(err) || ctx.Err() != nil || attempt == attempts-1 {
 			return zero, err
 		}
 		wait, ok := RetryAfter(err)
