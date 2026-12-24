@@ -1,6 +1,7 @@
 * **Getting Started**
   * [Overview](/README.md)
   * [Quickstart](/guide/quickstart.md)
+  * [Examples](/guide/examples.md)
   * [Architecture v5](/architecture.md)
 
 * **Spider Modes**
