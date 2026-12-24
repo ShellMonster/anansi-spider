@@ -1,0 +1,420 @@
+package anansi_test
+
+import (
+	"context"
+	"net/http"
+	"runtime"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+)
+
+func TestBuiltinProfilesCoherence(t *testing.T) {
+	t.Parallel()
+
+	highEntropyNames := []string{
+		"Sec-Ch-Ua-Arch",
+		"Sec-Ch-Ua-Bitness",
+		"Sec-Ch-Ua-Full-Version",
+		"Sec-Ch-Ua-Full-Version-List",
+		"Sec-Ch-Ua-Model",
+		"Sec-Ch-Ua-Platform-Version",
+		"Sec-Ch-Ua-WoW64",
+		"Device-Memory",
+		"Dpr",
+		"Viewport-Width",
+	}
+
+	categories := []anansi.BrowserCategory{
+		anansi.CategoryChrome,
+		anansi.CategoryMobileChrome,
+		anansi.CategoryFirefox,
+		anansi.CategorySafari,
+		anansi.CategoryEdge,
+		anansi.CategoryCrawler,
+	}
+
+	for _, cat := range categories {
+		profiles := anansi.BuiltinProfiles(cat)
+		if len(profiles) == 0 {
+			t.Fatalf("category %q returned 0 built-in profiles", cat)
+		}
+		for _, p := range profiles {
+			if p.Name == "" || p.UA == "" || p.TLSKey == "" {
+				t.Errorf("profile %+v missing required Name/UA/TLSKey", p)
+			}
+			// Low-entropy Headers MUST NEVER contain high-entropy Client Hints.
+			for k := range p.Headers {
+				for _, he := range highEntropyNames {
+					if strings.EqualFold(k, he) {
+						t.Errorf("profile %q leaks high-entropy hint %q in default Headers", p.Name, k)
+					}
+				}
+			}
+
+			switch cat {
+			case anansi.CategoryFirefox, anansi.CategorySafari:
+				for k := range p.Headers {
+					if strings.HasPrefix(strings.ToLower(k), "sec-ch-ua") {
+						t.Errorf("%s profile %q must not send Sec-CH-UA header %q", cat, p.Name, k)
+					}
+				}
+				if len(p.HighEntropyHints) != 0 {
+					t.Errorf("%s profile %q must not have HighEntropyHints", cat, p.Name)
+				}
+			case anansi.CategoryCrawler:
+				if p.Kind != anansi.ProfileCrawler || p.Browser != anansi.BrowserCrawler {
+					t.Errorf("crawler profile %q has wrong kind/browser: %v/%v", p.Name, p.Kind, p.Browser)
+				}
+				for k := range p.Headers {
+					lk := strings.ToLower(k)
+					if strings.HasPrefix(lk, "sec-fetch-") || strings.HasPrefix(lk, "sec-ch-") || lk == "upgrade-insecure-requests" {
+						t.Errorf("crawler profile %q must not send browser header %q", p.Name, k)
+					}
+				}
+				if len(p.HighEntropyHints) != 0 {
+					t.Errorf("crawler profile %q must not have HighEntropyHints", p.Name)
+				}
+			case anansi.CategoryChrome, anansi.CategoryEdge:
+				if p.Headers["Sec-Ch-Ua"] == "" || p.Headers["Sec-Ch-Ua-Platform"] == "" {
+					t.Errorf("chromium desktop profile %q missing low-entropy Sec-Ch-Ua headers", p.Name)
+				}
+				if len(p.HighEntropyHints) == 0 {
+					t.Errorf("chromium desktop profile %q missing HighEntropyHints", p.Name)
+				}
+			case anansi.CategoryMobileChrome:
+				if p.Kind != anansi.ProfileMobile {
+					t.Errorf("mobile chrome profile %q must have ProfileMobile kind", p.Name)
+				}
+				if p.OS == "ios" {
+					for k := range p.Headers {
+						if strings.HasPrefix(strings.ToLower(k), "sec-ch-ua") {
+							t.Errorf("iOS CriOS profile %q must not send Sec-CH-UA header %q", p.Name, k)
+						}
+					}
+				} else if p.Headers["Sec-Ch-Ua-Mobile"] != "?1" {
+					t.Errorf("android chrome profile %q must set Sec-Ch-Ua-Mobile=?1", p.Name)
+				}
+			}
+		}
+	}
+
+	if uas := anansi.BuiltinUserAgents(anansi.CategoryCrawler); len(uas) < 3 {
+		t.Fatalf("expected at least 3 crawler user agents, got %d", len(uas))
+	}
+}
+
+func TestProfilePickerDefaultOSAlignmentAndOverride(t *testing.T) {
+	t.Parallel()
+
+	expectedHostOS := "linux"
+	switch runtime.GOOS {
+	case "darwin":
+		expectedHostOS = "macos"
+	case "windows":
+		expectedHostOS = "windows"
+	}
+
+	defaultPicker := anansi.NewProfilePicker()
+	for _, p := range defaultPicker.Profiles() {
+		if p.Browser != anansi.BrowserChrome || p.Kind != anansi.ProfileBrowser {
+			t.Errorf("default picker expected desktop Chrome, got %q (%v/%v)", p.Name, p.Browser, p.Kind)
+		}
+		if p.OS != expectedHostOS {
+			t.Errorf("default picker expected host OS %q, got %q for %q", expectedHostOS, p.OS, p.Name)
+		}
+	}
+
+	winPicker := anansi.NewProfilePicker(anansi.WithOS("windows"), anansi.WithAcceptLanguage("zh-CN,zh;q=0.9"))
+	for _, p := range winPicker.Profiles() {
+		if p.OS != "windows" {
+			t.Errorf("expected windows OS override, got %q", p.OS)
+		}
+		if p.Headers["Accept-Language"] != "zh-CN,zh;q=0.9" {
+			t.Errorf("expected Accept-Language override, got %q", p.Headers["Accept-Language"])
+		}
+	}
+}
+
+func TestProfilePickerSessionStickyTTLRotateAndLRU(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		idx := 0
+		picker := anansi.NewProfilePicker(
+			anansi.WithBrowserCategories(anansi.CategoryChrome),
+			anansi.WithOS("linux"),
+			anansi.WithSessionTTL(10*time.Minute),
+			anansi.WithMaxSessions(2),
+			anansi.WithProfileRand(func(n int) int {
+				v := idx % n
+				idx++
+				return v
+			}),
+		)
+
+		p1 := picker.Pick("proxy-1", "example.com")
+		p1Again := picker.Pick("proxy-1", "EXAMPLE.COM")
+		if p1.Name != p1Again.Name {
+			t.Fatalf("expected sticky profile %q, got %q", p1.Name, p1Again.Name)
+		}
+
+		// Rotate picks a different profile and updates session.
+		pRotated := picker.Rotate("proxy-1", "example.com")
+		if pRotated.Name == p1.Name {
+			t.Fatalf("expected Rotate to pick a different profile from %q", p1.Name)
+		}
+		if got := picker.Pick("proxy-1", "example.com"); got.Name != pRotated.Name {
+			t.Fatalf("expected post-rotate sticky profile %q, got %q", pRotated.Name, got.Name)
+		}
+
+		// Bounded LRU eviction with MaxSessions=2.
+		_ = picker.Pick("proxy-2", "a.com")
+		_ = picker.Pick("proxy-3", "b.com")
+		if got := picker.SessionCount(); got != 2 {
+			t.Fatalf("expected bounded session count 2, got %d", got)
+		}
+
+		// Advance past SessionTTL -> expired session is evicted and re-selected.
+		beforeExpiry := picker.Pick("proxy-3", "b.com")
+		time.Sleep(11 * time.Minute)
+		synctest.Wait()
+		afterExpiry := picker.Pick("proxy-3", "b.com")
+		if beforeExpiry.Name == "" || afterExpiry.Name == "" {
+			t.Fatalf("unexpected empty profile name")
+		}
+		if picker.SessionCount() > 2 {
+			t.Fatalf("session count exceeded max: %d", picker.SessionCount())
+		}
+	})
+}
+
+func TestProfilePickerPerRequestRandom(t *testing.T) {
+	t.Parallel()
+
+	pA := anansi.BrowserProfile{Name: "a", UA: "UA-A", Weight: 1}
+	pB := anansi.BrowserProfile{Name: "b", UA: "UA-B", Weight: 3}
+
+	seq := []int{0, 1, 2, 3}
+	pos := 0
+	picker := anansi.NewProfilePicker(
+		anansi.WithProfiles(pA, pB),
+		anansi.WithPerRequestRandom(true),
+		anansi.WithProfileRand(func(n int) int {
+			v := seq[pos%len(seq)] % n
+			pos++
+			return v
+		}),
+	)
+
+	counts := map[string]int{}
+	for range 4 {
+		p := picker.Pick("proxy-1", "example.com")
+		counts[p.Name]++
+	}
+	if counts["a"] != 1 || counts["b"] != 3 {
+		t.Fatalf("expected weighted counts a=1 b=3, got %v", counts)
+	}
+	if picker.SessionCount() != 0 {
+		t.Fatalf("per-request random mode must not cache sessions, got %d", picker.SessionCount())
+	}
+}
+
+func TestAcceptCHCacheHTTPSOnlyCanonicalOrderAndWildcard(t *testing.T) {
+	t.Parallel()
+
+	cache := anansi.NewAcceptCHCache(2)
+	profiles := anansi.BuiltinProfiles(anansi.CategoryChrome)
+	prof := profiles[0]
+
+	// HTTP origin MUST be ignored.
+	h := make(http.Header)
+	h.Set("Accept-CH", "Sec-CH-UA-Platform-Version, Sec-CH-UA-Arch")
+	cache.Record("http://example.com/page", h)
+	if hints := cache.HintsFor("http://example.com/page", &prof); len(hints) != 0 {
+		t.Fatalf("HTTP origin must never receive high-entropy hints, got %v", hints)
+	}
+
+	// HTTPS origin records out-of-order hints and replays strictly in canonical order.
+	cache.Record("https://example.com:443/page", h)
+	hints := cache.HintsFor("https://example.com/other", &prof)
+	if len(hints) != 2 {
+		t.Fatalf("expected 2 opted-in hints, got %v", hints)
+	}
+	if hints[0].Name != "Sec-Ch-Ua-Arch" || hints[1].Name != "Sec-Ch-Ua-Platform-Version" {
+		t.Fatalf("expected canonical Chrome order [Sec-Ch-Ua-Arch, Sec-Ch-Ua-Platform-Version], got %v", hints)
+	}
+
+	// Wildcard "*" opts in all profile high-entropy hints in canonical order.
+	wh := make(http.Header)
+	wh.Set("Accept-CH", "*")
+	cache.Record("https://wild.example.com/", wh)
+	wildHints := cache.HintsFor("https://wild.example.com/api", &prof)
+	if len(wildHints) != len(prof.HighEntropyHints) {
+		t.Fatalf("expected %d wildcard hints, got %d", len(prof.HighEntropyHints), len(wildHints))
+	}
+
+	// Bounded LRU eviction (maxOrigins = 2): adding a 3rd origin evicts oldest.
+	cache.Record("https://third.example.com/", h)
+	if evicted := cache.HintsFor("https://example.com/", &prof); len(evicted) != 0 {
+		t.Fatalf("expected oldest origin to be evicted from LRU cache, got %v", evicted)
+	}
+}
+
+func TestIdentityMiddlewareModesAcceptCHAndAutoRotate(t *testing.T) {
+	t.Parallel()
+
+	picker := anansi.NewProfilePicker(
+		anansi.WithBrowserCategories(anansi.CategoryChrome),
+		anansi.WithOS("linux"),
+	)
+	chCache := anansi.NewAcceptCHCache()
+
+	mw := anansi.IdentityMiddleware(
+		picker,
+		anansi.WithAcceptCHCache(chCache),
+		anansi.WithRotateOnStatus(http.StatusForbidden),
+	)
+
+	var seenProfiles []string
+	var lastHeaders http.Header
+	step := 0
+
+	dl := mw(func(_ context.Context, attempt *anansi.Attempt) (*anansi.Response, error) {
+		step++
+		if attempt.Profile == nil {
+			t.Fatalf("attempt.Profile was nil")
+		}
+		seenProfiles = append(seenProfiles, attempt.Profile.Name)
+		lastHeaders = attempt.Request.Headers.Clone()
+
+		respHeaders := make(http.Header)
+		status := http.StatusOK
+		if step == 1 {
+			respHeaders.Set("Accept-CH", "Sec-CH-UA-Platform-Version, Sec-CH-UA-Arch")
+		}
+		if step == 2 {
+			status = http.StatusForbidden
+		}
+		return &anansi.Response{
+			Request:    attempt.Request,
+			StatusCode: status,
+			URL:        attempt.Request.URL,
+			Headers:    respHeaders,
+		}, nil
+	})
+
+	proxy := &anansi.ProxyEndpoint{ID: "p1", URL: "http://127.0.0.1:8080"}
+
+	// Request 1: preserves caller-explicit Accept header, sends NO high-entropy hints yet.
+	req1 := anansi.NewRequest("https://shop.example.com/item", anansi.WithHeader("Accept", "application/json"))
+	if _, err := dl(context.Background(), &anansi.Attempt{Request: req1, Proxy: proxy}); err != nil {
+		t.Fatalf("req1 failed: %v", err)
+	}
+	if lastHeaders.Get("Accept") != "application/json" {
+		t.Fatalf("caller-explicit Accept header was clobbered: %q", lastHeaders.Get("Accept"))
+	}
+	if lastHeaders.Get("Sec-Ch-Ua-Arch") != "" {
+		t.Fatalf("high-entropy hint must not be sent before Accept-CH opt-in")
+	}
+
+	// Request 2 (ModeFetch with same-origin Referer): strips nav-only headers,
+	// sets Fetch metadata, replays opted-in high-entropy hints, and receives 403 -> triggers Rotate!
+	req2 := anansi.NewRequest(
+		"https://shop.example.com/api/data",
+		anansi.WithHeader("Referer", "https://shop.example.com/item"),
+		anansi.WithHeader("Cache-Control", "no-cache"),
+		anansi.WithHeader("Upgrade-Insecure-Requests", "1"),
+	)
+	_ = req2.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+	if _, err := dl(context.Background(), &anansi.Attempt{Request: req2, Proxy: proxy}); err != nil {
+		t.Fatalf("req2 failed: %v", err)
+	}
+	if lastHeaders.Get("Upgrade-Insecure-Requests") != "" || lastHeaders.Get("Sec-Fetch-User") != "" || lastHeaders.Get("Cache-Control") != "" {
+		t.Fatalf("ModeFetch must strip navigation-only headers, got %v", lastHeaders)
+	}
+	if lastHeaders.Get("Sec-Fetch-Dest") != "empty" || lastHeaders.Get("Sec-Fetch-Mode") != "cors" || lastHeaders.Get("Sec-Fetch-Site") != "same-origin" {
+		t.Fatalf("ModeFetch headers mismatch: dest=%q mode=%q site=%q",
+			lastHeaders.Get("Sec-Fetch-Dest"), lastHeaders.Get("Sec-Fetch-Mode"), lastHeaders.Get("Sec-Fetch-Site"))
+	}
+	if lastHeaders.Get("Sec-Ch-Ua-Arch") == "" || lastHeaders.Get("Sec-Ch-Ua-Platform-Version") == "" {
+		t.Fatalf("expected opted-in high-entropy hints after HTTPS Accept-CH, got %v", lastHeaders)
+	}
+	if seenProfiles[0] != seenProfiles[1] {
+		t.Fatalf("expected sticky profile before 403, got %q vs %q", seenProfiles[0], seenProfiles[1])
+	}
+
+	// Request 3: after 403 rotation, profile must have changed. ModeFetch without Referer -> Sec-Fetch-Site: none.
+	req3 := anansi.NewRequest("https://shop.example.com/api/data2")
+	_ = req3.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+	if _, err := dl(context.Background(), &anansi.Attempt{Request: req3, Proxy: proxy}); err != nil {
+		t.Fatalf("req3 failed: %v", err)
+	}
+	if seenProfiles[2] == seenProfiles[1] {
+		t.Fatalf("expected 403 to rotate profile away from %q", seenProfiles[1])
+	}
+	if lastHeaders.Get("Sec-Fetch-Site") != "none" {
+		t.Fatalf("expected Sec-Fetch-Site=none without Referer, got %q", lastHeaders.Get("Sec-Fetch-Site"))
+	}
+}
+
+func TestRandomUAMiddleware(t *testing.T) {
+	t.Parallel()
+
+	mw := anansi.RandomUAMiddleware(anansi.CategoryCrawler)
+	dl := mw(func(_ context.Context, attempt *anansi.Attempt) (*anansi.Response, error) {
+		if attempt.Profile == nil || attempt.Profile.Kind != anansi.ProfileCrawler {
+			t.Fatalf("expected crawler profile, got %+v", attempt.Profile)
+		}
+		if attempt.Request.Headers.Get("User-Agent") == "" {
+			t.Fatalf("expected User-Agent to be stamped")
+		}
+		if attempt.Request.Headers.Get("Sec-Fetch-Mode") != "" {
+			t.Fatalf("crawler must not send Sec-Fetch-Mode")
+		}
+		return &anansi.Response{StatusCode: 200}, nil
+	})
+
+	for range 10 {
+		req := anansi.NewRequest("https://example.com/")
+		if _, err := dl(context.Background(), &anansi.Attempt{Request: req}); err != nil {
+			t.Fatalf("download failed: %v", err)
+		}
+	}
+}
+
+func BenchmarkProfilePickerSticky(b *testing.B) {
+	picker := anansi.NewProfilePicker()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		_ = picker.Pick("proxy-1", "example.com")
+	}
+}
+
+func BenchmarkProfilePickerRandom(b *testing.B) {
+	picker := anansi.NewProfilePicker(anansi.WithPerRequestRandom(true))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		_ = picker.Pick("proxy-1", "example.com")
+	}
+}
+
+func BenchmarkIdentityMiddleware(b *testing.B) {
+	picker := anansi.NewProfilePicker()
+	mw := anansi.IdentityMiddleware(picker)
+	dl := mw(func(_ context.Context, attempt *anansi.Attempt) (*anansi.Response, error) {
+		return &anansi.Response{StatusCode: 200}, nil
+	})
+	baseReq := anansi.NewRequest("https://example.com/page")
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		attempt := &anansi.Attempt{Request: baseReq.CloneForAttempt()}
+		_, _ = dl(ctx, attempt)
+	}
+}

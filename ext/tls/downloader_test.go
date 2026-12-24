@@ -1,0 +1,1303 @@
+package tls
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	cryptotls "crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+	fhttp "github.com/bogdanfinn/fhttp"
+)
+
+func certPoolFromServer(t *testing.T, srv *httptest.Server) *x509.CertPool {
+	t.Helper()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return pool
+}
+
+func TestHTTP2AndHTTP1AndRequestBodies(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("X-Proto", r.Proto)
+		w.Header().Set("X-Method", r.Method)
+		w.Header().Set("X-UA", r.Header.Get("User-Agent"))
+		w.Header().Set("X-Content-Type", r.Header.Get("Content-Type"))
+		w.Header().Set("X-Custom", r.Header.Get("X-Custom"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+	})
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	roots := certPoolFromServer(t, srv)
+
+	for _, tc := range []struct {
+		name      string
+		disableH2 bool
+		wantProto string
+	}{
+		{"h2", false, "HTTP/2.0"},
+		{"h1", true, "HTTP/1.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dl := NewDownloader(
+				WithProfile(ProfileChrome150),
+				WithDisableHTTP2(tc.disableH2),
+				WithRootCAs(roots),
+			)
+			defer dl.Close()
+
+			// 1. GET request
+			getResp, err := dl.Download(context.Background(), &anansi.Attempt{
+				Request: anansi.NewRequest(srv.URL + "/echo"),
+			})
+			if err != nil {
+				t.Fatalf("GET failed: %v", err)
+			}
+			if got := getResp.Headers.Get("X-Proto"); got != tc.wantProto {
+				t.Fatalf("GET proto=%q, want %q", got, tc.wantProto)
+			}
+			if got := getResp.Headers.Get("X-UA"); got != ProfileChrome150.UserAgent {
+				t.Fatalf("GET User-Agent=%q, want %q", got, ProfileChrome150.UserAgent)
+			}
+
+			// 2. POST / PUT / PATCH with bodies (proving tls-client handles bodies directly)
+			for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch} {
+				payload := []byte(`{"method":"` + method + `","ok":true}`)
+				req := anansi.NewRequest(
+					srv.URL+"/echo",
+					anansi.WithMethod(method),
+					anansi.WithBody(payload),
+					anansi.WithHeader("Content-Type", "application/json"),
+					anansi.WithHeader("X-Custom", "anansi-"+method),
+				)
+				resp, err := dl.Download(context.Background(), &anansi.Attempt{Request: req})
+				if err != nil {
+					t.Fatalf("%s failed: %v", method, err)
+				}
+				if resp.Headers.Get("X-Proto") != tc.wantProto {
+					t.Fatalf("%s proto=%q, want %q", method, resp.Headers.Get("X-Proto"), tc.wantProto)
+				}
+				if resp.Headers.Get("X-Method") != method {
+					t.Fatalf("%s method=%q, want %q", method, resp.Headers.Get("X-Method"), method)
+				}
+				if resp.Headers.Get("X-Content-Type") != "application/json" {
+					t.Fatalf("%s content-type=%q", method, resp.Headers.Get("X-Content-Type"))
+				}
+				if resp.Headers.Get("X-Custom") != "anansi-"+method {
+					t.Fatalf("%s x-custom=%q", method, resp.Headers.Get("X-Custom"))
+				}
+				if !bytes.Equal(resp.Body, payload) {
+					t.Fatalf("%s echoed body=%q, want %q", method, resp.Body, payload)
+				}
+			}
+		})
+	}
+}
+
+func TestHeaderOrderPreservationOnWire(t *testing.T) {
+	// Use a raw HTTP/1.1 TLS server so we can read the exact wire header order
+	// emitted by bogdanfinn/tls-client.
+	certSrv := httptest.NewTLSServer(http.NewServeMux())
+	tlsCert := certSrv.TLS.Certificates[0]
+	certSrv.Close()
+
+	ln, err := cryptotls.Listen("tcp", "127.0.0.1:0", &cryptotls.Config{
+		Certificates: []cryptotls.Certificate{tlsCert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatalf("tls listen: %v", err)
+	}
+	defer ln.Close()
+
+	wireOrderCh := make(chan []string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		br := bufio.NewReader(conn)
+		// Read request line.
+		if _, err := br.ReadString('\n'); err != nil {
+			return
+		}
+		var order []string
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				break
+			}
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				break
+			}
+			if name, _, ok := strings.Cut(trimmed, ":"); ok {
+				order = append(order, strings.ToLower(strings.TrimSpace(name)))
+			}
+		}
+		wireOrderCh <- order
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+	}()
+
+	dl := NewDownloader(
+		WithProfile(ProfileChrome150),
+		WithDisableHTTP2(true),
+		WithInsecureSkipVerify(true),
+	)
+	defer dl.Close()
+
+	req := anansi.NewRequest(
+		"https://"+ln.Addr().String()+"/order",
+		anansi.WithHeader("X-Zeta", "z"),
+		anansi.WithHeader("X-Alpha", "a"),
+	)
+	resp, err := dl.Download(context.Background(), &anansi.Attempt{Request: req})
+	if err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if string(resp.Body) != "ok" {
+		t.Fatalf("body=%q, want ok", resp.Body)
+	}
+
+	var gotOrder []string
+	select {
+	case gotOrder = <-wireOrderCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for wire header order")
+	}
+
+	// Verify key Chrome order invariants: sec-ch-ua -> user-agent -> accept -> accept-encoding -> accept-language -> x-alpha -> x-zeta.
+	mustOrder := []string{
+		"sec-ch-ua",
+		"sec-ch-ua-mobile",
+		"sec-ch-ua-platform",
+		"user-agent",
+		"accept",
+		"accept-encoding",
+		"accept-language",
+		"x-alpha",
+		"x-zeta",
+	}
+	lastIdx := -1
+	for _, h := range mustOrder {
+		idx := slices.Index(gotOrder, h)
+		if idx == -1 {
+			t.Fatalf("missing expected header %q in wire order %v", h, gotOrder)
+		}
+		if idx <= lastIdx {
+			t.Fatalf("header %q at index %d appeared out of order (prev=%d) in %v", h, idx, lastIdx, gotOrder)
+		}
+		lastIdx = idx
+	}
+}
+
+func TestProfileResolverAndCookiesAndRedirects(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/set-cookie", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "anansi123", Path: "/"})
+		http.Redirect(w, r, "/whoami", http.StatusFound)
+	})
+	mux.HandleFunc("/whoami", func(w http.ResponseWriter, r *http.Request) {
+		c, _ := r.Cookie("sid")
+		val := ""
+		if c != nil {
+			val = c.Value
+		}
+		w.Header().Set("X-Cookie", val)
+		w.Header().Set("X-UA", r.Header.Get("User-Agent"))
+		w.Header().Set("X-Sec-CH-UA", r.Header.Get("Sec-Ch-Ua"))
+		_, _ = io.WriteString(w, "done")
+	})
+
+	srv := httptest.NewTLSServer(mux)
+	defer srv.Close()
+
+	// 1. Dynamic ProfileResolver + shared cookie jar + redirects followed
+	dl := NewDownloader(
+		WithInsecureSkipVerify(true),
+		WithCookies(true),
+		WithProfileResolver(func(attempt *anansi.Attempt) Profile {
+			if strings.Contains(attempt.Request.URL, "firefox") {
+				return ProfileFirefox148
+			}
+			return ProfileChrome150
+		}),
+	)
+	defer dl.Close()
+
+	resp1, err := dl.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest(srv.URL + "/set-cookie"),
+	})
+	if err != nil {
+		t.Fatalf("redirect+cookie request failed: %v", err)
+	}
+	if resp1.StatusCode != http.StatusOK || !strings.HasSuffix(resp1.URL, "/whoami") {
+		t.Fatalf("unexpected final response status=%d url=%q", resp1.StatusCode, resp1.URL)
+	}
+	if resp1.Headers.Get("X-Cookie") != "anansi123" {
+		t.Fatalf("cookie not preserved across redirect: got %q", resp1.Headers.Get("X-Cookie"))
+	}
+	if resp1.Headers.Get("X-Sec-CH-UA") == "" {
+		t.Fatal("expected Chrome Sec-Ch-Ua header")
+	}
+
+	// Same profile (Chrome) reuses session cookie across subsequent requests.
+	respSame, err := dl.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest(srv.URL + "/whoami"),
+	})
+	if err != nil {
+		t.Fatalf("same-profile chrome whoami failed: %v", err)
+	}
+	if respSame.Headers.Get("X-Cookie") != "anansi123" {
+		t.Fatalf("same-profile cookie not preserved: got %q, want anansi123", respSame.Headers.Get("X-Cookie"))
+	}
+
+	// Switch to Firefox via ProfileResolver: must have Firefox UA, no Sec-Ch-Ua,
+	// and an isolated cookie jar (no cross-profile cookie correlation).
+	resp2, err := dl.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest(srv.URL + "/whoami?profile=firefox"),
+	})
+	if err != nil {
+		t.Fatalf("firefox resolver request failed: %v", err)
+	}
+	if !strings.Contains(resp2.Headers.Get("X-UA"), "Firefox/148") {
+		t.Fatalf("expected Firefox/148 UA, got %q", resp2.Headers.Get("X-UA"))
+	}
+	if resp2.Headers.Get("X-Sec-CH-UA") != "" {
+		t.Fatalf("Firefox request must not send Sec-Ch-Ua, got %q", resp2.Headers.Get("X-Sec-CH-UA"))
+	}
+	if resp2.Headers.Get("X-Cookie") != "" {
+		t.Fatalf("cookie jar leaked across rotated profiles: got %q, want empty", resp2.Headers.Get("X-Cookie"))
+	}
+	if stats := dl.PoolStats(); stats.TLSClientPoolSize != 2 {
+		t.Fatalf("expected 2 pooled tls-clients (chrome + firefox), got %d", stats.TLSClientPoolSize)
+	}
+
+	// 2. FollowRedirects = false
+	dlNoRedir := NewDownloader(
+		WithInsecureSkipVerify(true),
+		WithFollowRedirects(false),
+	)
+	defer dlNoRedir.Close()
+
+	respNoRedir, err := dlNoRedir.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest(srv.URL + "/set-cookie"),
+	})
+	if err != nil {
+		t.Fatalf("no-redirect download failed: %v", err)
+	}
+	if respNoRedir.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 with FollowRedirects=false, got %d", respNoRedir.StatusCode)
+	}
+
+	// 3. CheckRedirect custom policy returning http.ErrUseLastResponse
+	dlCustomRedir := NewDownloader(
+		WithInsecureSkipVerify(true),
+		WithCheckRedirect(func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		}),
+	)
+	defer dlCustomRedir.Close()
+
+	respCustom, err := dlCustomRedir.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest(srv.URL + "/set-cookie"),
+	})
+	if err != nil {
+		t.Fatalf("custom redirect download failed: %v", err)
+	}
+	if respCustom.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 with ErrUseLastResponse CheckRedirect, got %d", respCustom.StatusCode)
+	}
+}
+
+func TestRequestHostHeaderPreserved(t *testing.T) {
+	var gotHost string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+
+	dl := NewDownloader(WithInsecureSkipVerify(true))
+	defer dl.Close()
+
+	req := anansi.NewRequest(srv.URL+"/host", anansi.WithHeader("Host", "virtual.example.test"))
+	if _, err := dl.Download(context.Background(), &anansi.Attempt{Request: req}); err != nil {
+		t.Fatalf("download failed: %v", err)
+	}
+	if gotHost != "virtual.example.test" {
+		t.Fatalf("Host=%q, want virtual.example.test", gotHost)
+	}
+}
+
+func TestDialOverrideIPv6AndHostFormatting(t *testing.T) {
+	cases := []struct {
+		orig     string
+		targetIP string
+		want     string
+	}{
+		{"example.com:443", "127.0.0.1", "127.0.0.1:443"},
+		{"example.com:443", "::1", "[::1]:443"},
+		{"example.com:443", "[::1]", "[::1]:443"},
+		{"example.com:443", "[::1]:8443", "[::1]:8443"},
+		{"example.com:443", "10.0.0.5:9443", "10.0.0.5:9443"},
+		{"example.com:443", "2001:db8::1", "[2001:db8::1]:443"},
+		{"example.com:443", "[2001:db8::1]", "[2001:db8::1]:443"},
+		{"example.com:443", "", "example.com:443"},
+	}
+	for _, tc := range cases {
+		if got, _ := anansi.OverrideDialAddr(tc.orig, tc.targetIP); got != tc.want {
+			t.Errorf("anansi.OverrideDialAddr(%q, %q) = %q, want %q", tc.orig, tc.targetIP, got, tc.want)
+		}
+	}
+
+	// Verify IPv6 listener round-trip if IPv6 loopback is available on host.
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ipv6-ok")
+	}))
+	srv.Listener = ln
+	srv.StartTLS()
+	defer srv.Close()
+
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	dl := NewDownloader(
+		WithInsecureSkipVerify(true),
+	)
+	defer dl.Close()
+
+	resp, err := dl.Download(context.Background(), &anansi.Attempt{
+		Request:  anansi.NewRequest("https://ipv6-host.example:" + port + "/"),
+		TargetIP: "[::1]",
+	})
+	if err != nil {
+		t.Fatalf("IPv6 TargetIP download failed: %v", err)
+	}
+	if string(resp.Body) != "ipv6-ok" {
+		t.Fatalf("body=%q, want ipv6-ok", resp.Body)
+	}
+}
+
+func TestFHTTPHeaderOrderPreservesCookieAndRefererSlots(t *testing.T) {
+	req := anansi.NewRequest("https://example.test/page")
+	freq, err := buildFHTTPRequest(context.Background(), req, nil, http.MethodGet, ProfileChrome150, true)
+	if err != nil {
+		t.Fatalf("buildFHTTPRequest: %v", err)
+	}
+	order := freq.Header[fhttp.HeaderOrderKey]
+	if !slices.Contains(order, "cookie") {
+		t.Fatalf("HeaderOrderKey missing 'cookie' slot: %v", order)
+	}
+	if !slices.Contains(order, "referer") {
+		t.Fatalf("HeaderOrderKey missing 'referer' slot: %v", order)
+	}
+
+	// Verify wire order when CookieJar populates Cookie on an HTTP/1.1 TLS request:
+	// Chrome places "cookie" AFTER "accept-language" and BEFORE caller custom headers.
+	certSrv := httptest.NewTLSServer(http.NewServeMux())
+	tlsCert := certSrv.TLS.Certificates[0]
+	certSrv.Close()
+
+	ln, err := cryptotls.Listen("tcp", "127.0.0.1:0", &cryptotls.Config{
+		Certificates: []cryptotls.Certificate{tlsCert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatalf("tls listen: %v", err)
+	}
+	defer ln.Close()
+
+	wireOrderCh := make(chan []string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		br := bufio.NewReader(conn)
+		if _, err := br.ReadString('\n'); err != nil {
+			return
+		}
+		var got []string
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				break
+			}
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				break
+			}
+			if name, _, ok := strings.Cut(trimmed, ":"); ok {
+				got = append(got, strings.ToLower(strings.TrimSpace(name)))
+			}
+		}
+		wireOrderCh <- got
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+	}()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	targetURL, _ := url.Parse("https://" + ln.Addr().String() + "/jar")
+	jar.SetCookies(targetURL, []*http.Cookie{{Name: "sid", Value: "jar-cookie"}})
+
+	dl := NewDownloader(
+		WithProfile(ProfileChrome150),
+		WithDisableHTTP2(true),
+		WithInsecureSkipVerify(true),
+		WithCookieJar(jar),
+	)
+	defer dl.Close()
+
+	resp, err := dl.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest(targetURL.String(), anansi.WithHeader("X-After", "1")),
+	})
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	if string(resp.Body) != "ok" {
+		t.Fatalf("body=%q, want ok", resp.Body)
+	}
+
+	var gotOrder []string
+	select {
+	case gotOrder = <-wireOrderCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for wire header order")
+	}
+
+	acceptLangIdx := slices.Index(gotOrder, "accept-language")
+	cookieIdx := slices.Index(gotOrder, "cookie")
+	afterIdx := slices.Index(gotOrder, "x-after")
+	if acceptLangIdx == -1 || cookieIdx == -1 || afterIdx == -1 {
+		t.Fatalf("missing expected headers in wire order: %v", gotOrder)
+	}
+	if !(acceptLangIdx < cookieIdx && cookieIdx < afterIdx) {
+		t.Fatalf("jar Cookie not placed in Chrome wire slot (accept-language=%d, cookie=%d, x-after=%d): %v",
+			acceptLangIdx, cookieIdx, afterIdx, gotOrder)
+	}
+}
+
+func TestWithDialContextOverride(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "custom-dial-ok")
+	}))
+	defer srv.Close()
+
+	var dialCalls atomic.Int32
+	dl := NewDownloader(
+		WithInsecureSkipVerify(true),
+		WithDialContext(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCalls.Add(1)
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+		}),
+	)
+	defer dl.Close()
+
+	resp, err := dl.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest(srv.URL + "/ok"),
+	})
+	if err != nil {
+		t.Fatalf("Download with custom DialContext failed: %v", err)
+	}
+	if string(resp.Body) != "custom-dial-ok" {
+		t.Fatalf("body=%q, want custom-dial-ok", resp.Body)
+	}
+	if dialCalls.Load() < 1 {
+		t.Fatalf("expected custom DialContext to be invoked, got %d calls", dialCalls.Load())
+	}
+
+	// Verify SSRF-style dial rejection propagates without wrapping into a TLS error.
+	ssrfErr := errors.New("ssrf: blocked private address")
+	dlBlocked := NewDownloader(
+		WithInsecureSkipVerify(true),
+		WithDialContext(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return nil, ssrfErr
+		}),
+	)
+	defer dlBlocked.Close()
+
+	_, err = dlBlocked.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest(srv.URL + "/blocked"),
+	})
+	if !errors.Is(err, ssrfErr) {
+		t.Fatalf("expected ssrfErr, got %v", err)
+	}
+	if IsTLSHandshakeError(err) {
+		t.Fatalf("SSRF dial block must not classify as TLS handshake error: %v", err)
+	}
+}
+
+func TestModeFetchHeaderSafetyAcrossAllPaths(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/fetch", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Sec-Fetch-Dest", r.Header.Get("Sec-Fetch-Dest"))
+		w.Header().Set("X-Sec-Fetch-Mode", r.Header.Get("Sec-Fetch-Mode"))
+		w.Header().Set("X-Sec-Fetch-Site", r.Header.Get("Sec-Fetch-Site"))
+		w.Header().Set("X-Sec-Fetch-User", r.Header.Get("Sec-Fetch-User"))
+		w.Header().Set("X-Upgrade", r.Header.Get("Upgrade-Insecure-Requests"))
+		w.Header().Set("X-Cache-Control", r.Header.Get("Cache-Control"))
+		_, _ = io.WriteString(w, "ok")
+	})
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	roots := certPoolFromServer(t, srv)
+
+	assertNoNavHeaders := func(t *testing.T, resp *anansi.Response) {
+		t.Helper()
+		if got := resp.Headers.Get("X-Upgrade"); got != "" {
+			t.Fatalf("unexpected Upgrade-Insecure-Requests=%q", got)
+		}
+		if got := resp.Headers.Get("X-Sec-Fetch-User"); got != "" {
+			t.Fatalf("unexpected Sec-Fetch-User=%q", got)
+		}
+		if got := resp.Headers.Get("X-Cache-Control"); got != "" {
+			t.Fatalf("unexpected Cache-Control=%q", got)
+		}
+		if got := resp.Headers.Get("X-Sec-Fetch-Dest"); strings.EqualFold(got, "document") {
+			t.Fatalf("unexpected navigation Sec-Fetch-Dest=%q", got)
+		}
+		if got := resp.Headers.Get("X-Sec-Fetch-Mode"); strings.EqualFold(got, "navigate") {
+			t.Fatalf("unexpected navigation Sec-Fetch-Mode=%q", got)
+		}
+	}
+
+	t.Run("direct_attempt_profile_mode_fetch_meta", func(t *testing.T) {
+		dl := NewDownloader(WithRootCAs(roots))
+		defer dl.Close()
+
+		chromes := anansi.BuiltinProfiles(anansi.CategoryChrome)
+		bp := chromes[0].Clone()
+
+		reqNoRef := anansi.NewRequest(srv.URL + "/fetch")
+		if err := reqNoRef.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch); err != nil {
+			t.Fatalf("SetMeta: %v", err)
+		}
+		resp, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: reqNoRef,
+			Profile: &bp,
+		})
+		if err != nil {
+			t.Fatalf("Download failed: %v", err)
+		}
+		assertNoNavHeaders(t, resp)
+		if got := resp.Headers.Get("X-Sec-Fetch-Dest"); got != "empty" {
+			t.Fatalf("Sec-Fetch-Dest=%q, want empty", got)
+		}
+		if got := resp.Headers.Get("X-Sec-Fetch-Mode"); got != "cors" {
+			t.Fatalf("Sec-Fetch-Mode=%q, want cors", got)
+		}
+		if got := resp.Headers.Get("X-Sec-Fetch-Site"); got != "none" {
+			t.Fatalf("Sec-Fetch-Site=%q, want none", got)
+		}
+
+		// Same-origin Referer -> Sec-Fetch-Site: same-origin.
+		reqSameOrigin := anansi.NewRequest(srv.URL+"/fetch", anansi.WithHeader("Referer", srv.URL+"/page"))
+		if err := reqSameOrigin.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch); err != nil {
+			t.Fatalf("SetMeta: %v", err)
+		}
+		respRef, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: reqSameOrigin,
+			Profile: &bp,
+		})
+		if err != nil {
+			t.Fatalf("Download with Referer failed: %v", err)
+		}
+		assertNoNavHeaders(t, respRef)
+		if got := respRef.Headers.Get("X-Sec-Fetch-Site"); got != "same-origin" {
+			t.Fatalf("Sec-Fetch-Site=%q, want same-origin", got)
+		}
+
+		// Crawler Attempt.Profile + ModeFetch must NOT inject Sec-Fetch-* headers.
+		crawlers := anansi.BuiltinProfiles(anansi.CategoryCrawler)
+		crawlerBP := crawlers[0].Clone()
+		reqCrawler := anansi.NewRequest(srv.URL + "/fetch")
+		if err := reqCrawler.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch); err != nil {
+			t.Fatalf("SetMeta: %v", err)
+		}
+		respCrawler, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: reqCrawler,
+			Profile: &crawlerBP,
+		})
+		if err != nil {
+			t.Fatalf("crawler Download failed: %v", err)
+		}
+		assertNoNavHeaders(t, respCrawler)
+		if got := respCrawler.Headers.Get("X-Sec-Fetch-Dest"); got != "" {
+			t.Fatalf("crawler injected Sec-Fetch-Dest=%q", got)
+		}
+		if got := respCrawler.Headers.Get("X-Sec-Fetch-Mode"); got != "" {
+			t.Fatalf("crawler injected Sec-Fetch-Mode=%q", got)
+		}
+		if got := respCrawler.Headers.Get("X-Sec-Fetch-Site"); got != "" {
+			t.Fatalf("crawler injected Sec-Fetch-Site=%q", got)
+		}
+	})
+
+	t.Run("identity_middleware_mode_fetch_explicit_sec_fetch_headers", func(t *testing.T) {
+		dl := NewDownloader(WithRootCAs(roots))
+		defer dl.Close()
+
+		picker := anansi.NewProfilePicker(
+			anansi.WithBrowserCategories(anansi.CategoryChrome),
+			anansi.WithOS("macos"),
+		)
+		chain := anansi.Chain(
+			dl.Download,
+			anansi.IdentityMiddleware(picker, anansi.WithIdentityMode(anansi.ModeFetch)),
+		)
+
+		// Caller-explicit Sec-Fetch-Mode: same-origin.
+		respMode, err := chain(context.Background(), &anansi.Attempt{
+			Request: anansi.NewRequest(srv.URL+"/fetch", anansi.WithHeader("Sec-Fetch-Mode", "same-origin")),
+		})
+		if err != nil {
+			t.Fatalf("Download (Sec-Fetch-Mode: same-origin) failed: %v", err)
+		}
+		assertNoNavHeaders(t, respMode)
+		if got := respMode.Headers.Get("X-Sec-Fetch-Mode"); got != "same-origin" {
+			t.Fatalf("Sec-Fetch-Mode=%q, want same-origin", got)
+		}
+		if got := respMode.Headers.Get("X-Sec-Fetch-Dest"); got != "empty" {
+			t.Fatalf("Sec-Fetch-Dest=%q, want empty", got)
+		}
+
+		// Caller-explicit Sec-Fetch-Dest: script.
+		respDest, err := chain(context.Background(), &anansi.Attempt{
+			Request: anansi.NewRequest(srv.URL+"/fetch", anansi.WithHeader("Sec-Fetch-Dest", "script")),
+		})
+		if err != nil {
+			t.Fatalf("Download (Sec-Fetch-Dest: script) failed: %v", err)
+		}
+		assertNoNavHeaders(t, respDest)
+		if got := respDest.Headers.Get("X-Sec-Fetch-Dest"); got != "script" {
+			t.Fatalf("Sec-Fetch-Dest=%q, want script", got)
+		}
+		if got := respDest.Headers.Get("X-Sec-Fetch-Mode"); got != "cors" {
+			t.Fatalf("Sec-Fetch-Mode=%q, want cors", got)
+		}
+	})
+
+	t.Run("standalone_downloader_mode_fetch_meta", func(t *testing.T) {
+		dl := NewDownloader(
+			WithProfile(ProfileChrome150),
+			WithRootCAs(roots),
+		)
+		defer dl.Close()
+
+		reqNoRef := anansi.NewRequest(srv.URL + "/fetch")
+		if err := reqNoRef.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch); err != nil {
+			t.Fatalf("SetMeta: %v", err)
+		}
+		resp, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: reqNoRef,
+		})
+		if err != nil {
+			t.Fatalf("standalone Download failed: %v", err)
+		}
+		assertNoNavHeaders(t, resp)
+		if got := resp.Headers.Get("X-Sec-Fetch-Dest"); got != "empty" {
+			t.Fatalf("Sec-Fetch-Dest=%q, want empty", got)
+		}
+		if got := resp.Headers.Get("X-Sec-Fetch-Mode"); got != "cors" {
+			t.Fatalf("Sec-Fetch-Mode=%q, want cors", got)
+		}
+		if got := resp.Headers.Get("X-Sec-Fetch-Site"); got != "none" {
+			t.Fatalf("Sec-Fetch-Site=%q, want none", got)
+		}
+
+		// Same-origin Referer on standalone downloader -> Sec-Fetch-Site: same-origin.
+		reqRef := anansi.NewRequest(srv.URL+"/fetch", anansi.WithHeader("Referer", srv.URL+"/app"))
+		if err := reqRef.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch); err != nil {
+			t.Fatalf("SetMeta: %v", err)
+		}
+		respRef, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: reqRef,
+		})
+		if err != nil {
+			t.Fatalf("standalone Download with Referer failed: %v", err)
+		}
+		assertNoNavHeaders(t, respRef)
+		if got := respRef.Headers.Get("X-Sec-Fetch-Site"); got != "same-origin" {
+			t.Fatalf("Sec-Fetch-Site=%q, want same-origin", got)
+		}
+	})
+}
+
+func TestSafeDialerDirectBlocksAndRedirectsAndOptionOrder(t *testing.T) {
+	var secretHits atomic.Int32
+	secretSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secretHits.Add(1)
+		_, _ = io.WriteString(w, "internal-secret")
+	}))
+	defer secretSrv.Close()
+
+	redirectorSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/to-imds":
+			http.Redirect(w, r, "https://169.254.169.254/latest/meta-data/", http.StatusFound)
+		case "/to-loopback":
+			http.Redirect(w, r, secretSrv.URL+"/secret", http.StatusFound)
+		default:
+			_, _ = io.WriteString(w, "public-ok")
+		}
+	}))
+	defer redirectorSrv.Close()
+
+	var rawDialer net.Dialer
+	customDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "93.184.216.34:443" {
+			return rawDialer.DialContext(ctx, network, redirectorSrv.Listener.Addr().String())
+		}
+		return rawDialer.DialContext(ctx, network, addr)
+	}
+
+	// Verify WithBlockPrivateIPs(true) wraps WithDialContext regardless of option order.
+	for _, tc := range []struct {
+		name string
+		opts []Option
+	}{
+		{
+			name: "BlockBeforeDialContext",
+			opts: []Option{
+				WithInsecureSkipVerify(true),
+				WithBlockPrivateIPs(true),
+				WithDialContext(customDial),
+			},
+		},
+		{
+			name: "DialContextBeforeBlock",
+			opts: []Option{
+				WithInsecureSkipVerify(true),
+				WithDialContext(customDial),
+				WithBlockPrivateIPs(true),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dl := NewDownloader(tc.opts...)
+			defer dl.Close()
+
+			// Direct blocked private/loopback IP must fail with ErrBlockedAddress.
+			for _, blockedURL := range []string{secretSrv.URL + "/direct", "https://169.254.169.254/latest/meta-data/"} {
+				_, err := dl.Download(context.Background(), &anansi.Attempt{
+					Request: anansi.NewRequest(blockedURL),
+				})
+				if !errors.Is(err, anansi.ErrBlockedAddress) {
+					t.Fatalf("Download(%s) err = %v, want ErrBlockedAddress", blockedURL, err)
+				}
+				if IsTLSHandshakeError(err) {
+					t.Fatalf("blocked address error classified as TLS handshake error: %v", err)
+				}
+			}
+
+			// Direct cross-host 3xx redirects to IMDS and loopback must be blocked.
+			for _, path := range []string{"/to-imds", "/to-loopback"} {
+				_, err := dl.Download(context.Background(), &anansi.Attempt{
+					Request: anansi.NewRequest("https://93.184.216.34" + path),
+				})
+				if !errors.Is(err, anansi.ErrBlockedAddress) {
+					t.Fatalf("redirect Download(%s) err = %v, want ErrBlockedAddress", path, err)
+				}
+			}
+		})
+	}
+
+	if secretHits.Load() != 0 {
+		t.Fatalf("secret server hit %d times, want 0", secretHits.Load())
+	}
+}
+
+func TestSafeDialerBlocksNonLiteralTargetIPWithWarmConnection(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "public-warm-ok")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	var dialCalls atomic.Int32
+	var rawDialer net.Dialer
+	sd := anansi.NewSafeDialer(
+		anansi.WithSafeDNSResolver(anansi.SafeDNSResolverFunc(func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			switch host {
+			case "public.example.test":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			case "localhost":
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			case "internal.local":
+				return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+			default:
+				return nil, errors.New("unexpected lookup for " + host)
+			}
+		})),
+		anansi.WithBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCalls.Add(1)
+			if addr == "93.184.216.34:443" {
+				return rawDialer.DialContext(ctx, network, srv.Listener.Addr().String())
+			}
+			return nil, errors.New("unexpected dial to " + addr)
+		}),
+	)
+
+	dl := NewDownloader(
+		WithInsecureSkipVerify(true),
+		WithSafeDialer(sd),
+	)
+	defer dl.Close()
+
+	// Warm up HTTP/2 / keep-alive connection to public.example.test.
+	for _, path := range []string{"/warm-1", "/warm-2"} {
+		resp, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: anansi.NewRequest("https://public.example.test" + path),
+		})
+		if err != nil {
+			t.Fatalf("warm Download(%s) failed: %v", path, err)
+		}
+		if string(resp.Body) != "public-warm-ok" {
+			t.Fatalf("warm body = %q, want public-warm-ok", resp.Body)
+		}
+	}
+	if dialCalls.Load() != 1 {
+		t.Fatalf("expected warm H2/keep-alive reuse with 1 dial, got %d", dialCalls.Load())
+	}
+
+	// Non-literal and IP-literal blocked TargetIPs MUST be rejected up front even
+	// though a warm connection exists for public.example.test.
+	for _, targetIP := range []string{"localhost:8080", "localhost", "internal.local:443", "169.254.169.254", "[::1]:8443"} {
+		_, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request:  anansi.NewRequest("https://public.example.test/override"),
+			TargetIP: targetIP,
+		})
+		if !errors.Is(err, anansi.ErrBlockedAddress) {
+			t.Fatalf("Download with TargetIP=%q err = %v, want ErrBlockedAddress", targetIP, err)
+		}
+	}
+}
+
+func TestSafeDialerBlocksProxiedDestinationsAndRedirects(t *testing.T) {
+	var totalProxyHits atomic.Int32
+	var blockedProxyHits atomic.Int32
+	var redirectHopHits atomic.Int32
+
+	publicTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/to-imds":
+			redirectHopHits.Add(1)
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+		case "/to-loopback":
+			redirectHopHits.Add(1)
+			http.Redirect(w, r, "http://127.0.0.1:8080/secret", http.StatusFound)
+		case "/to-internal-host":
+			redirectHopHits.Add(1)
+			http.Redirect(w, r, "http://internal.example.test/secret", http.StatusFound)
+		case "/to-public":
+			redirectHopHits.Add(1)
+			http.Redirect(w, r, "http://public.example.test/final", http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, "http://public.example.test/loop", http.StatusFound)
+		case "/final":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "proxied-public-ok")
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer publicTarget.Close()
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalProxyHits.Add(1)
+		host := r.URL.Hostname()
+		if r.Method == http.MethodConnect {
+			if h, _, err := net.SplitHostPort(r.Host); err == nil {
+				host = h
+			} else {
+				host = r.Host
+			}
+		}
+		switch host {
+		case "169.254.169.254", "127.0.0.1", "internal.example.test":
+			blockedProxyHits.Add(1)
+			http.Error(w, "leaked-via-proxy", http.StatusOK)
+			return
+		case "public.example.test":
+			if r.Method == http.MethodConnect {
+				targetConn, err := net.DialTimeout("tcp", publicTarget.Listener.Addr().String(), 5*time.Second)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadGateway)
+					return
+				}
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					_ = targetConn.Close()
+					http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+					return
+				}
+				clientConn, _, err := hj.Hijack()
+				if err != nil {
+					_ = targetConn.Close()
+					return
+				}
+				_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				go func() {
+					defer targetConn.Close()
+					defer clientConn.Close()
+					_, _ = io.Copy(targetConn, clientConn)
+				}()
+				go func() {
+					defer targetConn.Close()
+					defer clientConn.Close()
+					_, _ = io.Copy(clientConn, targetConn)
+				}()
+				return
+			}
+			// Plain HTTP proxy forwarding to publicTarget.
+			outReq := r.Clone(r.Context())
+			outReq.RequestURI = ""
+			outReq.URL.Scheme = "http"
+			outReq.URL.Host = publicTarget.Listener.Addr().String()
+			resp, err := http.DefaultTransport.RoundTrip(outReq)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			for k, vals := range resp.Header {
+				for _, v := range vals {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(resp.StatusCode)
+			_, _ = io.Copy(w, resp.Body)
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer proxySrv.Close()
+
+	sd := anansi.NewSafeDialer(
+		anansi.WithSafeDNSResolver(anansi.SafeDNSResolverFunc(func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			switch host {
+			case "public.example.test":
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			case "internal.example.test":
+				return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+			default:
+				return nil, errors.New("unexpected lookup for " + host)
+			}
+		})),
+	)
+
+	proxy := &anansi.ProxyEndpoint{
+		ID:  "proxy-local",
+		URL: proxySrv.URL,
+	}
+
+	dl := NewDownloader(WithSafeDialer(sd))
+	defer dl.Close()
+
+	t.Run("BlocksInitialProxiedDestinationsBeforeProxy", func(t *testing.T) {
+		for _, targetURL := range []string{
+			"http://169.254.169.254/latest/meta-data/",
+			"http://127.0.0.1:8080/admin",
+			"http://internal.example.test/secret",
+		} {
+			_, err := dl.Download(context.Background(), &anansi.Attempt{
+				Request: anansi.NewRequest(targetURL),
+				Proxy:   proxy,
+			})
+			if !errors.Is(err, anansi.ErrBlockedAddress) {
+				t.Fatalf("proxied Download(%s) err = %v, want ErrBlockedAddress", targetURL, err)
+			}
+		}
+		if totalProxyHits.Load() != 0 {
+			t.Fatalf("proxy received %d requests for blocked destinations, want 0", totalProxyHits.Load())
+		}
+	})
+
+	t.Run("BlocksProxiedCrossHostRedirects", func(t *testing.T) {
+		for _, path := range []string{"/to-imds", "/to-loopback", "/to-internal-host"} {
+			_, err := dl.Download(context.Background(), &anansi.Attempt{
+				Request: anansi.NewRequest("http://public.example.test" + path),
+				Proxy:   proxy,
+			})
+			if !errors.Is(err, anansi.ErrBlockedAddress) {
+				t.Fatalf("proxied redirect Download(%s) err = %v, want ErrBlockedAddress", path, err)
+			}
+		}
+		if redirectHopHits.Load() != 3 {
+			t.Fatalf("expected 3 initial public hops to proxy, got %d", redirectHopHits.Load())
+		}
+		if blockedProxyHits.Load() != 0 {
+			t.Fatalf("proxy forwarded %d blocked redirect requests, want 0", blockedProxyHits.Load())
+		}
+	})
+
+	t.Run("RespectsFollowRedirectsFalse", func(t *testing.T) {
+		dlNoFollow := NewDownloader(
+			WithSafeDialer(sd),
+			WithFollowRedirects(false),
+		)
+		defer dlNoFollow.Close()
+
+		resp, err := dlNoFollow.Download(context.Background(), &anansi.Attempt{
+			Request: anansi.NewRequest("http://public.example.test/to-imds"),
+			Proxy:   proxy,
+		})
+		if err != nil {
+			t.Fatalf("FollowRedirects=false Download failed: %v", err)
+		}
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("StatusCode = %d, want 302", resp.StatusCode)
+		}
+	})
+
+	t.Run("AllowsPublicRedirectRunsCheckRedirectAndCaps10Redirects", func(t *testing.T) {
+		var customCalled atomic.Int32
+		dlCustom := NewDownloader(
+			WithSafeDialer(sd),
+			WithCheckRedirect(func(_ *http.Request, _ []*http.Request) error {
+				customCalled.Add(1)
+				return nil
+			}),
+		)
+		defer dlCustom.Close()
+
+		resp, err := dlCustom.Download(context.Background(), &anansi.Attempt{
+			Request: anansi.NewRequest("http://public.example.test/to-public"),
+			Proxy:   proxy,
+		})
+		if err != nil {
+			t.Fatalf("public proxied redirect failed: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK || string(resp.Body) != "proxied-public-ok" {
+			t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, resp.Body)
+		}
+		if customCalled.Load() != 1 {
+			t.Fatalf("custom CheckRedirect called %d times, want 1", customCalled.Load())
+		}
+
+		// Default redirect guard caps at 10 redirects.
+		_, err = dl.Download(context.Background(), &anansi.Attempt{
+			Request: anansi.NewRequest("http://public.example.test/loop"),
+			Proxy:   proxy,
+		})
+		if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
+			t.Fatalf("expected max-10 redirect error, got %v", err)
+		}
+	})
+}
+
+func TestIsTLSHandshakeErrorRejectsBlockedAddress(t *testing.T) {
+	if IsTLSHandshakeError(anansi.ErrBlockedAddress) {
+		t.Fatal("IsTLSHandshakeError(anansi.ErrBlockedAddress) = true, want false")
+	}
+	wrapped := fmt.Errorf("tls: blocked destination: %w", anansi.ErrBlockedAddress)
+	if IsTLSHandshakeError(wrapped) {
+		t.Fatalf("IsTLSHandshakeError(%v) = true, want false", wrapped)
+	}
+}
+
+func TestClientIdentityMiddlewareFallbackDownloaderComposition(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/items", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Proto", r.Proto)
+		w.Header().Set("X-UA", r.Header.Get("User-Agent"))
+		w.Header().Set("X-Sec-CH-UA", r.Header.Get("Sec-Ch-Ua"))
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	roots := certPoolFromServer(t, srv)
+	picker := anansi.NewProfilePicker(
+		anansi.WithBrowserCategories(anansi.CategoryChrome),
+		anansi.WithOS("macos"),
+	)
+
+	t.Run("PrimaryExtTLSSucceedsWithIdentityMiddleware", func(t *testing.T) {
+		tlsDL := NewDownloader(WithRootCAs(roots))
+		defer tlsDL.Close()
+
+		var httpFallbackHits atomic.Int32
+		httpDL := anansi.NewHTTPDownloader(
+			anansi.WithTLSConfig(&cryptotls.Config{RootCAs: roots}),
+			anansi.WithHTTPDialContext(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				httpFallbackHits.Add(1)
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+			}),
+		)
+		defer httpDL.Close()
+
+		fb, err := anansi.NewFallbackDownloader(
+			[]anansi.Downloader{tlsDL, httpDL},
+			anansi.WithFallbackWhen(func(_ *anansi.Request, _ *anansi.Response, err error) bool {
+				return IsTLSHandshakeError(err)
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewFallbackDownloader: %v", err)
+		}
+
+		client, err := anansi.NewClient(
+			anansi.WithClientDownloader(fb),
+			anansi.WithClientMiddlewares(anansi.IdentityMiddleware(picker)),
+		)
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		defer client.Close()
+
+		resp, err := client.Get(context.Background(), srv.URL+"/items")
+		if err != nil {
+			t.Fatalf("Client.Get failed: %v", err)
+		}
+		defer resp.Close()
+
+		if resp.StatusCode != http.StatusOK || string(resp.Body) != `{"ok":true}` {
+			t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, resp.Body)
+		}
+		if resp.Headers.Get("X-Proto") != "HTTP/2.0" {
+			t.Fatalf("proto=%q, want HTTP/2.0", resp.Headers.Get("X-Proto"))
+		}
+		if !strings.Contains(resp.Headers.Get("X-UA"), "Chrome/") {
+			t.Fatalf("expected Chrome UA from IdentityMiddleware, got %q", resp.Headers.Get("X-UA"))
+		}
+		if resp.Headers.Get("X-Sec-CH-UA") == "" {
+			t.Fatal("expected Sec-Ch-Ua header from IdentityMiddleware")
+		}
+		if httpFallbackHits.Load() != 0 {
+			t.Fatalf("expected primary ext/tls to succeed without fallback, got %d fallback dials", httpFallbackHits.Load())
+		}
+	})
+
+	t.Run("FallsBackToHTTPDownloaderOnTLSHandshakeError", func(t *testing.T) {
+		// Primary ext/tls does NOT trust srv's self-signed cert -> x509 TLS error -> triggers fallback.
+		tlsDL := NewDownloader()
+		defer tlsDL.Close()
+
+		var httpFallbackHits atomic.Int32
+		httpDL := anansi.NewHTTPDownloader(
+			anansi.WithTLSConfig(&cryptotls.Config{RootCAs: roots}),
+			anansi.WithHTTPDialContext(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				httpFallbackHits.Add(1)
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+			}),
+		)
+		defer httpDL.Close()
+
+		fb, err := anansi.NewFallbackDownloader(
+			[]anansi.Downloader{tlsDL, httpDL},
+			anansi.WithFallbackWhen(func(_ *anansi.Request, _ *anansi.Response, err error) bool {
+				return IsTLSHandshakeError(err)
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewFallbackDownloader: %v", err)
+		}
+
+		client, err := anansi.NewClient(
+			anansi.WithClientDownloader(fb),
+			anansi.WithClientMiddlewares(anansi.IdentityMiddleware(picker)),
+		)
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		defer client.Close()
+
+		resp, err := client.Get(context.Background(), srv.URL+"/items")
+		if err != nil {
+			t.Fatalf("Client.Get fallback failed: %v", err)
+		}
+		defer resp.Close()
+
+		if resp.StatusCode != http.StatusOK || string(resp.Body) != `{"ok":true}` {
+			t.Fatalf("unexpected fallback response: status=%d body=%q", resp.StatusCode, resp.Body)
+		}
+		if httpFallbackHits.Load() != 1 {
+			t.Fatalf("expected exactly 1 HTTPDownloader fallback dial, got %d", httpFallbackHits.Load())
+		}
+	})
+
+	t.Run("DoesNotBypassSSRFViaFallbackDownloader", func(t *testing.T) {
+		tlsDL := NewDownloader(
+			WithRootCAs(roots),
+			WithBlockPrivateIPs(true),
+		)
+		defer tlsDL.Close()
+
+		var httpFallbackHits atomic.Int32
+		httpDL := anansi.NewHTTPDownloader(
+			anansi.WithTLSConfig(&cryptotls.Config{RootCAs: roots}),
+			anansi.WithHTTPDialContext(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				httpFallbackHits.Add(1)
+				return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, addr)
+			}),
+		)
+		defer httpDL.Close()
+
+		fb, err := anansi.NewFallbackDownloader(
+			[]anansi.Downloader{tlsDL, httpDL},
+			anansi.WithFallbackWhen(func(_ *anansi.Request, _ *anansi.Response, err error) bool {
+				return IsTLSHandshakeError(err)
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewFallbackDownloader: %v", err)
+		}
+
+		client, err := anansi.NewClient(
+			anansi.WithClientDownloader(fb),
+			anansi.WithClientMiddlewares(anansi.IdentityMiddleware(picker)),
+		)
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		defer client.Close()
+
+		_, err = client.Get(context.Background(), srv.URL+"/items")
+		if !errors.Is(err, anansi.ErrBlockedAddress) {
+			t.Fatalf("expected ErrBlockedAddress without fallback, got %v", err)
+		}
+		if httpFallbackHits.Load() != 0 {
+			t.Fatalf("SSRF block bypassed via fallback downloader: %d fallback dials", httpFallbackHits.Load())
+		}
+	})
+}

@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Anansi Spider — Go 1.27 Distributed Web Crawler Framework</title>
+  <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
+  <meta name="description" content="High-performance distributed Go 1.27 web crawler framework with a zero-dependency core SPI, Mercator scheduling, two-phase GCRA rate limiting, and columnar batch pipelines.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/docsify@4/lib/themes/vue.css">
+  <style>
+    :root {
+      --theme-color: #2c7a7b;
+      --content-max-width: 58rem;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #2c3e50;
+      line-height: 1.65;
+    }
+    .markdown-section {
+      max-width: var(--content-max-width);
+      padding: 2rem 2rem 3rem;
+    }
+    .markdown-section h1,
+    .markdown-section h2,
+    .markdown-section h3 {
+      letter-spacing: -0.01em;
+    }
+    .markdown-section table {
+      display: block;
+      width: 100%;
+      overflow-x: auto;
+      border-collapse: collapse;
+    }
+    .markdown-section th {
+      background-color: #f6f8fa;
+      font-weight: 600;
+    }
+    .markdown-section pre {
+      border-radius: 6px;
+      border: 1px solid #eaecef;
+    }
+    .markdown-section pre > code {
+      font-size: 0.86rem;
+      line-height: 1.5;
+    }
+    .markdown-section code {
+      border-radius: 3px;
+    }
+    .markdown-section blockquote {
+      border-left: 4px solid var(--theme-color);
+      background: #f8fafc;
+      padding: 0.65rem 1rem;
+      border-radius: 0 4px 4px 0;
+    }
+    .mermaid {
+      text-align: center;
+      margin: 1.5rem 0;
+      overflow-x: auto;
+    }
+    .sidebar {
+      border-right: 1px solid #eaecef;
+    }
+    .sidebar ul li p {
+      font-weight: 600;
+      margin-top: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">Loading Anansi Spider docs...</div>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({ startOnLoad: false, theme: 'default' });
+
+    function escapeMermaidHTML(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function normalizeMermaidCode(code) {
+      var src = String(code);
+      if (!/^\s*(?:flowchart|graph)\b/im.test(src)) {
+        return src;
+      }
+      return src.replace(
+        /((?:<)?(?:--+>?|-\.+->?|-+\.-+|==+>?|~~~+))\|([^|\r\n]+)\|/g,
+        function (match, arrow, label) {
+          var trimmed = label.trim();
+          if (!trimmed || (trimmed[0] === '"' && trimmed[trimmed.length - 1] === '"')) {
+            return match;
+          }
+          if (/[()[\]]/.test(trimmed)) {
+            return arrow + '|"' + trimmed.replace(/"/g, '#quot;') + '"|';
+          }
+          return match;
+        }
+      );
+    }
+
+    window.$docsify = {
+      name: 'Anansi Spider',
+      repo: 'ShellMonster/anansi-spider',
+      relativePath: true,
+      loadSidebar: true,
+      loadNavbar: true,
+      subMaxLevel: 3,
+      auto2top: true,
+      mergeNavbar: true,
+      alias: {
+        '/zh-cn/.*/_sidebar.md': '/zh-cn/_sidebar.md',
+        '/(?!zh-cn(?:/|$)).*/_sidebar.md': '/_sidebar.md',
+        '/.*/_navbar.md': '/_navbar.md'
+      },
+      fallbackLanguages: ['zh-cn'],
+      search: {
+        maxAge: 86400000,
+        paths: 'auto',
+        depth: 4,
+        placeholder: {
+          '/zh-cn/': '搜索文档...',
+          '/': 'Search docs...'
+        },
+        noData: {
+          '/zh-cn/': '未找到结果',
+          '/': 'No results'
+        },
+        namespace: 'anansi-spider-docs'
+      },
+      markdown: {
+        renderer: {
+          code: function (code, lang) {
+            if (lang === 'mermaid') {
+              return '<div class="mermaid">' + escapeMermaidHTML(normalizeMermaidCode(code)) + '</div>';
+            }
+            return this.origin.code.apply(this, arguments);
+          }
+        }
+      },
+      plugins: [
+        function (hook) {
+          hook.doneEach(function () {
+            if (window.mermaid && typeof window.mermaid.run === 'function') {
+              window.mermaid.run({ querySelector: '.mermaid' }).catch(function (err) {
+                console.error('Mermaid render error:', err);
+              });
+            }
+          });
+        }
+      ]
+    };
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify@4/lib/docsify.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify@4/lib/plugins/search.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify-copy-code@2/dist/docsify-copy-code.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docsify-pagination@2/dist/docsify-pagination.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-json.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-sql.min.js"></script>
+</body>
+</html>

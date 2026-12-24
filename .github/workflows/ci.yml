@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Vet & Test (Go 1.27)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+
+      - name: Verify root go.mod has zero external dependencies
+        run: |
+          if grep -E '^[[:space:]]*require\b' go.mod; then
+            echo "ERROR: Root go.mod must not have external dependencies (ADR-01)." >&2
+            exit 1
+          fi
+
+      - name: Vet all 7 modules (workspace & standalone GOWORK=off)
+        run: |
+          ALL_MODS=". ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo"
+          INTEGRATION_MODS="ext/redis ext/sql ext/rod ext/tls ext/mongo"
+
+          for mod in $ALL_MODS; do
+            echo "==> go vet (workspace) in $mod"
+            (cd "$mod" && go vet ./...)
+            echo "==> go vet (GOWORK=off) in $mod"
+            (cd "$mod" && GOWORK=off go vet ./...)
+          done
+
+          for mod in $INTEGRATION_MODS; do
+            echo "==> go vet -tags=integration (workspace) in $mod"
+            (cd "$mod" && go vet -tags=integration ./...)
+            echo "==> go vet -tags=integration (GOWORK=off) in $mod"
+            (cd "$mod" && GOWORK=off go vet -tags=integration ./...)
+          done
+
+      - name: Test all 7 modules with -race (workspace)
+        run: |
+          for mod in . ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+            echo "==> go test -race (workspace) in $mod"
+            (cd "$mod" && go test -race -count=1 ./...)
+          done
+
+      - name: Test all 7 modules with -race (GOWORK=off)
+        run: |
+          for mod in . ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+            echo "==> go test -race (GOWORK=off) in $mod"
+            (cd "$mod" && GOWORK=off go test -race -count=1 ./...)
+          done
+
+      - name: Vet & Test standalone e2e and benchmarks modules (GOWORK=off)
+        run: |
+          echo "==> go vet (GOWORK=off) in e2e"
+          (cd e2e && GOWORK=off go vet ./...)
+          echo "==> go vet -tags=integration (GOWORK=off) in e2e"
+          (cd e2e && GOWORK=off go vet -tags=integration ./...)
+          echo "==> go test -race (GOWORK=off) in e2e"
+          (cd e2e && GOWORK=off go test -race -count=1 ./...)
+
+          echo "==> go vet (GOWORK=off) in benchmarks"
+          (cd benchmarks && GOWORK=off go vet ./...)
+          echo "==> go test -race (GOWORK=off) in benchmarks"
+          (cd benchmarks && GOWORK=off go test -race -count=1 ./...)

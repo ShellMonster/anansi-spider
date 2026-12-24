@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    if [ "$remote_ref" = "refs/heads/main" ]; then
+        cat >&2 <<'EOF'
+ERROR: Direct push to refs/heads/main is forbidden in anansi-spider.
+
+Please push your changes to a feature/fix/chore branch and open a Pull Request:
+  git checkout -b feat/<short-description>
+  git push -u origin feat/<short-description>
+  gh pr create --base main
+EOF
+        exit 1
+    fi
+done
+
+exit 0

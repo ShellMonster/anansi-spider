@@ -1,0 +1,11 @@
+go 1.27.3
+
+use (
+	.
+	./ext/redis
+	./ext/sql
+	./ext/rod
+	./ext/tls
+	./ext/selector
+	./ext/mongo
+)

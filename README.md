@@ -1,0 +1,148 @@
+# Anansi Spider
+
+English | [简体中文](README.zh-CN.md)
+
+High-performance distributed **Go 1.27** web crawler framework built on a zero-dependency core SPI, Mercator two-level scheduling, two-phase GCRA + TTL-slot rate limiting, delayed M:N commit barriers, and columnar batch pipelines.
+
+## Features
+
+- **Zero-dependency Go 1.27 core**: Pure stdlib `package anansi` (`encoding/json/v2`, `uuid.NewV7()`, `iter.Seq2`, generic methods); heavy backends live in independent `ext/*` submodules.
+- **High throughput & bounded memory**: `16,390.0 QPS` at `49.34 MiB` Peak RSS on 10k pages (`6.29 ms` cold start, `11.98 MiB` idle RSS).
+- **Mercator scheduling & two-phase rate limiting**: Bucket-readiness + priority `Frontier`, atomic GCRA `ReservePacing`, TTL-leased `AcquireSlot`, and decoupled `EgressPlanner`.
+- **Post-Ack dedup & columnar pipelines**: Ref-counted `CommitBarrier`, 64-shard Bloom dedup at `2.2 B/URL` running strictly post-Ack, and columnar `ItemBatch` at `32.00M items/s` (PostgreSQL, MySQL, MongoDB, Redis Streams, CSV, JSONL).
+- **Anti-bot & browser stack**: `ext/tls` (JA3 / Akamai HTTP/2 impersonation), `ext/rod` (interactive `RenderSpec`, XHR capture, incognito `StorageState`, localhost SSRF proxy), `SoftBlock` + `SessionPool`.
+- **Multi-charset parsing & LLM Markdown**: `ext/selector` lazily decodes `gbk`/`gb18030`/`big5`/`shift_jis`/`utf-8` for CSS, XPath, JSON, Regex, zero-new-dep `JSONLD()`, `MetaMap()`, and bounded GFM `Markdown()`.
+- **Resumable & incremental crawling**: Single-node checkpoints (`WithCheckpointDir`) and distributed Redis/SQL backends, `WithCrawlBudget`, `WithMaxDepth`, `304` conditional fetch, and `DeltaPipeline`.
+- **Standalone client & Day-2 ops**: Standalone `anansi.Client`, `Engine.Pause`/`Resume`, read-only `/metrics` admin handler, streaming `FSBlobStore`, and SSOT-scrubbed `testkit` VCR cassettes.
+- **Crawl governance**: **`robots.txt` is strictly OFF by default** (opt in explicitly via `WithRobotsGuard`).
+
+## Modules
+
+| Module | Import Path | Purpose |
+| :--- | :--- | :--- |
+| `.` ([`anansi/`](anansi/)) | `github.com/ShellMonster/anansi-spider/anansi` | Zero-dep core SPI, `Engine`, `AirSpider`, `Client`, `HTTPDownloader`, `SafeDialer`, `SessionPool`, checkpoints, CSV/JSONL, `FSBlobStore` |
+| [`ext/redis`](ext/redis/) | `.../ext/redis` | Sharded Mercator `Frontier`, dual `BloomFilter`, GCRA/Slot `RateLimiter`, `ProxyPool`, `AccountPool`, `Lock`, `Cache`, `StreamPipeline` |
+| [`ext/sql`](ext/sql/) | `.../ext/sql` | PostgreSQL `UNNEST` & MySQL chunked Upsert pipelines, `TaskStore`, `BatchStore`, `MySQLDistributedLock` |
+| [`ext/rod`](ext/rod/) | `.../ext/rod` | Pooled headless Chromium `RenderDownloader`, incognito `BrowserContext`, `RenderSpec`, XHR capture, localhost SSRF guard proxy |
+| [`ext/tls`](ext/tls/) | `.../ext/tls` | Single-engine `bogdanfinn/tls-client` browser TLS/H2/H3 impersonation (`ParseJA3` + `ParseAkamaiH2`), `SafeDialer` parity, `EvictSession` |
+| [`ext/selector`](ext/selector/) | `.../ext/selector` | Multi-charset lazy CSS, XPath, JSON (`gjson`), Regex, `JSONLD()`, `MetaMap()`, bounded GFM `Markdown()` |
+| [`ext/mongo`](ext/mongo/) | `.../ext/mongo` | Columnar `ItemBatch` to chunked MongoDB v2 `BulkWrite` Upsert/Ignore pipeline |
+
+Also included: [`cmd/anansi`](cmd/anansi/) (CLI), [`testkit/`](testkit/) (SPI conformance & VCR), [`examples/`](examples/) (runnable demos), [`e2e/`](e2e/) (cross-module suite), and [`benchmarks/`](benchmarks/) (reproducible harness).
+
+## Installation
+
+Requires **Go 1.27+**.
+
+```sh
+# Core framework (zero external dependencies)
+go get github.com/ShellMonster/anansi-spider/anansi
+
+# Optional independent extension modules (install only what you need)
+go get github.com/ShellMonster/anansi-spider/ext/redis
+go get github.com/ShellMonster/anansi-spider/ext/sql
+go get github.com/ShellMonster/anansi-spider/ext/mongo
+go get github.com/ShellMonster/anansi-spider/ext/tls
+go get github.com/ShellMonster/anansi-spider/ext/rod
+go get github.com/ShellMonster/anansi-spider/ext/selector
+```
+
+## Quickstart
+
+```go
+package main
+
+import (
+	"context"
+	"iter"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+)
+
+type Article struct {
+	ID    int64  `anansi:"id,unique"`
+	Title string `anansi:"title,update"`
+	URL   string `anansi:"url"`
+}
+
+func (Article) TableName() string { return "articles" }
+
+type MySpider struct{}
+
+func (MySpider) Name() string { return "articles" }
+func (MySpider) Seed(_ context.Context) iter.Seq2[*anansi.Request, error] {
+	return anansi.SeedURLs([]string{"https://example.com/articles"}, anansi.WithHandler("list"))
+}
+func (MySpider) Register(r *anansi.Router) {
+	r.Handle("list", func(_ context.Context, s *anansi.Scope, resp *anansi.Response) error {
+		for _, link := range anansi.ExtractLinks(resp) {
+			if err := s.EmitRequest(anansi.NewRequest(link, anansi.WithHandler("detail"))); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	r.Handle("detail", func(_ context.Context, s *anansi.Scope, resp *anansi.Response) error {
+		return s.EmitItem[Article](Article{URL: resp.URL})
+	})
+}
+
+func main() {
+	pipe := anansi.NewJSONLPipeline("./out")
+	defer pipe.Close()
+
+	eng, err := anansi.NewAirSpider(
+		MySpider{},
+		anansi.WithConcurrency(8),
+		anansi.WithMemoryDedup(),
+		anansi.WithPipeline(pipe),
+	)
+	if err != nil {
+		panic(err)
+	}
+	defer eng.Close()
+
+	if err := eng.Start(context.Background()); err != nil {
+		panic(err)
+	}
+}
+```
+
+Run any of the built-in self-contained examples:
+
+```sh
+go run ./examples/air_spider
+go run ./examples/standalone_client
+go run ./examples/control_plane_pipeline
+```
+
+## Benchmarks
+
+Large-scale local E2E crawl (`10,001` unique pages, `300k` links, `16` workers, median of 3 runs) on Apple M5 Pro, `go1.27.3`, `colly v2.3.0`, `feapder 1.9.3`:
+
+| Framework | Active Crawl Time | Unique Pages/s | Process Wall Time | Peak RSS (MiB) | CPU User + Sys | Raw Pages Fetched |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`anansi-spider`** | **610.19 ms** | **16,390.0 QPS** | **618.46 ms** | **49.34 MiB** | **5.57 s** (4.55u + 1.02s) | 10,541 (17,212.0 raw QPS) |
+| **`gocolly/colly/v2`** | 1,977.11 ms | 5,058.4 QPS | 2,017.22 ms | 3,817.52 MiB | 23.88 s (21.26u + 2.62s) | 24,658 (12,583.7 raw QPS) |
+| **Python `feapder 1.9.3`** (active / full\*) | 10,613.72 ms / 11,050.57 ms | 942.3 / 905.0 QPS | 11,775.35 ms | 71.38 MiB | 13.06 s (11.34u + 1.72s) | 10,001 (942.3 raw QPS) |
+
+- **Invariant 4 (Post-Ack Dedup)**: `Filter.AddBatch` runs strictly after `Frontier.AckBatch` succeeds (paired with Idempotent Upsert), producing `5.4%` at-least-once redelivery (`10,541` raw fetches) under 30x fan-in while staying **3.24x faster** and **77.4x lower Peak RSS** than `colly/v2`.
+- **\*`feapder` completion polling**: `feapder.AirSpider` polls completion in a 1-second loop (`tools.delay_time(1)`), so both active crawl time (until the `10,000`-th item flushes) and full `start()/join()` time are reported.
+
+Reproduce via `./benchmarks/run_all.sh` — see [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) for all scales (`500`/`2k`/`10k`) and micro-benchmarks.
+
+## Documentation
+
+- **Documentation Site (Docsify)**: [English](https://shellmonster.github.io/anansi-spider/) | [简体中文](https://shellmonster.github.io/anansi-spider/#/zh-cn/) — Full guides & reference (local preview: `python3 -m http.server -d docs 3000`).
+- [`docs/recipes.md`](docs/recipes.md) — Production recipes (`Client`, anti-bot/sessions, `ext/rod`, `ext/selector`, resumable/delta, distributed Redis/SQL/Mongo, Day-2 ops), CLI, and testing guide.
+- [`docs/architecture.md`](docs/architecture.md) — Architecture v5, SPI contracts, Redis key/Lua layouts, and Six System Invariants.
+- [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) — Full multi-scale & micro-benchmark report.
+- [`AGENTS.md`](AGENTS.md) — Engineering rulebook, ADRs, and SSOT rules.
+
+## Acknowledgments
+
+Special thanks to **[feapder](https://github.com/Boris-code/feapder)**. Anansi Spider drew inspiration from parts of its design, including `AirSpider` ergonomics, distributed task/batch layering, and structured item-to-pipeline flow.
+
+## License
+
+Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`).
