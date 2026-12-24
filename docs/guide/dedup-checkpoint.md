@@ -20,6 +20,57 @@ Deduplication operates at two layers:
 
 > **Database row-level deduplication (`ext/sql` & `ext/mongo`)**: Because Post-Ack Dedup guarantees at-least-once delivery under crashes or dense concurrent fan-in, all built-in SQL/Mongo pipelines default to idempotent Upsert/Ignore (Invariant 5) and perform intra-chunk unique-key deduplication (`ext/sql` prevents PostgreSQL `SQLSTATE 21000` / duplicate MySQL keys within a single batch). For content-change suppression across crawls, add [`DeltaPipeline`](pipelines-storage.md).
 
+### Choosing a Custom `Filter` (Set, Bloom, Redis BloomAuto & ExpireFilter)
+
+Pass any `anansi.Filter` via `anansi.WithFilter(...)` (last option wins over `WithMemoryDedup` / `WithMemoryBloomDedup`):
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+	extredis "github.com/ShellMonster/anansi-spider/ext/redis"
+	goredis "github.com/redis/go-redis/v9"
+)
+
+func selectDedupFilter(ctx context.Context, mode string, rdb goredis.UniversalClient) (anansi.Filter, error) {
+	switch mode {
+	case "memory-set":
+		// Exact 64-shard in-memory set (ideal for <= 500k URLs)
+		return anansi.NewMemorySetFilter(), nil
+
+	case "memory-bloom":
+		// Compact 64-shard pure-Go Bloom filter (~2.09 MiB for 1M URLs @ fp=0.001)
+		return anansi.NewMemoryBloomFilter(1_000_000, 0.001)
+
+	case "redis-bloom":
+		// Distributed dual-mode Bloom: detects RedisBloom once and pins in :dedup:meta (ADR-11)
+		return extredis.NewBloomFilter(ctx, extredis.BloomConfig{
+			Client:        rdb,
+			Spider:        "catalog",
+			Mode:          anansi.BloomAuto,
+			ExpectedItems: 5_000_000,
+			FPRate:        0.001,
+		})
+
+	case "redis-expire":
+		// Sliding-window TTL ZSET dedup so URLs automatically become eligible again after 24h
+		return extredis.NewExpireFilter(extredis.ExpireFilterConfig{
+			Client: rdb,
+			Spider: "catalog",
+			TTL:    24 * time.Hour,
+		})
+
+	default:
+		return nil, fmt.Errorf("unknown dedup filter mode %q", mode)
+	}
+}
+```
+
 ## Single-Node Resumable Checkpoints (`WithCheckpointDir`)
 
 Persist `MemoryFrontier` pending URLs and `MemorySetFilter` / `MemoryBloomFilter` state to `<dir>/checkpoint.json` as an atomic `WireEnvelope` file (`0700`/`0600` permissions, temp-file + `fsync` + rename):
@@ -35,6 +86,115 @@ For **distributed resume**, `ext/redis.Frontier` and `ext/redis.BloomFilter` are
 - **`WithMaxDepth(n)`**: Rejects seeds and emitted child requests whose `RequestDepth(req) > n` at the emit boundary **before** `Frontier.PushBatch` or `Filter`.
 - **`WithDepthPriority(delta)`**: Adjusts child `Priority` by `childDepth * delta` (positive `delta` = BFS, negative `delta` = DFS, since lower `Priority` runs first).
 - **`WithCrawlBudget(CrawlBudget{MaxRequests, MaxItems, MaxDuration})`**: Enforces production stop limits at full concurrency. Once any positive threshold triggers, `Engine` initiates **Phase 1 graceful shutdown** (`Engine.Stop()`, Invariant 6) so in-flight work drains cleanly while unpopped URLs remain intact in `Frontier` for later resume.
+
+### Complete Two-Run Resumable Crawl (`WithCheckpointDir` + `WithCrawlBudget` + `WithMaxDepth`)
+
+In this two-run workflow, Run 1 stops cleanly when `CrawlBudget{MaxRequests: 2}` triggers — saving both the remaining pending URLs and the post-Ack Bloom dedup state into `<checkpointDir>/checkpoint.json`. Run 2 opens the same `WithCheckpointDir`, skips already-acked URLs, and finishes the rest of the crawl:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"iter"
+	"time"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+)
+
+type PageRecord struct {
+	URL   string `anansi:"url,unique"`
+	Depth int    `anansi:"depth"`
+}
+
+func (PageRecord) TableName() string { return "pages" }
+
+type ResumableSpider struct {
+	seeds []string
+}
+
+func (ResumableSpider) Name() string { return "resumable-docs" }
+
+func (s ResumableSpider) Seed(_ context.Context) iter.Seq2[*anansi.Request, error] {
+	return anansi.SeedURLs(s.seeds, anansi.WithHandler("page"))
+}
+
+func (ResumableSpider) Register(r *anansi.Router) {
+	r.Handle("page", func(_ context.Context, scope *anansi.Scope, resp *anansi.Response) error {
+		for _, link := range anansi.ExtractLinks(resp) {
+			if err := scope.EmitRequest(anansi.NewRequest(link, anansi.WithHandler("page"))); err != nil {
+				return err
+			}
+		}
+		return scope.EmitItem[PageRecord](PageRecord{
+			URL:   resp.URL,
+			Depth: anansi.RequestDepth(resp.Request),
+		})
+	})
+}
+
+func runBoundedPhase(
+	ctx context.Context,
+	spider anansi.Spider,
+	checkpointDir string,
+	outDir string,
+	maxRequests int64,
+) (anansi.StatsSnapshot, error) {
+	pipe := anansi.NewJSONLPipeline(outDir)
+	defer pipe.Close()
+
+	eng, err := anansi.NewAirSpider(
+		spider,
+		anansi.WithConcurrency(4),
+		anansi.WithMemoryBloomDedup(100_000, 0.001),
+		anansi.WithCheckpointDir(checkpointDir),
+		anansi.WithCheckpointInterval(10*time.Second),
+		anansi.WithMaxDepth(2),
+		anansi.WithDepthPriority(10), // positive = BFS; negative = DFS
+		anansi.WithCrawlBudget(anansi.CrawlBudget{
+			MaxRequests: maxRequests,
+			MaxDuration: 5 * time.Minute,
+		}),
+		anansi.WithPipeline(pipe),
+	)
+	if err != nil {
+		return anansi.StatsSnapshot{}, err
+	}
+	defer eng.Close()
+
+	if err := eng.Start(ctx); err != nil {
+		return anansi.StatsSnapshot{}, err
+	}
+	return eng.Stats(), pipe.Close()
+}
+
+func runTwoPhaseResumableCrawl(ctx context.Context, checkpointDir, outDir string) error {
+	spider := ResumableSpider{
+		seeds: []string{
+			"https://example.com/docs/1",
+			"https://example.com/docs/2",
+			"https://example.com/docs/3",
+			"https://example.com/docs/4",
+		},
+	}
+
+	// Run 1: stop cleanly after 2 requests and persist pending Frontier + Bloom state
+	run1, err := runBoundedPhase(ctx, spider, checkpointDir, outDir, 2)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("run 1: downloads=%d items=%d\n", run1.DownloadsTotal, run1.ItemsSaved)
+
+	// Run 2: reopen the same checkpointDir; already-acked URLs are skipped and pending URLs finish
+	run2, err := runBoundedPhase(ctx, spider, checkpointDir, outDir, 50)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("run 2: downloads=%d items=%d\n", run2.DownloadsTotal, run2.ItemsSaved)
+	return nil
+}
+```
 
 ## Opt-In `robots.txt` Governance (OFF by Default)
 
@@ -55,10 +215,13 @@ import (
 	"github.com/ShellMonster/anansi-spider/anansi"
 )
 
-func buildBoundedResumableSpider(spider anansi.Spider, pipe anansi.Pipeline) (*anansi.Engine, error) {
+func buildSpiderWithOptInRobots(spider anansi.Spider, pipe anansi.Pipeline) (*anansi.Engine, error) {
+	// RobotsGuard is strictly OFF by default; instantiate and pass WithRobotsGuard
+	// only when you explicitly want RFC 9309 /robots.txt enforcement.
 	robots := anansi.NewRobotsGuard(
 		anansi.WithRobotsUserAgent("AnansiBot/1.0"),
 		anansi.WithRobotsTTL(time.Hour),
+		anansi.WithRobotsFailOpen(true),
 		anansi.WithRobotsRespectCrawlDelay(true),
 	)
 
@@ -67,15 +230,12 @@ func buildBoundedResumableSpider(spider anansi.Spider, pipe anansi.Pipeline) (*a
 		anansi.WithConcurrency(8),
 		anansi.WithMemoryBloomDedup(1_000_000, 0.001),
 		anansi.WithCheckpointDir("./checkpoints"),
-		anansi.WithCheckpointInterval(30*time.Second),
 		anansi.WithMaxDepth(3),
-		anansi.WithDepthPriority(-10), // negative = DFS; positive = BFS
 		anansi.WithCrawlBudget(anansi.CrawlBudget{
 			MaxRequests: 10_000,
 			MaxItems:    5_000,
 			MaxDuration: 30 * time.Minute,
 		}),
-		// Explicitly opt in to RFC 9309 robots.txt (OFF unless passed):
 		anansi.WithRobotsGuard(robots),
 		anansi.WithPipeline(pipe),
 	)

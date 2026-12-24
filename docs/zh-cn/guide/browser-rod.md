@@ -24,9 +24,9 @@
 
 > **自动缓存隔离**：只要 `WithStorageState` 包含 Cookie 或 `LocalStorage` 且未显式指定 `SessionIDMetaKey`，框架会自动打上确定性的 `"rod-storage:<sha256[:32]>"` 会话 ID，防止响应缓存将带认证状态的渲染结果串给其他调用方。
 
-## 示例：在 `Engine` 或独立模式中渲染
+## 示例：独立交互式渲染
 
-在 `Engine` 中通过 `anansi.WithRenderDownloader(renderDL)` 挂载渲染下载器，并对需要渲染的请求标记 `anansi.WithRender(true)`（也可直接调用 `renderDL.Download`）：
+如果只需渲染单个页面并执行交互、捕获 XHR、截图与导出 `StorageState`，可直接调用 `renderDL.Download`：
 
 ```go
 package main
@@ -84,6 +84,175 @@ func renderInteractivePage(ctx context.Context) ([]extrod.CapturedXHR, []byte, *
 	png := extrod.Screenshot(resp)
 	state, _ := extrod.ExportedStorageState(resp)
 	return xhrs, png, state, nil
+}
+```
+
+## 完整 SPA 实战：登录 `StorageState` 复用、无限滚动、XHR 捕获与 SSRF 防护
+
+在生产 `Engine` 抓取中，通过 `anansi.WithRenderDownloader(renderDL)` 挂载渲染下载器，仅对重度 JS 页面标记 `anansi.WithRender(true)`（静态 HTML/JSON 路由继续走高速 HTTP/TLS 下载器）。下面这个端到端示例演示：
+
+1. 使用 `anansi.NewSafeDialer(anansi.WithBlockPrivateHostSuffixes(true))` 经由 `ext/rod` 本地 SSRF 防护代理约束全部浏览器导航、弹窗、WebSocket 与子资源。
+2. 在 `login` 路由完成表单登录并导出临时 `StorageState`（Cookie + 同源 `localStorage`）。
+3. 将 `extrod.WithStorageState(*state)` 附加到已认证的 `feed` 子请求（支持跨节点 `WireEnvelope` 序列化），执行无限滚动，通过 `extrod.CapturedXHRs(resp)` 截获分页 XHR JSON，通过 `extrod.Screenshot(resp)` 保存整页 PNG 截图，并输出列式结构化数据：
+
+```go
+package main
+
+import (
+	"context"
+	json "encoding/json/v2"
+	"errors"
+	"iter"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+	extrod "github.com/ShellMonster/anansi-spider/ext/rod"
+)
+
+type FeedPost struct {
+	ID    string `anansi:"id,unique"`
+	Title string `anansi:"title,update"`
+}
+
+func (FeedPost) TableName() string { return "feed_posts" }
+
+type feedXHRPayload struct {
+	Posts []struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	} `json:"posts"`
+}
+
+type SPASpider struct {
+	username      string
+	password      string
+	screenshotDir string
+}
+
+func (SPASpider) Name() string { return "spa-feed" }
+
+func (s SPASpider) Seed(_ context.Context) iter.Seq2[*anansi.Request, error] {
+	loginReq := anansi.NewRequest(
+		"https://app.example.com/login",
+		anansi.WithHandler("login"),
+		anansi.WithRender(true),
+		extrod.WithRenderSpec(extrod.RenderSpec{
+			WaitSelector:        "form#login-form",
+			WaitSelectorTimeout: 10 * time.Second,
+			Actions: []extrod.RenderAction{
+				{Type: extrod.ActionFill, Selector: "input[name=username]", Value: s.username},
+				{Type: extrod.ActionFill, Selector: "input[name=password]", Value: s.password},
+				{Type: extrod.ActionClick, Selector: "button[type=submit]"},
+				{Type: extrod.ActionWait, Delay: 500 * time.Millisecond},
+			},
+			CaptureStorageState: true,
+		}),
+	)
+	return anansi.SeedRequests(loginReq)
+}
+
+func (s SPASpider) Register(r *anansi.Router) {
+	// 第一步：导出临时登录 StorageState 并传递给已认证的 SPA 信息流请求
+	r.Handle("login", func(_ context.Context, scope *anansi.Scope, resp *anansi.Response) error {
+		state, ok := extrod.ExportedStorageState(resp)
+		if !ok || state == nil {
+			return errors.New("login succeeded without exported StorageState")
+		}
+
+		feedReq := anansi.NewRequest(
+			"https://app.example.com/feed",
+			anansi.WithHandler("feed"),
+			anansi.WithRender(true),
+			extrod.WithStorageState(*state),
+			extrod.WithRenderSpec(extrod.RenderSpec{
+				WaitSelector:        "[data-testid='feed-list']",
+				WaitSelectorTimeout: 10 * time.Second,
+				Actions: []extrod.RenderAction{
+					{Type: extrod.ActionScroll, ScrollY: 1600},
+					{Type: extrod.ActionWait, Delay: 400 * time.Millisecond},
+					{Type: extrod.ActionScroll, ScrollY: 3200},
+					{Type: extrod.ActionWait, Delay: 400 * time.Millisecond},
+				},
+				CaptureXHRPatterns: []string{"/api/v1/feed"},
+				MaxXHRCaptures:     16,
+				CaptureScreenshot:  true,
+				ScreenshotFormat:   "png",
+				ScreenshotFullPage: true,
+			}),
+		)
+		return scope.EmitRequest(feedReq)
+	})
+
+	// 第二步：解析捕获的 XHR JSON 载荷并保存整页截图
+	r.Handle("feed", func(_ context.Context, scope *anansi.Scope, resp *anansi.Response) error {
+		if png := extrod.Screenshot(resp); len(png) > 0 && s.screenshotDir != "" {
+			if err := os.WriteFile(filepath.Join(s.screenshotDir, "feed.png"), png, 0o600); err != nil {
+				return err
+			}
+		}
+
+		for _, xhr := range extrod.CapturedXHRs(resp) {
+			if xhr.StatusCode != 200 || len(xhr.Body) == 0 {
+				continue
+			}
+			var page feedXHRPayload
+			if err := json.Unmarshal(xhr.Body, &page, anansi.JSONUnmarshalOptions()); err != nil {
+				return err
+			}
+			for _, post := range page.Posts {
+				if err := scope.EmitItem[FeedPost](FeedPost{
+					ID:    post.ID,
+					Title: post.Title,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func runSPASpider(ctx context.Context, outDir, screenshotDir string) error {
+	safeDialer := anansi.NewSafeDialer(
+		anansi.WithBlockPrivateHostSuffixes(true),
+	)
+
+	// SSRF 防护代理将全部 Chromium 流量经由 safeDialer 校验
+	renderDL := extrod.NewRenderDownloader(
+		extrod.WithSafeDialer(safeDialer),
+		extrod.WithPoolSize(2),
+		extrod.WithDisableImages(true),
+		extrod.WithWaitUntil(extrod.WaitDOMContentLoaded),
+		extrod.WithRequestTimeout(25*time.Second),
+	)
+	defer renderDL.Close()
+
+	pipe := anansi.NewJSONLPipeline(outDir)
+	defer pipe.Close()
+
+	eng, err := anansi.NewAirSpider(
+		SPASpider{
+			username:      os.Getenv("SPA_USER"),
+			password:      os.Getenv("SPA_PASS"),
+			screenshotDir: screenshotDir,
+		},
+		anansi.WithRenderDownloader(renderDL),
+		anansi.WithConcurrency(2),
+		anansi.WithRateLimit(anansi.DefaultPolicyRule(anansi.RateRule{
+			Rate:           2,
+			Burst:          2,
+			MaxConcurrency: 2,
+		})),
+		anansi.WithPipeline(pipe),
+	)
+	if err != nil {
+		return err
+	}
+	defer eng.Close()
+
+	return eng.Start(ctx)
 }
 ```
 

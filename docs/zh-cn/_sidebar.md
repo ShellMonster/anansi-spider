@@ -1,6 +1,7 @@
 * **快速开始**
   * [概览](/zh-cn/README.md)
   * [快速上手](/zh-cn/guide/quickstart.md)
+  * [实战示例](/zh-cn/guide/examples.md)
   * [架构设计 v5](/zh-cn/architecture.md)
 
 * **运行模式**
