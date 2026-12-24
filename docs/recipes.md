@@ -331,7 +331,7 @@ done
 ./scripts/verify_release_tags.sh --check-current
 
 # Run the chaos soak harness (429/WAF/slow-drip/reset/redirect/gzip + goroutine/heap/FD bounds)
-(cd benchmarks && go run ./soak -duration 10s -concurrency 8)
+(cd benchmarks && GOWORK=off go run ./soak -duration 10s -concurrency 8)
 ```
 
 ### Integration Suites (`//go:build integration`)

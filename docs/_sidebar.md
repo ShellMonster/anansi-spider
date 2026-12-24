@@ -20,6 +20,7 @@
   * [Pipelines, Delta & Blobs](/guide/pipelines-storage.md)
 
 * **Operations & Reference**
+  * [Utilities & Helpers](/guide/utilities.md)
   * [Ops, CLI & Testing](/guide/ops-testing.md)
   * [Production Recipes](/recipes.md)
   * [FAQ & Troubleshooting](/guide/faq.md)
