@@ -9,7 +9,7 @@ This document is the authoritative engineering contract for all contributors and
 ├── go.work                  # Go 1.27 workspace uniting root + all 6 ext/* modules
 ├── go.mod                   # Root module: github.com/ShellMonster/anansi-spider (ZERO external deps)
 ├── anansi/                  # package anansi (import github.com/ShellMonster/anansi-spider/anansi): SPI contracts, Engine, Client, SafeDialer, Security/SSOT primitives, HTTP downloader, arch_guard_test.go
-├── internal/                # Zero-dep internal helpers (barrier, buffer, dns, pool, ringcache, schema, strutil)
+├── internal/                # Zero-dep internal helpers (barrier, buffer, deltahash, dns, histogram, pool, ringcache, robots, schema, strutil)
 ├── cmd/anansi/              # CLI utility (including DLQ inspection & replay)
 ├── testkit/                 # Shared conformance, chaos-server, fault-injection & leak test suite
 ├── docs/architecture.md     # Final v5 architecture reference
