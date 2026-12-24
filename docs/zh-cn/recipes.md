@@ -1,6 +1,6 @@
 # 生产级实践、CLI 与开发测试指南
 
-[English](recipes.md) | 简体中文 · [返回 README](https://github.com/ShellMonster/anansi-spider/blob/main/README.zh-CN.md)
+[English](../recipes.md) | 简体中文 · [返回 README](https://github.com/ShellMonster/anansi-spider/blob/main/README.zh-CN.md)
 
 本文档汇总覆盖根模块 `anansi` 与全部 `ext/*` 扩展模块的 7 组可编译生产级实践、`cmd/anansi` 命令行工具参考，以及全量单元测试、发布校验与集成测试命令。
 
@@ -362,6 +362,6 @@ done
 ## 相关文档
 
 - [README](https://github.com/ShellMonster/anansi-spider/blob/main/README.zh-CN.md) — 概览、安装、快速开始与核心基准测试摘要。
-- [架构文档 v5](architecture.md) — SPI 契约、Redis 键/Lua 布局与六大系统不变量。
+- [架构设计 v5](architecture.md) — SPI 契约、Redis 键/Lua 布局与六大系统不变量。
 - [性能基准报告](https://github.com/ShellMonster/anansi-spider/blob/main/benchmarks/RESULTS.md) — 完整多规模与微基准测试报告。
 - [工程规范手册](https://github.com/ShellMonster/anansi-spider/blob/main/AGENTS.md) — ADR-01..ADR-12、Go 禁令、SSOT 原则与 PR 流程。

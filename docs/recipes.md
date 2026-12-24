@@ -1,6 +1,6 @@
 # Production Recipes, CLI & Development Guide
 
-English | [简体中文](recipes.zh-CN.md) · [Back to README](https://github.com/ShellMonster/anansi-spider/blob/main/README.md)
+English | [简体中文](zh-cn/recipes.md) · [Back to README](https://github.com/ShellMonster/anansi-spider/blob/main/README.md)
 
 This guide collects compile-verified production recipes across core `anansi` and all `ext/*` modules, the `cmd/anansi` CLI reference, and the full local development, testing, and integration suite commands.
 

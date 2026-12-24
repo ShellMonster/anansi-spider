@@ -120,4 +120,4 @@ done
 (cd ext/tls   && go test -race -tags=integration -count=1 ./...) # 实网 TLS 指纹校验
 ```
 
-完整的 `GOWORK=off` 校验与发布标签校验命令详见 [生产级实践示例](../../recipes.zh-CN.md)。
+完整的 `GOWORK=off` 校验与发布标签校验命令详见 [生产级实践示例](../recipes.md)。
