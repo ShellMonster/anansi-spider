@@ -18,27 +18,55 @@ Anansi Spider 是一款受 `feapder` 启发的高性能分布式 Go 1.27 网络�
 ## 2. 端到端数据流
 
 ```mermaid
-flowchart LR
-    Seed["Spider.Seed (iter.Seq2 / SeedURLs / SeedRequests)"] --> FilterCheck["按需启用 Filter.ContainsBatch"]
-    FilterCheck --> Frontier["Frontier (Mercator 双层调度)"]
-    Frontier -->|PopBatch -> Lease| Acct["可选 AccountPool.Acquire"]
-    Acct --> Egress["EgressPlanner (Power-of-K + PeekPacing)"]
-    Egress --> ProxyPool["ProxyPool (本地快照缓存)"]
-    Egress --> RateLimiter["RateLimiter (GCRA + TTL 并发槽)"]
-    Egress -->|节流或饱和时 NackDefer| Frontier
-    Egress -->|Attempt + 并发槽租约| Downloader["中间件链 -> Downloader (HTTP / ext/tls / ext/rod)"]
-    Downloader -->|ErrHostCoolingDown: NackDefer + CooldownBucket| Frontier
-    Downloader -->|立即释放并发槽| Validator["Validator 与 Router.Lookup"]
-    Validator --> Handler["HandlerFunc(ctx, *Scope, *Response)"]
-    Handler -->|EmitRequest| Barrier["CommitBarrier (引用计数 M:N)"]
-    Handler -->|EmitItem / EmitUpdateItem| ItemBuf["列式 ItemBuffer"]
-    ItemBuf -->|刷盘 ItemBatch| Pipeline["Pipeline (PG UNNEST / MySQL / Mongo / CSV / JSONL)"]
-    Pipeline -->|批次提交完成| Barrier
-    Barrier -->|推送子请求| Frontier
+flowchart TB
+    subgraph Scheduling ["1. 调度与出口规划"]
+        Seed["Spider.Seed (iter.Seq2 / SeedURLs / SeedRequests)"]
+        FilterCheck["按需启用 Filter.ContainsBatch"]
+        Frontier["Frontier (Mercator 双层调度)"]
+        Acct["可选 AccountPool.Acquire"]
+        Egress["EgressPlanner (Power-of-K + PeekPacing)"]
+        ProxyPool["ProxyPool (本地快照缓存)"]
+        RateLimiter["RateLimiter (GCRA + TTL 并发槽)"]
+
+        Seed --> FilterCheck
+        FilterCheck --> Frontier
+        Frontier -->|"PopBatch -> Lease"| Acct
+        Acct --> Egress
+        Egress --> ProxyPool
+        Egress --> RateLimiter
+        Egress -->|"节流或饱和时 NackDefer"| Frontier
+    end
+
+    subgraph Execution ["2. 下载与解析"]
+        Downloader["中间件链 -> Downloader (HTTP / ext/tls / ext/rod)"]
+        Validator["Validator 与 Router.Lookup"]
+        Handler["HandlerFunc(ctx, *Scope, *Response)"]
+        DLQ["DeadLetterSink + FailedHandler"]
+
+        Downloader -->|"立即释放并发槽"| Validator
+        Validator --> Handler
+        Downloader -->|"策略拒绝 / 致命错误 / 达最大重试"| DLQ
+    end
+
+    subgraph Commit ["3. CommitBarrier 与 Ack 后处理"]
+        ItemBuf["列式 ItemBuffer"]
+        Pipeline["Pipeline (PG UNNEST / MySQL / Mongo / CSV / JSONL)"]
+        Barrier["CommitBarrier (引用计数 M:N)"]
+        BloomAdd["Filter.AddBatch"]
+        Listener["EventListener -> 控制面"]
+
+        ItemBuf -->|"刷盘 ItemBatch"| Pipeline
+        Pipeline -->|"批次提交完成"| Barrier
+        Barrier -->|"TaskCommitted / TaskDeadLettered"| Listener
+    end
+
+    Egress -->|"Attempt + 并发槽租约"| Downloader
+    Downloader -->|"ErrHostCoolingDown: NackDefer + CooldownBucket"| Frontier
+    Handler -->|"EmitRequest"| Barrier
+    Handler -->|"EmitItem / EmitUpdateItem"| ItemBuf
+    Barrier -->|"推送子请求"| Frontier
     Barrier -->|"AckBatch (围栏令牌)"| Frontier
-    Frontier -->|"仅 Ack 后执行 (若配置 Filter)"| BloomAdd["Filter.AddBatch"]
-    Barrier -->|TaskCommitted / TaskDeadLettered| Listener["EventListener -> 控制面"]
-    Downloader -->|策略拒绝 / 致命错误 / 达最大重试| DLQ["DeadLetterSink + FailedHandler"]
+    Frontier -->|"仅 Ack 后执行 (若配置 Filter)"| BloomAdd
 ```
 
 ### 请求生命周期

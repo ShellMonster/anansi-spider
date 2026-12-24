@@ -18,27 +18,55 @@ Core architectural pillars:
 ## 2. End-to-End Data Flow
 
 ```mermaid
-flowchart LR
-    Seed["Spider.Seed (iter.Seq2 / SeedURLs / SeedRequests)"] --> FilterCheck["Opt-in Filter.ContainsBatch"]
-    FilterCheck --> Frontier["Frontier (Mercator Two-Level)"]
-    Frontier -->|PopBatch -> Lease| Acct["Optional AccountPool.Acquire"]
-    Acct --> Egress["EgressPlanner (Power-of-K + PeekPacing)"]
-    Egress --> ProxyPool["ProxyPool (Snapshot Cache)"]
-    Egress --> RateLimiter["RateLimiter (GCRA + TTL Slot)"]
-    Egress -->|NackDefer if paced/saturated| Frontier
-    Egress -->|Attempt + Slot Lease| Downloader["Middleware Chain -> Downloader (HTTP / ext/tls / ext/rod)"]
-    Downloader -->|ErrHostCoolingDown: NackDefer + CooldownBucket| Frontier
-    Downloader -->|Release Slot Immediately| Validator["Validator & Router.Lookup"]
-    Validator --> Handler["HandlerFunc(ctx, *Scope, *Response)"]
-    Handler -->|EmitRequest| Barrier["CommitBarrier (Ref-Counted M:N)"]
-    Handler -->|EmitItem / EmitUpdateItem| ItemBuf["Columnar ItemBuffer"]
-    ItemBuf -->|Flush ItemBatch| Pipeline["Pipeline (PG UNNEST / MySQL / Mongo / CSV / JSONL)"]
-    Pipeline -->|Batch Committed| Barrier
-    Barrier -->|Push Child Reqs| Frontier
-    Barrier -->|AckBatch (Fencing Token)| Frontier
-    Frontier -->|Post-Ack Only (if Filter set)| BloomAdd["Filter.AddBatch"]
-    Barrier -->|TaskCommitted / TaskDeadLettered| Listener["EventListener -> Control Plane"]
-    Downloader -->|Policy / Fatal / MaxRetries| DLQ["DeadLetterSink + FailedHandler"]
+flowchart TB
+    subgraph Scheduling ["1. Scheduling & Egress"]
+        Seed["Spider.Seed (iter.Seq2 / SeedURLs / SeedRequests)"]
+        FilterCheck["Opt-in Filter.ContainsBatch"]
+        Frontier["Frontier (Mercator Two-Level)"]
+        Acct["Optional AccountPool.Acquire"]
+        Egress["EgressPlanner (Power-of-K + PeekPacing)"]
+        ProxyPool["ProxyPool (Snapshot Cache)"]
+        RateLimiter["RateLimiter (GCRA + TTL Slot)"]
+
+        Seed --> FilterCheck
+        FilterCheck --> Frontier
+        Frontier -->|"PopBatch -> Lease"| Acct
+        Acct --> Egress
+        Egress --> ProxyPool
+        Egress --> RateLimiter
+        Egress -->|"NackDefer if paced/saturated"| Frontier
+    end
+
+    subgraph Execution ["2. Download & Parse"]
+        Downloader["Middleware Chain -> Downloader (HTTP / ext/tls / ext/rod)"]
+        Validator["Validator & Router.Lookup"]
+        Handler["HandlerFunc(ctx, *Scope, *Response)"]
+        DLQ["DeadLetterSink + FailedHandler"]
+
+        Downloader -->|"Release Slot Immediately"| Validator
+        Validator --> Handler
+        Downloader -->|"Policy / Fatal / MaxRetries"| DLQ
+    end
+
+    subgraph Commit ["3. CommitBarrier & Post-Ack"]
+        ItemBuf["Columnar ItemBuffer"]
+        Pipeline["Pipeline (PG UNNEST / MySQL / Mongo / CSV / JSONL)"]
+        Barrier["CommitBarrier (Ref-Counted M:N)"]
+        BloomAdd["Filter.AddBatch"]
+        Listener["EventListener -> Control Plane"]
+
+        ItemBuf -->|"Flush ItemBatch"| Pipeline
+        Pipeline -->|"Batch Committed"| Barrier
+        Barrier -->|"TaskCommitted / TaskDeadLettered"| Listener
+    end
+
+    Egress -->|"Attempt + Slot Lease"| Downloader
+    Downloader -->|"ErrHostCoolingDown: NackDefer + CooldownBucket"| Frontier
+    Handler -->|"EmitRequest"| Barrier
+    Handler -->|"EmitItem / EmitUpdateItem"| ItemBuf
+    Barrier -->|"Push Child Reqs"| Frontier
+    Barrier -->|"AckBatch (Fencing Token)"| Frontier
+    Frontier -->|"Post-Ack Only (if Filter set)"| BloomAdd
 ```
 
 ### Request Lifecycle
