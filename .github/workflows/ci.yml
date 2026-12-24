@@ -66,8 +66,15 @@ jobs:
             (cd "$mod" && GOWORK=off go test -race -count=1 ./...)
           done
 
-      - name: Vet & Test standalone e2e and benchmarks modules (GOWORK=off)
+      - name: Vet & Test standalone e2e, benchmarks, and examples modules (GOWORK=off)
         run: |
+          echo "==> go build ./examples/... (root zero-dep examples)"
+          go build ./examples/...
+          GOWORK=off go build ./examples/...
+
+          echo "==> go vet & go build (GOWORK=off) in examples/ext"
+          (cd examples/ext && GOWORK=off go vet ./... && GOWORK=off go build ./...)
+
           echo "==> go vet (GOWORK=off) in e2e"
           (cd e2e && GOWORK=off go vet ./...)
           echo "==> go vet -tags=integration (GOWORK=off) in e2e"
