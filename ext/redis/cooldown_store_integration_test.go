@@ -4,7 +4,10 @@ package redis_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -33,9 +36,44 @@ func TestCooldownStoreIntegrationRealRedis(t *testing.T) {
 	if err := store.SetCooldown(ctx, host, shortUntil); err != nil {
 		t.Fatalf("SetCooldown short: %v", err)
 	}
-	got, ok, err := store.GetCooldown(ctx, "  LIVE.EXAMPLE.COM  ")
+	got, ok, err := store.GetCooldown(ctx, "  LIVE.EXAMPLE.COM.  ")
 	if err != nil || !ok || !got.Equal(longUntil) {
 		t.Fatalf("monotonic check failed: got=(%v, %v, %v), want %v", got, ok, err, longUntil)
+	}
+
+	// Persistent key (PTTL == -1) with longer deadline is preserved and acquires finite TTL >= cur-now on real Redis.
+	persistHost := "persist-live.example.com"
+	persistSum := sha256.Sum256([]byte(persistHost))
+	persistKey := store.Prefix() + ":" + hex.EncodeToString(persistSum[:])
+	persistUntil := time.Now().UTC().Add(90 * time.Second).Truncate(time.Millisecond)
+	if err := client.Set(ctx, persistKey, strconv.FormatInt(persistUntil.UnixMilli(), 10), 0).Err(); err != nil {
+		t.Fatalf("seed persistent key: %v", err)
+	}
+	if err := store.SetCooldown(ctx, persistHost, time.Now().UTC().Add(5*time.Second)); err != nil {
+		t.Fatalf("SetCooldown shorter on persistent key: %v", err)
+	}
+	if got, ok, err := store.GetCooldown(ctx, persistHost+"."); err != nil || !ok || !got.Equal(persistUntil) {
+		t.Fatalf("persistent deadline = (%v, %v, %v), want %v", got, ok, err, persistUntil)
+	}
+	if pttl, err := client.PTTL(ctx, persistKey).Result(); err != nil || pttl < 80*time.Second {
+		t.Fatalf("persistent key PTTL = %v (err=%v), want >= 80s", pttl, err)
+	}
+
+	// Corrupt values (nan/inf/1e20/hex/text) are healed immediately on real Redis Lua 5.1.
+	corruptHost := "corrupt-live.example.com"
+	corruptSum := sha256.Sum256([]byte(corruptHost))
+	corruptKey := store.Prefix() + ":" + hex.EncodeToString(corruptSum[:])
+	for _, bad := range []string{"nan", "inf", "1e20", "0x1fffffffffffff", "not-a-number"} {
+		if err := client.Set(ctx, corruptKey, bad, 0).Err(); err != nil {
+			t.Fatalf("seed corrupt %q: %v", bad, err)
+		}
+		healed := time.Now().UTC().Add(20 * time.Second).Truncate(time.Millisecond)
+		if err := store.SetCooldown(ctx, corruptHost, healed); err != nil {
+			t.Fatalf("SetCooldown heal %q: %v", bad, err)
+		}
+		if got, ok, err := store.GetCooldown(ctx, corruptHost); err != nil || !ok || !got.Equal(healed) {
+			t.Fatalf("heal %q got=(%v, %v, %v), want %v", bad, got, ok, err, healed)
+		}
 	}
 
 	// ClearCooldown removes key.
