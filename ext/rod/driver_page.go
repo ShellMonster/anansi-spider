@@ -26,6 +26,8 @@ type rodPageSession struct {
 	maxFetchConcurrency int
 	stealth             bool
 	lightweightCDP      bool
+	workerUAOverride    *proto.EmulationSetUserAgentOverride
+	workerLocale        string
 
 	isolatedMu          sync.Mutex
 	isolatedCtxID       proto.RuntimeExecutionContextID

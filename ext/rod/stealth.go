@@ -1,6 +1,10 @@
 package rod
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+)
 
 // Canonical stealth in ext/rod relies on Chromium's C++ flag
 // --disable-blink-features=AutomationControlled (which makes
@@ -60,4 +64,40 @@ func localeLanguages(locale string) []string {
 
 func buildStealthScript(_ string) string {
 	return defaultStealthScript
+}
+
+// sanitizeHeadlessUserAgent strips the "HeadlessChrome/" token emitted by
+// headless Chromium / Chrome for Testing builds so User-Agent and derived
+// Client Hints report standard "Chrome/".
+func sanitizeHeadlessUserAgent(ua string) string {
+	return strings.ReplaceAll(strings.TrimSpace(ua), "HeadlessChrome/", "Chrome/")
+}
+
+// cdpAcceptLanguage formats an Accept-Language value for Chromium's
+// Emulation.setUserAgentOverride.AcceptLanguage parameter, which expects bare
+// comma-separated BCP-47 language tags WITHOUT ";q=" weights (Chromium appends
+// ";q=" weights itself on the wire and splits the string verbatim into
+// navigator.languages).
+func cdpAcceptLanguage(acceptLang, locale string) string {
+	if tags := anansi.ParseAcceptLanguageTags(acceptLang); len(tags) > 0 {
+		return strings.Join(tags, ",")
+	}
+	if langs := localeLanguages(locale); len(langs) > 0 {
+		return strings.Join(langs, ",")
+	}
+	return ""
+}
+
+// resolveEffectiveLocale returns the BCP-47 locale to install via
+// Emulation.setLocaleOverride: explicit locale first, falling back to the first
+// valid BCP-47 tag parsed from Accept-Language so Dedicated Workers,
+// Intl.DateTimeFormat, and navigator.languages stay synchronized.
+func resolveEffectiveLocale(locale, acceptLang string) string {
+	if loc := normalizeBCP47Locale(locale); loc != "" {
+		return loc
+	}
+	if tags := anansi.ParseAcceptLanguageTags(acceptLang); len(tags) > 0 {
+		return normalizeBCP47Locale(tags[0])
+	}
+	return ""
 }

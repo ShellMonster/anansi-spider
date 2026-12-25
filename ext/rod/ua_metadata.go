@@ -274,10 +274,7 @@ func buildUserAgentOverride(
 	if ua == "" {
 		return nil
 	}
-	lang := strings.TrimSpace(acceptLang)
-	if lang == "" && strings.TrimSpace(locale) != "" {
-		lang = strings.Join(localeLanguages(locale), ",")
-	}
+	lang := cdpAcceptLanguage(acceptLang, locale)
 
 	// Only attach profile metadata when profile is a Chromium-family profile
 	// whose UA was not replaced by a different explicit User-Agent override.

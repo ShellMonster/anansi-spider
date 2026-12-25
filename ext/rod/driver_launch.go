@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,25 +29,73 @@ var chromiumExecutableCandidates = []string{
 	"chromium-browser",
 }
 
+func darwinChromeBundlePaths(homeDir string) []string {
+	paths := []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+	if homeDir = strings.TrimSpace(homeDir); homeDir != "" {
+		paths = append(paths, filepath.Join(homeDir, "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"))
+	}
+	return paths
+}
+
 func resolveExecutablePath(explicit string) (string, error) {
+	homeDir, _ := os.UserHomeDir()
+	return resolveExecutablePathWith(
+		explicit,
+		runtime.GOOS,
+		homeDir,
+		func(p string) bool {
+			info, err := os.Stat(p)
+			return err == nil && !info.IsDir()
+		},
+		exec.LookPath,
+		launcher.LookPath,
+	)
+}
+
+func resolveExecutablePathWith(
+	explicit string,
+	goos string,
+	homeDir string,
+	fileExists func(string) bool,
+	lookPath func(string) (string, error),
+	launcherLookPath func() (string, bool),
+) (string, error) {
 	explicit = strings.TrimSpace(explicit)
 	if explicit != "" {
-		if info, err := os.Stat(explicit); err == nil && !info.IsDir() {
+		if fileExists(explicit) {
 			return explicit, nil
 		}
-		if found, err := exec.LookPath(explicit); err == nil {
+		if found, err := lookPath(explicit); err == nil {
 			return found, nil
 		}
 		return "", fmt.Errorf("rod: configured chromium executable %q not found", explicit)
 	}
 
+	checkedDarwinBundles := false
 	for _, name := range chromiumExecutableCandidates {
-		if found, err := exec.LookPath(name); err == nil {
+		if goos == "darwin" && !checkedDarwinBundles && (name == "chromium" || name == "chromium-browser") {
+			checkedDarwinBundles = true
+			for _, appPath := range darwinChromeBundlePaths(homeDir) {
+				if fileExists(appPath) {
+					return appPath, nil
+				}
+			}
+		}
+		if found, err := lookPath(name); err == nil {
 			return found, nil
 		}
 	}
-	if found, ok := launcher.LookPath(); ok && found != "" {
-		return found, nil
+	if goos == "darwin" && !checkedDarwinBundles {
+		for _, appPath := range darwinChromeBundlePaths(homeDir) {
+			if fileExists(appPath) {
+				return appPath, nil
+			}
+		}
+	}
+	if launcherLookPath != nil {
+		if found, ok := launcherLookPath(); ok && found != "" {
+			return found, nil
+		}
 	}
 	return "", errors.New("rod: no local Chromium/Chrome executable found; set WithExecutablePath or WithControlURL")
 }
@@ -112,11 +162,16 @@ func buildChromiumArgs(cfg Config, userDataDir string) []string {
 	}
 	if locale := normalizeBCP47Locale(cfg.Locale); locale != "" {
 		args = append(args, "--lang="+locale)
+	} else if cfg.Stealth {
+		args = append(args, "--lang=en-US")
 	}
 	if cfg.SafeDialer != nil || cfg.BlockPrivateIPs {
+		args = append(args, "--dns-prefetch-disable")
+	}
+	if cfg.SafeDialer != nil || cfg.BlockPrivateIPs || cfg.Stealth || strings.TrimSpace(cfg.Proxy) != "" {
 		args = append(args,
-			"--dns-prefetch-disable",
 			"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+			"--enforce-webrtc-ip-permission-check",
 		)
 	}
 	if len(cfg.ExtraArgs) > 0 {

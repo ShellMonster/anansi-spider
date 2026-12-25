@@ -126,6 +126,7 @@ type rodBrowserDriver struct {
 	nativeUAMu       sync.Mutex
 	nativeUAResolved bool
 	nativeUA         string
+	nativeProduct    string
 
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -234,7 +235,8 @@ func (d *rodBrowserDriver) NewIncognitoSession(ctx context.Context, opts session
 	sessionID := attachRes.SessionID
 	frameID := proto.PageFrameID(targetID)
 
-	if err := d.configurePageSession(ctx, sessionID, opts); err != nil {
+	overrides, err := d.configurePageSession(ctx, sessionID, opts)
+	if err != nil {
 		cleanup(targetID)
 		return nil, err
 	}
@@ -250,6 +252,8 @@ func (d *rodBrowserDriver) NewIncognitoSession(ctx context.Context, opts session
 		closeTimeout:       d.closeTimeout,
 		stealth:            opts.Stealth,
 		lightweightCDP:     d.lightweightCDP,
+		workerUAOverride:   overrides.uaOverride,
+		workerLocale:       overrides.effectiveLocale,
 		mainFrameBlockedCh: make(chan struct{}),
 		crashCh:            make(chan struct{}),
 	}

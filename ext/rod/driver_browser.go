@@ -241,12 +241,13 @@ func (d *rodBrowserDriver) Close(ctx context.Context) error {
 	return d.closeErr
 }
 
-func (d *rodBrowserDriver) resolveNativeUserAgent(ctx context.Context) (string, error) {
+func (d *rodBrowserDriver) resolveNativeUserAgent(ctx context.Context) (string, string, error) {
 	d.nativeUAMu.Lock()
 	if d.nativeUAResolved {
 		ua := d.nativeUA
+		product := d.nativeProduct
 		d.nativeUAMu.Unlock()
-		return ua, nil
+		return ua, product, nil
 	}
 	d.nativeUAMu.Unlock()
 
@@ -255,25 +256,28 @@ func (d *rodBrowserDriver) resolveNativeUserAgent(ctx context.Context) (string, 
 		if isUnsupportedCDPError(err) {
 			d.nativeUAMu.Lock()
 			d.nativeUA = ""
+			d.nativeProduct = ""
 			d.nativeUAResolved = true
 			d.nativeUAMu.Unlock()
-			return "", nil
+			return "", "", nil
 		}
-		return "", err
+		return "", "", err
 	}
 	ua := strings.TrimSpace(ver.UserAgent)
+	product := strings.TrimSpace(ver.Product)
 	d.nativeUAMu.Lock()
 	d.nativeUA = ua
+	d.nativeProduct = product
 	d.nativeUAResolved = true
 	d.nativeUAMu.Unlock()
-	return ua, nil
+	return ua, product, nil
 }
 
 func (d *rodBrowserDriver) configurePageSession(
 	ctx context.Context,
 	sessionID proto.TargetSessionID,
 	opts sessionOptions,
-) error {
+) (resolvedSessionOverrides, error) {
 	if opts.Viewport.Width > 0 && opts.Viewport.Height > 0 {
 		scale := opts.Viewport.DeviceScaleFactor
 		if scale <= 0 {
@@ -288,15 +292,20 @@ func (d *rodBrowserDriver) configurePageSession(
 			ScreenWidth:       &screenW,
 			ScreenHeight:      &screenH,
 		}, nil); err != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Emulation.setDeviceMetricsOverride", err) {
-			return fmt.Errorf("rod: set viewport: %w", err)
+			return resolvedSessionOverrides{}, fmt.Errorf("rod: set viewport: %w", err)
 		}
 	}
 
-	if opts.Locale != "" {
+	acceptLang := opts.AcceptLanguage
+	if strings.TrimSpace(acceptLang) == "" && opts.UserAgentOverride != nil {
+		acceptLang = opts.UserAgentOverride.AcceptLanguage
+	}
+	effectiveLocale := resolveEffectiveLocale(opts.Locale, acceptLang)
+	if effectiveLocale != "" {
 		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetLocaleOverride{
-			Locale: toICULocale(opts.Locale),
+			Locale: toICULocale(effectiveLocale),
 		}, nil); err != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Emulation.setLocaleOverride", err) {
-			return fmt.Errorf("rod: set locale override %q: %w", opts.Locale, err)
+			return resolvedSessionOverrides{}, fmt.Errorf("rod: set locale override %q: %w", effectiveLocale, err)
 		}
 	}
 
@@ -304,47 +313,23 @@ func (d *rodBrowserDriver) configurePageSession(
 		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetTimezoneOverride{
 			TimezoneID: opts.Timezone,
 		}, nil); err != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Emulation.setTimezoneOverride", err) {
-			return fmt.Errorf("rod: set timezone override %q: %w", opts.Timezone, err)
+			return resolvedSessionOverrides{}, fmt.Errorf("rod: set timezone override %q: %w", opts.Timezone, err)
 		}
 	}
 
-	uaOverride := opts.UserAgentOverride
-	if uaOverride == nil {
-		ua := strings.TrimSpace(opts.UserAgent)
-		if ua == "" && (strings.TrimSpace(opts.AcceptLanguage) != "" || strings.TrimSpace(opts.Locale) != "") {
-			nativeUA, err := d.resolveNativeUserAgent(ctx)
-			if err != nil {
-				return fmt.Errorf("rod: resolve native user-agent: %w", err)
-			}
-			ua = nativeUA
-		}
-		if ua != "" {
-			uaOverride = buildUserAgentOverride(ua, opts.AcceptLanguage, opts.Locale, nil)
-		}
+	uaOverride, err := d.resolveSessionUAOverride(ctx, opts, effectiveLocale)
+	if err != nil {
+		return resolvedSessionOverrides{}, err
 	}
-	if uaOverride != nil {
-		if err := callCDP(ctx, d.cdpClient, sessionID, *uaOverride, nil); err != nil {
-			if isUnsupportedCDPError(err) {
-				fbErr := callCDP(ctx, d.cdpClient, sessionID, proto.NetworkSetUserAgentOverride{
-					UserAgent:         uaOverride.UserAgent,
-					AcceptLanguage:    uaOverride.AcceptLanguage,
-					Platform:          uaOverride.Platform,
-					UserAgentMetadata: uaOverride.UserAgentMetadata,
-				}, nil)
-				if fbErr != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Network.setUserAgentOverride", fbErr) {
-					return fmt.Errorf("rod: set user-agent: %w", fbErr)
-				}
-			} else {
-				return fmt.Errorf("rod: set user-agent: %w", err)
-			}
-		}
+	if err := applyUserAgentOverride(ctx, d.cdpClient, sessionID, d.lightweightCDP, uaOverride); err != nil {
+		return resolvedSessionOverrides{}, err
 	}
 
-	if len(opts.ExtraHeaders) > 0 {
+	if extraHeaders := filterRedundantExtraHeaders(opts.ExtraHeaders, uaOverride); len(extraHeaders) > 0 {
 		if err := callCDP(ctx, d.cdpClient, sessionID, setExtraHTTPHeadersReq{
-			Headers: opts.ExtraHeaders,
+			Headers: extraHeaders,
 		}, nil); err != nil {
-			return fmt.Errorf("rod: set extra HTTP headers: %w", err)
+			return resolvedSessionOverrides{}, fmt.Errorf("rod: set extra HTTP headers: %w", err)
 		}
 	}
 
@@ -360,7 +345,7 @@ func (d *rodBrowserDriver) configurePageSession(
 		if err := callCDP(ctx, d.cdpClient, sessionID, proto.NetworkSetCookies{
 			Cookies: cookieParams,
 		}, nil); err != nil {
-			return fmt.Errorf("rod: set cookies: %w", err)
+			return resolvedSessionOverrides{}, fmt.Errorf("rod: set cookies: %w", err)
 		}
 	}
 
@@ -374,9 +359,12 @@ func (d *rodBrowserDriver) configurePageSession(
 			if ignoreLightweightCDPError(d.lightweightCDP, "Page.addScriptToEvaluateOnNewDocument", err) {
 				break
 			}
-			return fmt.Errorf("rod: add init script: %w", err)
+			return resolvedSessionOverrides{}, fmt.Errorf("rod: add init script: %w", err)
 		}
 	}
 
-	return nil
+	return resolvedSessionOverrides{
+		uaOverride:      uaOverride,
+		effectiveLocale: effectiveLocale,
+	}, nil
 }
