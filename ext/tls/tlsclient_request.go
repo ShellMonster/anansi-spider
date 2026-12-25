@@ -141,6 +141,7 @@ func buildFHTTPRequestForAttempt(
 
 	// Caller headers always override profile defaults, except entries stamped by
 	// IdentityMiddleware from an overridden Attempt.Profile.
+	callerSetSecFetchSite := false
 	for k, vals := range req.Headers {
 		if strings.EqualFold(k, "Host") {
 			if len(vals) > 0 && vals[0] != "" {
@@ -148,10 +149,13 @@ func buildFHTTPRequestForAttempt(
 			}
 			continue
 		}
-		if applyDefaults && overriddenProfile != nil && isStampedByOverriddenProfile(k, vals, overriddenProfile, explicitFetchMode) {
+		if applyDefaults && overriddenProfile != nil && isStampedByOverriddenProfile(req, k, vals, overriddenProfile, explicitFetchMode) {
 			continue
 		}
 		ck := fhttp.CanonicalHeaderKey(k)
+		if ck == "Sec-Fetch-Site" {
+			callerSetSecFetchSite = true
+		}
 		if len(vals) == 0 {
 			delete(freq.Header, ck)
 			continue
@@ -188,16 +192,16 @@ func buildFHTTPRequestForAttempt(
 			recordExtra("Sec-Fetch-Mode")
 		}
 		if freq.Header.Get("Sec-Fetch-Site") == "" {
-			site := "none"
-			if ref := freq.Header.Get("Referer"); ref != "" {
-				refOrigin, ok1 := anansi.CanonicalOrigin(ref)
-				reqOrigin, ok2 := anansi.CanonicalOrigin(req.URL)
-				if ok1 && ok2 && refOrigin == reqOrigin {
-					site = "same-origin"
-				}
+			src := strings.TrimSpace(freq.Header.Get("Origin"))
+			if src == "" {
+				src = strings.TrimSpace(freq.Header.Get("Referer"))
 			}
-			freq.Header["Sec-Fetch-Site"] = []string{site}
+			freq.Header["Sec-Fetch-Site"] = []string{anansi.DeriveSecFetchSite(src, req.URL)}
 			recordExtra("Sec-Fetch-Site")
+		}
+	} else if applyDefaults && !explicitFetchMode && !callerSetSecFetchSite && emitBrowserFetchDefaults && freq.Header.Get("Sec-Fetch-Site") != "" {
+		if ref := strings.TrimSpace(freq.Header.Get("Referer")); ref != "" {
+			freq.Header["Sec-Fetch-Site"] = []string{anansi.DeriveSecFetchSite(ref, req.URL)}
 		}
 	}
 
@@ -294,7 +298,7 @@ func applyDynamicHeaderOrder(freq *fhttp.Request, browserProfile *anansi.Browser
 	}
 }
 
-func isStampedByOverriddenProfile(key string, vals []string, overridden *anansi.BrowserProfile, explicitFetchMode bool) bool {
+func isStampedByOverriddenProfile(req *anansi.Request, key string, vals []string, overridden *anansi.BrowserProfile, explicitFetchMode bool) bool {
 	if overridden == nil || len(vals) != 1 {
 		return false
 	}
@@ -313,15 +317,38 @@ func isStampedByOverriddenProfile(key string, vals []string, overridden *anansi.
 		case strings.EqualFold(key, "Sec-Fetch-Mode"):
 			return val == "cors"
 		case strings.EqualFold(key, "Sec-Fetch-Site"):
-			return val == "none" || val == "same-origin"
+			return val == deriveRequestSecFetchSite(req, true)
 		case anansi.IsNavOnlyHeader(key):
 			return false
+		}
+	}
+	if !explicitFetchMode && overridden.Kind != anansi.ProfileCrawler && strings.EqualFold(key, "Sec-Fetch-Site") {
+		if _, hasDefault := overridden.LookupHeader(key); hasDefault {
+			if req != nil && req.Headers != nil {
+				if ref := strings.TrimSpace(req.Headers.Get("Referer")); ref != "" {
+					return val == anansi.DeriveSecFetchSite(ref, req.URL)
+				}
+			}
 		}
 	}
 	if expected, ok := overridden.LookupHeader(key); ok && val == expected {
 		return true
 	}
 	return false
+}
+
+func deriveRequestSecFetchSite(req *anansi.Request, fetchMode bool) string {
+	if req == nil || req.Headers == nil {
+		return "none"
+	}
+	src := ""
+	if fetchMode {
+		src = strings.TrimSpace(req.Headers.Get("Origin"))
+	}
+	if src == "" {
+		src = strings.TrimSpace(req.Headers.Get("Referer"))
+	}
+	return anansi.DeriveSecFetchSite(src, req.URL)
 }
 
 func isRequestFetchMode(req *anansi.Request) bool {

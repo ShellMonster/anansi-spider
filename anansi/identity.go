@@ -83,8 +83,9 @@ const (
 	// ModeFetch represents in-page fetch/XHR API requests. It strips
 	// navigation-only headers (Upgrade-Insecure-Requests, Sec-Fetch-User,
 	// Cache-Control) and defaults Accept: */*, Priority: u=1, i,
-	// Sec-Fetch-Dest: empty, Sec-Fetch-Mode: cors, and
-	// Sec-Fetch-Site: same-origin|none when not explicitly set by the caller.
+	// Sec-Fetch-Dest: empty, Sec-Fetch-Mode: cors, and Sec-Fetch-Site derived
+	// via DeriveSecFetchSite from Origin (falling back to Referer) when not
+	// explicitly set by the caller.
 	ModeFetch
 	// ModeTransportOnly skips browser-navigation and fetch header stamping
 	// (Sec-Fetch-*, Sec-CH-UA*, Accept, Upgrade-Insecure-Requests, Accept-CH

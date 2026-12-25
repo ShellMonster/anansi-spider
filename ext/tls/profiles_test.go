@@ -376,6 +376,19 @@ func TestSSOTHeaderOrderAndDocumentPriorityConsistency(t *testing.T) {
 			if got := p.DefaultHeaders.Get("Priority"); got != "u=0, i" {
 				t.Errorf("profile %q DefaultHeaders Priority = %q, want u=0, i", p.Name, got)
 			}
+		default:
+			continue
+		}
+		prioIdx := slices.Index(p.HeaderOrder, "priority")
+		if prioIdx == -1 {
+			t.Errorf("profile %q missing priority slot in HeaderOrder: %v", p.Name, p.HeaderOrder)
+			continue
+		}
+		for _, slot := range []string{"origin", "content-type", "content-length"} {
+			idx := slices.Index(p.HeaderOrder, slot)
+			if idx == -1 || idx >= prioIdx {
+				t.Errorf("profile %q expected %q (idx=%d) before priority (idx=%d) in %v", p.Name, slot, idx, prioIdx, p.HeaderOrder)
+			}
 		}
 	}
 }

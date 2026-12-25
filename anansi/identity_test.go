@@ -595,13 +595,16 @@ func TestCanonicalHeaderOrdersAndDocumentPriority(t *testing.T) {
 			name: "chrome",
 			fn:   anansi.ChromeHeaderOrder,
 			must: []string{
+				"content-length",
 				"sec-ch-ua",
 				"sec-ch-ua-arch",
 				"sec-ch-ua-full-version",
 				"sec-ch-ua-full-version-list",
+				"content-type",
 				"upgrade-insecure-requests",
 				"user-agent",
 				"accept",
+				"origin",
 				"sec-fetch-site",
 				"referer",
 				"accept-encoding",
@@ -619,6 +622,9 @@ func TestCanonicalHeaderOrdersAndDocumentPriority(t *testing.T) {
 				"accept-language",
 				"accept-encoding",
 				"referer",
+				"content-type",
+				"content-length",
+				"origin",
 				"upgrade-insecure-requests",
 				"sec-fetch-dest",
 				"sec-fetch-mode",
@@ -633,6 +639,8 @@ func TestCanonicalHeaderOrdersAndDocumentPriority(t *testing.T) {
 			name: "safari",
 			fn:   anansi.SafariHeaderOrder,
 			must: []string{
+				"content-type",
+				"origin",
 				"accept",
 				"sec-fetch-site",
 				"sec-fetch-dest",
@@ -640,6 +648,7 @@ func TestCanonicalHeaderOrdersAndDocumentPriority(t *testing.T) {
 				"sec-fetch-mode",
 				"user-agent",
 				"referer",
+				"content-length",
 				"accept-encoding",
 				"cookie",
 				"priority",
@@ -785,6 +794,165 @@ func TestIdentityMiddlewarePriorityAndModeFetchSemantics(t *testing.T) {
 	}
 	if got := lastHeaders.Get("Priority"); got != "u=2, i" {
 		t.Fatalf("ModeDocument clobbered explicit Priority: got %q, want u=2, i", got)
+	}
+}
+
+func TestDeriveSecFetchSite(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		source string
+		target string
+		want   string
+	}{
+		{"empty_source", "", "https://example.com/a", "none"},
+		{"whitespace_source", "   ", "https://example.com/a", "none"},
+		{"invalid_source", "null", "https://example.com/a", "none"},
+		{"non_http_source", "ftp://example.com/a", "https://example.com/b", "none"},
+		{"invalid_target", "https://example.com/a", "not-a-url", "none"},
+		{"exact_same_origin", "https://example.com/a", "https://example.com/b", "same-origin"},
+		{"same_origin_default_port_and_fqdn_dot", "HTTPS://Example.COM.:443/a", "https://example.com/b", "same-origin"},
+		{"same_origin_http_default_port", "http://example.com:80/a", "http://example.com/b", "same-origin"},
+		{"same_origin_ipv4", "https://127.0.0.1:8443/a", "https://127.0.0.1:8443/b", "same-origin"},
+		{"same_origin_ipv6", "https://[::1]:8443/a", "https://[::1]:8443/b", "same-origin"},
+		{"same_origin_localhost", "http://localhost:8080/a", "http://localhost:8080/b", "same-origin"},
+		{"same_site_subdomain", "https://app.example.com/a", "https://api.example.com/b", "same-site"},
+		{"same_site_apex_to_sub", "https://example.com/a", "https://cdn.example.com/b", "same-site"},
+		{"same_site_different_port", "https://example.com:8443/a", "https://example.com/b", "same-site"},
+		{"same_site_co_uk", "https://www.shop.co.uk/home", "https://api.shop.co.uk/v1", "same-site"},
+		{"same_site_com_cn_fqdn_dot", "https://www.portal.com.cn./", "https://api.portal.com.cn/data", "same-site"},
+		{"same_site_co_jp", "https://a.service.co.jp/", "https://b.service.co.jp/", "same-site"},
+		{"cross_site_co_uk_siblings", "https://alpha.co.uk/", "https://beta.co.uk/", "cross-site"},
+		{"cross_site_bare_public_suffix", "https://co.uk/", "https://shop.co.uk/", "cross-site"},
+		{"cross_site_scheme_mismatch_same_host", "http://example.com/a", "https://example.com/b", "cross-site"},
+		{"cross_site_scheme_mismatch_subdomain", "https://app.example.com/a", "http://api.example.com/b", "cross-site"},
+		{"cross_site_different_domains", "https://origin.example.com/", "https://target.other.org/api", "cross-site"},
+		{"cross_site_ipv4_different_port", "https://127.0.0.1:8080/a", "https://127.0.0.1:9090/b", "cross-site"},
+		{"cross_site_ipv4_different_ip", "https://1.1.1.1/", "https://8.8.8.8/", "cross-site"},
+		{"cross_site_ipv6_different_port", "https://[::1]:8080/a", "https://[::1]:9090/b", "cross-site"},
+		{"cross_site_localhost_different_port", "https://localhost:8080/a", "https://localhost:9090/b", "cross-site"},
+		{"cross_site_localhost_subdomains", "https://a.localhost/x", "https://b.localhost/y", "cross-site"},
+		{"cross_site_single_label_intranet", "https://intranet:8080/a", "https://intranet:9090/b", "cross-site"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := anansi.DeriveSecFetchSite(tc.source, tc.target); got != tc.want {
+				t.Fatalf("DeriveSecFetchSite(%q, %q) = %q, want %q", tc.source, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIdentityMiddlewareSecFetchSiteDerivation(t *testing.T) {
+	t.Parallel()
+
+	picker := anansi.NewProfilePicker(
+		anansi.WithBrowserCategories(anansi.CategoryChrome),
+		anansi.WithOS("macos"),
+	)
+
+	run := func(mw anansi.Middleware, req *anansi.Request) http.Header {
+		var got http.Header
+		dl := mw(func(_ context.Context, attempt *anansi.Attempt) (*anansi.Response, error) {
+			got = attempt.Request.Headers.Clone()
+			return &anansi.Response{StatusCode: http.StatusOK, Request: attempt.Request}, nil
+		})
+		if _, err := dl(context.Background(), &anansi.Attempt{Request: req}); err != nil {
+			t.Fatalf("download failed: %v", err)
+		}
+		return got
+	}
+
+	mwDefault := anansi.IdentityMiddleware(picker)
+	mwOverwrite := anansi.IdentityMiddleware(picker, anansi.WithOverwriteHeaders(true))
+
+	// ModeFetch: Origin takes precedence over Referer.
+	reqFetchOriginWins := anansi.NewRequest(
+		"https://api.shop.co.uk/v1/items",
+		anansi.WithHeader("Origin", "https://evil.other.com"),
+		anansi.WithHeader("Referer", "https://api.shop.co.uk/page"),
+	)
+	_ = reqFetchOriginWins.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+	if got := run(mwDefault, reqFetchOriginWins).Get("Sec-Fetch-Site"); got != "cross-site" {
+		t.Fatalf("ModeFetch Origin precedence Sec-Fetch-Site = %q, want cross-site", got)
+	}
+
+	// ModeFetch: same-site via Origin.
+	reqFetchSameSite := anansi.NewRequest(
+		"https://api.shop.co.uk/v1/items",
+		anansi.WithHeader("Origin", "https://www.shop.co.uk"),
+	)
+	_ = reqFetchSameSite.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+	if got := run(mwDefault, reqFetchSameSite).Get("Sec-Fetch-Site"); got != "same-site" {
+		t.Fatalf("ModeFetch same-site Origin Sec-Fetch-Site = %q, want same-site", got)
+	}
+
+	// ModeFetch: falls back to Referer when Origin absent.
+	reqFetchRefFallback := anansi.NewRequest(
+		"https://api.shop.co.uk/v1/items",
+		anansi.WithHeader("Referer", "https://other.org/ref"),
+	)
+	_ = reqFetchRefFallback.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+	if got := run(mwDefault, reqFetchRefFallback).Get("Sec-Fetch-Site"); got != "cross-site" {
+		t.Fatalf("ModeFetch Referer fallback Sec-Fetch-Site = %q, want cross-site", got)
+	}
+
+	// ModeDocument: derives Sec-Fetch-Site from Referer (same-origin, same-site, cross-site, none).
+	docCases := []struct {
+		name    string
+		referer string
+		want    string
+	}{
+		{"no_referer", "", "none"},
+		{"same_origin", "https://api.shop.co.uk/prev", "same-origin"},
+		{"same_site", "https://www.shop.co.uk/home", "same-site"},
+		{"cross_site", "https://search.other.org/q", "cross-site"},
+		{"scheme_downgrade_ref", "http://api.shop.co.uk/prev", "cross-site"},
+	}
+	for _, tc := range docCases {
+		t.Run("mode_document_"+tc.name, func(t *testing.T) {
+			var opts []anansi.RequestOption
+			if tc.referer != "" {
+				opts = append(opts, anansi.WithHeader("Referer", tc.referer))
+			}
+			req := anansi.NewRequest("https://api.shop.co.uk/doc", opts...)
+			if got := run(mwDefault, req).Get("Sec-Fetch-Site"); got != tc.want {
+				t.Fatalf("ModeDocument(%s) Sec-Fetch-Site = %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+
+	// ModeDocument preserves caller-explicit Sec-Fetch-Site unless WithOverwriteHeaders(true).
+	reqDocExplicit := anansi.NewRequest(
+		"https://api.shop.co.uk/doc",
+		anansi.WithHeader("Referer", "https://search.other.org/q"),
+		anansi.WithHeader("Sec-Fetch-Site", "same-origin"),
+	)
+	if got := run(mwDefault, reqDocExplicit).Get("Sec-Fetch-Site"); got != "same-origin" {
+		t.Fatalf("ModeDocument clobbered caller Sec-Fetch-Site: got %q, want same-origin", got)
+	}
+	reqDocOverwrite := anansi.NewRequest(
+		"https://api.shop.co.uk/doc",
+		anansi.WithHeader("Referer", "https://search.other.org/q"),
+		anansi.WithHeader("Sec-Fetch-Site", "same-origin"),
+	)
+	if got := run(mwOverwrite, reqDocOverwrite).Get("Sec-Fetch-Site"); got != "cross-site" {
+		t.Fatalf("ModeDocument WithOverwriteHeaders(true) Sec-Fetch-Site = %q, want cross-site", got)
+	}
+
+	// Crawler profile never emits Sec-Fetch-Site even when Referer/Origin are present.
+	crawlerPicker := anansi.NewProfilePicker(anansi.WithBrowserCategories(anansi.CategoryCrawler))
+	mwCrawler := anansi.IdentityMiddleware(crawlerPicker)
+	reqCrawlerDoc := anansi.NewRequest("https://example.com/", anansi.WithHeader("Referer", "https://other.com/"))
+	if got := run(mwCrawler, reqCrawlerDoc).Get("Sec-Fetch-Site"); got != "" {
+		t.Fatalf("crawler ModeDocument leaked Sec-Fetch-Site=%q", got)
+	}
+	reqCrawlerFetch := anansi.NewRequest("https://example.com/api", anansi.WithHeader("Origin", "https://other.com"))
+	_ = reqCrawlerFetch.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+	if got := run(mwCrawler, reqCrawlerFetch).Get("Sec-Fetch-Site"); got != "" {
+		t.Fatalf("crawler ModeFetch leaked Sec-Fetch-Site=%q", got)
 	}
 }
 
