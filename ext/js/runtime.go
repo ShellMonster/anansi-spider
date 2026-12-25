@@ -1,0 +1,303 @@
+package js
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/grafana/sobek"
+)
+
+const (
+	// DefaultTimeout is the default hard wall-clock limit per JS evaluation.
+	DefaultTimeout = 500 * time.Millisecond
+
+	// DefaultMaxCallStack is the default maximum JS call stack depth.
+	DefaultMaxCallStack = 256
+
+	// DefaultMaxScriptBytes is the default maximum input script size (1 MiB).
+	DefaultMaxScriptBytes = 1 << 20
+
+	// DefaultMaxOutputBytes is the default maximum output payload size (2 MiB).
+	DefaultMaxOutputBytes = 2 << 20
+)
+
+// Sentinel errors returned by Sandbox operations.
+var (
+	ErrSandboxClosed  = errors.New("anansi/js: sandbox closed")
+	ErrTimeout        = errors.New("anansi/js: execution timeout")
+	ErrScriptTooLarge = errors.New("anansi/js: script exceeds max bytes")
+	ErrOutputTooLarge = errors.New("anansi/js: output exceeds max bytes")
+	ErrValueNotFound  = errors.New("anansi/js: value not found")
+	ErrNotCallable    = errors.New("anansi/js: target is not callable")
+	ErrInvalidConfig  = errors.New("anansi/js: invalid configuration")
+)
+
+type config struct {
+	timeout          time.Duration
+	maxCallStack     int
+	maxScriptBytes   int
+	maxOutputBytes   int
+	globals          map[string]any
+	safeBrowserStubs bool
+	err              error
+}
+
+// Option customizes a Sandbox created by New.
+type Option func(*config)
+
+// WithTimeout sets the hard wall-clock execution limit enforced via
+// sobek.Runtime.Interrupt. Defaults to DefaultTimeout (500ms).
+func WithTimeout(d time.Duration) Option {
+	return func(c *config) {
+		c.timeout = d
+	}
+}
+
+// WithMaxCallStack sets the maximum JS call stack depth enforced via
+// sobek.Runtime.SetMaxCallStackSize. Defaults to DefaultMaxCallStack (256).
+func WithMaxCallStack(depth int) Option {
+	return func(c *config) {
+		c.maxCallStack = depth
+	}
+}
+
+// WithMaxScriptBytes sets the maximum allowed input script length in bytes.
+// Defaults to DefaultMaxScriptBytes (1 MiB).
+func WithMaxScriptBytes(n int) Option {
+	return func(c *config) {
+		c.maxScriptBytes = n
+	}
+}
+
+// WithMaxOutputBytes sets the maximum allowed output size in bytes for
+// Eval, Call, EvalJSONBytes, and ExtractGlobalJSON. Defaults to
+// DefaultMaxOutputBytes (2 MiB).
+func WithMaxOutputBytes(n int) Option {
+	return func(c *config) {
+		c.maxOutputBytes = n
+	}
+}
+
+// WithGlobals sets read-only global bindings injected into every fresh sandbox
+// execution. The supplied map and nested maps/slices are defensively cloned at
+// construction time and again per execution so mutations never leak across runs
+// or back to the caller.
+func WithGlobals(globals map[string]any) Option {
+	cloned, err := cloneGlobalsMap(globals)
+	return func(c *config) {
+		if err != nil {
+			if c.err == nil {
+				c.err = err
+			}
+			return
+		}
+		c.globals = cloned
+	}
+}
+
+// WithSafeBrowserStubs toggles minimal harmless browser global aliases
+// (window = self = globalThis) so SSR scripts assigning window.__INITIAL_STATE__
+// execute without ReferenceError, without emulating DOM, network, or storage.
+// Enabled by default.
+func WithSafeBrowserStubs(enabled bool) Option {
+	return func(c *config) {
+		c.safeBrowserStubs = enabled
+	}
+}
+
+// Sandbox executes untrusted JavaScript snippets in fresh, bounded, isolated
+// pure-Go sobek runtimes. All methods are safe for concurrent use.
+type Sandbox struct {
+	cfg       config
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closedCh  chan struct{}
+}
+
+// New constructs a Sandbox with the provided options.
+func New(opts ...Option) (*Sandbox, error) {
+	cfg := config{
+		timeout:          DefaultTimeout,
+		maxCallStack:     DefaultMaxCallStack,
+		maxScriptBytes:   DefaultMaxScriptBytes,
+		maxOutputBytes:   DefaultMaxOutputBytes,
+		safeBrowserStubs: true,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if cfg.err != nil {
+		return nil, cfg.err
+	}
+	if cfg.timeout <= 0 {
+		return nil, fmt.Errorf("%w: timeout must be positive (got %v)", ErrInvalidConfig, cfg.timeout)
+	}
+	if cfg.maxCallStack <= 0 {
+		return nil, fmt.Errorf("%w: maxCallStack must be positive (got %d)", ErrInvalidConfig, cfg.maxCallStack)
+	}
+	if cfg.maxScriptBytes <= 0 {
+		return nil, fmt.Errorf("%w: maxScriptBytes must be positive (got %d)", ErrInvalidConfig, cfg.maxScriptBytes)
+	}
+	if cfg.maxOutputBytes <= 0 {
+		return nil, fmt.Errorf("%w: maxOutputBytes must be positive (got %d)", ErrInvalidConfig, cfg.maxOutputBytes)
+	}
+	return &Sandbox{
+		cfg:      cfg,
+		closedCh: make(chan struct{}),
+	}, nil
+}
+
+// Close marks the Sandbox closed, interrupts any in-flight evaluations with
+// ErrSandboxClosed, and causes subsequent calls to fail closed immediately.
+// Close is idempotent and safe for concurrent use.
+func (s *Sandbox) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.closeOnce.Do(func() {
+		s.closed.Store(true)
+		close(s.closedCh)
+	})
+	return nil
+}
+
+func (s *Sandbox) checkReady(ctx context.Context) (context.Context, error) {
+	if s == nil || s.closed.Load() {
+		return nil, ErrSandboxClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return ctx, nil
+}
+
+func (s *Sandbox) checkScriptSize(script string) error {
+	if len(script) > s.cfg.maxScriptBytes {
+		return fmt.Errorf("%w: %d bytes exceeds limit %d", ErrScriptTooLarge, len(script), s.cfg.maxScriptBytes)
+	}
+	return nil
+}
+
+type vmEnv struct {
+	vm            *sobek.Runtime
+	jsonObj       *sobek.Object
+	jsonStringify sobek.Callable
+}
+
+// run executes fn inside a fresh, isolated sobek.Runtime guarded by a bounded
+// interrupt watchdog and panic recovery. The watchdog goroutine is guaranteed
+// to exit before run returns.
+func (s *Sandbox) run(ctx context.Context, fn func(env *vmEnv) error) (retErr error) {
+	ctx, err := s.checkReady(ctx)
+	if err != nil {
+		return err
+	}
+
+	vm := sobek.New()
+	vm.SetMaxCallStackSize(s.cfg.maxCallStack)
+
+	// Capture built-in JSON.stringify before any untrusted script runs so
+	// scripts cannot hijack serialization by overwriting global JSON.
+	jsonVal := vm.Get("JSON")
+	jsonObj := jsonVal.ToObject(vm)
+	jsonStringify, _ := sobek.AssertFunction(jsonObj.Get("stringify"))
+
+	if s.cfg.safeBrowserStubs {
+		globalObj := vm.GlobalObject()
+		if err := globalObj.Set("window", globalObj); err != nil {
+			return fmt.Errorf("anansi/js: init window stub: %w", err)
+		}
+		if err := globalObj.Set("self", globalObj); err != nil {
+			return fmt.Errorf("anansi/js: init self stub: %w", err)
+		}
+	}
+
+	if len(s.cfg.globals) > 0 {
+		perRunGlobals, err := cloneGlobalsMap(s.cfg.globals)
+		if err != nil {
+			return err
+		}
+		for k, v := range perRunGlobals {
+			if err := vm.Set(k, v); err != nil {
+				return fmt.Errorf("anansi/js: set global %q: %w", k, err)
+			}
+		}
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, s.cfg.timeout)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-s.closedCh:
+			vm.Interrupt(ErrSandboxClosed)
+		case <-runCtx.Done():
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				vm.Interrupt(ctxErr)
+			} else {
+				vm.Interrupt(ErrTimeout)
+			}
+		case <-done:
+		}
+	}()
+
+	// LIFO defer order: panic recovery runs first, then watchdog cleanup
+	// deterministically stops and joins the watchdog goroutine.
+	defer func() {
+		close(done)
+		wg.Wait()
+		cancel()
+	}()
+	defer func() {
+		if r := recover(); r != nil {
+			retErr = normalizePanic(r, ctx, s)
+		}
+	}()
+
+	if err := fn(&vmEnv{
+		vm:            vm,
+		jsonObj:       jsonObj,
+		jsonStringify: jsonStringify,
+	}); err != nil {
+		return normalizeError(err, ctx, s)
+	}
+	return nil
+}
+
+func normalizeError(err error, ctx context.Context, s *Sandbox) error {
+	if err == nil {
+		return nil
+	}
+	var ie *sobek.InterruptedError
+	if errors.As(err, &ie) {
+		if cause, ok := ie.Value().(error); ok && cause != nil {
+			return fmt.Errorf("anansi/js: %w", cause)
+		}
+		if s != nil && s.closed.Load() {
+			return ErrSandboxClosed
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("anansi/js: %w: %v", ErrTimeout, ie.Value())
+	}
+	return err
+}
+
+func normalizePanic(r any, ctx context.Context, s *Sandbox) error {
+	if err, ok := r.(error); ok {
+		return normalizeError(err, ctx, s)
+	}
+	return fmt.Errorf("anansi/js: panic during execution: %v", r)
+}
