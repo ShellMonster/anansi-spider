@@ -18,7 +18,7 @@
 无需手写 WAF 关键词匹配，可直接挂载 `anansi.AntiBotClassifierMiddleware(opts...)`（在 `ResponseClassifierMiddleware` 内封装 `anansi.NewAntiBotClassifier(opts...)`）：
 
 - **默认 JSON 安全**：`WithAntiBotSkipJSON(true)` 会跳过对 `200..399` JSON/JavaScript 响应（按 `Content-Type` 或去除 BOM/空白后的 `{`/`[` 前缀识别）的正文关键词扫描，且绝不读取或排空 `resp.BodyStream`。
-- **有界 UTF-8 安全采样**：仅检查响应体前 `WithAntiBotMaxSampleBytes` 字节（默认 `8192`，按 UTF-8 字符边界安全截断），覆盖 `429`、`403`、`503` 及 `200..399` HTML/文本响应，并可通过 `WithAntiBotExtraRatePatterns` 与 `WithAntiBotExtraBlockPatterns` 追加自定义正则。
+- **状态码分类与有界 UTF-8 安全采样**：`429` 不读取或采样 `resp.Body`，直接归类为 `"rate limited"`；`403` 必然触发分类，最多采样前 `WithAntiBotMaxSampleBytes` 字节（默认 `8192`，按 UTF-8 字符边界安全截断）并匹配限流模式以区分 `"rate limited"` 或 `"blocked"`；`503` 及未被跳过的 `200..399` 响应仅在该有界采样命中限流或封禁短语/正则时才分类（可通过 `WithAntiBotExtraRatePatterns` 与 `WithAntiBotExtraBlockPatterns` 扩展）。
 - **延迟退避与冷却默认值**：默认 `WithAntiBotCooldown(30*time.Second)`（若响应头 `Retry-After` 更长则自动取较大值）、`WithAntiBotDefer(true)`（设置 `WithSoftBlockDefer(true)`）及 `WithAntiBotRetireSession(true)`。
 
 ## `SessionPool`、`SessionEvictor` 与 `IdentityMiddleware`
@@ -33,7 +33,7 @@
 `IdentityMiddleware(picker)` 会基于内置画像池（含 Windows/macOS/Linux 桌面端 **Chrome 144 / 146 / 150**，`CategoryChrome`）自动注入风格一致的浏览器请求头（`User-Agent`、`ChromiumSecCHUA` GREASE 请求头、`Sec-Fetch-*`、`Accept-Language` 与 RFC 9218 `Priority`）：
 
 - **SSOT 线序请求头排序**：根包 `BrowserProfile` 与 `ext/tls` 共享权威排序函数 `anansi.ChromeHeaderOrder()`、`anansi.FirefoxHeaderOrder()` 与 `anansi.SafariHeaderOrder()`。
-- **`ModeDocument`、`ModeFetch` 与 `ModeTransportOnly`**：`ModeDocument` 注入 `Priority: u=0, i` 与页面导航 Fetch Metadata；`ModeFetch` 自动剥离仅导航头（`Upgrade-Insecure-Requests`、`Sec-Fetch-User`、`Cache-Control`），并写入 `Accept: */*`、`Priority: u=1, i`、`Sec-Fetch-Dest: empty`、`Sec-Fetch-Mode: cors` 与 `Sec-Fetch-Site`（当 `Referer` 与请求共享 `CanonicalOrigin` 时为 `same-origin`，否则为 `none`）；`ModeTransportOnly` 面向签名 API 仅注入最小 `User-Agent`。
+- **`ModeDocument`、`ModeFetch` 与 `ModeTransportOnly`**：对于非爬虫类浏览器画像（`profile.Kind != ProfileCrawler`），`ModeDocument` 默认写入 `Priority: u=0, i` 与页面导航 Fetch Metadata（`Sec-Fetch-*`），`ModeFetch` 默认写入 `Accept: */*`、`Priority: u=1, i`、`Sec-Fetch-Dest: empty`、`Sec-Fetch-Mode: cors` 与 `Sec-Fetch-Site`（当 `Referer` 与请求共享 `CanonicalOrigin` 时为 `same-origin`，否则为 `none`）；两种模式默认均保留调用方已设置的请求头，仅在启用 `WithOverwriteHeaders(true)` 时覆盖，而 `ModeFetch` 会无条件剥离仅导航头（`Upgrade-Insecure-Requests`、`Sec-Fetch-User`、`Cache-Control`）。`ModeTransportOnly` 面向签名 API 仅在缺省时设置最小 `User-Agent`。
 
 ```go
 package main

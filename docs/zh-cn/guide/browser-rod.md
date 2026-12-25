@@ -61,7 +61,7 @@ func evaluatePureJS(ctx context.Context, inlineScript string) error {
 	}
 
 	// 2. 通过 Call 调用纯 JS 签名函数，并通过 EvalJSON 解码结构化输出
-	signerScript := `const signer = { sign(id, ts) { return id + ":" + (ts ^ 0x5a5a); } };`
+	signerScript := `var signer = { sign(id, ts) { return id + ":" + (ts ^ 0x5a5a); } };`
 	token, err := sb.Call(ctx, signerScript, "signer.sign", state.UserID, int64(1700000000))
 	if err != nil {
 		return err

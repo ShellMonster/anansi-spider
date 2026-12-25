@@ -18,7 +18,7 @@ Returning `*anansi.SoftBlockError` — either from `ResponseClassifierMiddleware
 Instead of hand-coding WAF phrase matching, attach `anansi.AntiBotClassifierMiddleware(opts...)` (wrapping `anansi.NewAntiBotClassifier(opts...)` inside `ResponseClassifierMiddleware`):
 
 - **JSON-safe by default**: `WithAntiBotSkipJSON(true)` skips body keyword scanning on `200..399` JSON/JavaScript responses (detected via `Content-Type` or BOM/whitespace-trimmed `{`/`[` body prefix) and never reads or drains `resp.BodyStream`.
-- **Bounded UTF-8-safe sampling**: Inspects at most `WithAntiBotMaxSampleBytes` (`8192` bytes default, trimmed on UTF-8 rune boundaries) on `429`, `403`, `503`, and `200..399` HTML/text responses, with custom regex extensions via `WithAntiBotExtraRatePatterns` and `WithAntiBotExtraBlockPatterns`.
+- **Status & bounded UTF-8-safe sampling**: `429` unconditionally classifies as `"rate limited"` without reading or sampling `resp.Body`; `403` always classifies, sampling up to `WithAntiBotMaxSampleBytes` (`8192` bytes default, trimmed on UTF-8 rune boundaries) against rate patterns to choose `"rate limited"` vs. `"blocked"`; `503` and non-skipped `200..399` responses classify only when that bounded sample matches rate or block phrases/patterns (extensible via `WithAntiBotExtraRatePatterns` and `WithAntiBotExtraBlockPatterns`).
 - **Deferral & cooldown defaults**: Defaults to `WithAntiBotCooldown(30*time.Second)` (overridden by any longer `Retry-After` header), `WithAntiBotDefer(true)` (`WithSoftBlockDefer(true)`), and `WithAntiBotRetireSession(true)`.
 
 ## `SessionPool`, `SessionEvictor` & `IdentityMiddleware`
@@ -33,7 +33,7 @@ Logical sessions (`SessionIDMetaKey` / `CallSessionID`) bind together cookie jar
 `IdentityMiddleware(picker)` stamps coherent browser headers (`User-Agent`, `ChromiumSecCHUA` GREASE headers, `Sec-Fetch-*`, `Accept-Language`, and RFC 9218 `Priority`) across built-in pools including **Chrome 144 / 146 / 150** desktop profiles (`CategoryChrome` across Windows/macOS/Linux):
 
 - **SSOT wire header ordering**: Root `BrowserProfile` and `ext/tls` share canonical orders via `anansi.ChromeHeaderOrder()`, `anansi.FirefoxHeaderOrder()`, and `anansi.SafariHeaderOrder()`.
-- **`ModeDocument` vs. `ModeFetch` vs. `ModeTransportOnly`**: `ModeDocument` stamps `Priority: u=0, i` and navigation Fetch Metadata; `ModeFetch` strips nav-only headers (`Upgrade-Insecure-Requests`, `Sec-Fetch-User`, `Cache-Control`) and stamps `Accept: */*`, `Priority: u=1, i`, `Sec-Fetch-Dest: empty`, `Sec-Fetch-Mode: cors`, and `Sec-Fetch-Site` (`same-origin` when `Referer` matches `CanonicalOrigin`, else `none`); `ModeTransportOnly` sets minimal `User-Agent` only for signed APIs.
+- **`ModeDocument` vs. `ModeFetch` vs. `ModeTransportOnly`**: For non-crawler browser profiles (`profile.Kind != ProfileCrawler`), `ModeDocument` defaults `Priority: u=0, i` and navigation Fetch Metadata (`Sec-Fetch-*`), while `ModeFetch` defaults `Accept: */*`, `Priority: u=1, i`, `Sec-Fetch-Dest: empty`, `Sec-Fetch-Mode: cors`, and `Sec-Fetch-Site` (`same-origin` when `Referer` matches `CanonicalOrigin`, else `none`); both modes preserve caller-supplied headers unless `WithOverwriteHeaders(true)` is set, whereas `ModeFetch` unconditionally strips nav-only headers (`Upgrade-Insecure-Requests`, `Sec-Fetch-User`, `Cache-Control`). `ModeTransportOnly` sets minimal `User-Agent` only when absent for signed APIs.
 
 ```go
 package main

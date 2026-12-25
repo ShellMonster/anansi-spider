@@ -61,7 +61,7 @@ func evaluatePureJS(ctx context.Context, inlineScript string) error {
 	}
 
 	// 2. Evaluate a pure-JS token signer via Call and decode structured output via EvalJSON
-	signerScript := `const signer = { sign(id, ts) { return id + ":" + (ts ^ 0x5a5a); } };`
+	signerScript := `var signer = { sign(id, ts) { return id + ":" + (ts ^ 0x5a5a); } };`
 	token, err := sb.Call(ctx, signerScript, "signer.sign", state.UserID, int64(1700000000))
 	if err != nil {
 		return err
