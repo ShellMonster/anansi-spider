@@ -26,13 +26,16 @@ type rodPageSession struct {
 	maxFetchConcurrency int
 	stealth             bool
 	lightweightCDP      bool
+	workerUAOverride    *proto.EmulationSetUserAgentOverride
+	workerLocale        string
 
 	isolatedMu          sync.Mutex
 	isolatedCtxID       proto.RuntimeExecutionContextID
 	isolatedUnsupported bool
 
-	stopFetch           func()
-	fetchDone           chan struct{}
+	stopFetch               func()
+	fetchDone               chan struct{}
+	unregisterWorkerStealth func()
 	leftTargetOrigin    atomic.Bool
 	xhr                 *xhrCaptureState
 	storageInitScriptID proto.PageScriptIdentifier

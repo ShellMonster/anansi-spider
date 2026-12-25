@@ -120,6 +120,9 @@ func (s *rodPageSession) Close(ctx context.Context) error {
 		}
 
 		s.closeErr = closeTargetAndContext(ctx, s.cdpClient, s.targetID, s.contextID, s.closeTimeout)
+		if s.unregisterWorkerStealth != nil {
+			s.unregisterWorkerStealth()
+		}
 		if s.guardProxy != nil {
 			_ = s.guardProxy.Close()
 		}

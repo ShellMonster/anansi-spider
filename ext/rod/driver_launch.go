@@ -1,20 +1,24 @@
 package rod
 
 import (
-	"bufio"
-	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
+	"time"
 
 	"github.com/go-rod/rod/lib/launcher"
 )
 
-const chromeWindowChromeHeight = 88
+const (
+	chromeWindowChromeHeight  = 88
+	chromeVersionProbeTimeout = 2 * time.Second
+)
 
 // chromiumExecutableCandidates prefers official Chrome builds before stripped
 // open-source Chromium binaries so native codec/PDF/brand fingerprints match
@@ -27,25 +31,73 @@ var chromiumExecutableCandidates = []string{
 	"chromium-browser",
 }
 
+func darwinChromeBundlePaths(homeDir string) []string {
+	paths := []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
+	if homeDir = strings.TrimSpace(homeDir); homeDir != "" {
+		paths = append(paths, filepath.Join(homeDir, "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"))
+	}
+	return paths
+}
+
 func resolveExecutablePath(explicit string) (string, error) {
+	homeDir, _ := os.UserHomeDir()
+	return resolveExecutablePathWith(
+		explicit,
+		runtime.GOOS,
+		homeDir,
+		func(p string) bool {
+			info, err := os.Stat(p)
+			return err == nil && !info.IsDir()
+		},
+		exec.LookPath,
+		launcher.LookPath,
+	)
+}
+
+func resolveExecutablePathWith(
+	explicit string,
+	goos string,
+	homeDir string,
+	fileExists func(string) bool,
+	lookPath func(string) (string, error),
+	launcherLookPath func() (string, bool),
+) (string, error) {
 	explicit = strings.TrimSpace(explicit)
 	if explicit != "" {
-		if info, err := os.Stat(explicit); err == nil && !info.IsDir() {
+		if fileExists(explicit) {
 			return explicit, nil
 		}
-		if found, err := exec.LookPath(explicit); err == nil {
+		if found, err := lookPath(explicit); err == nil {
 			return found, nil
 		}
 		return "", fmt.Errorf("rod: configured chromium executable %q not found", explicit)
 	}
 
+	checkedDarwinBundles := false
 	for _, name := range chromiumExecutableCandidates {
-		if found, err := exec.LookPath(name); err == nil {
+		if goos == "darwin" && !checkedDarwinBundles && (name == "chromium" || name == "chromium-browser") {
+			checkedDarwinBundles = true
+			for _, appPath := range darwinChromeBundlePaths(homeDir) {
+				if fileExists(appPath) {
+					return appPath, nil
+				}
+			}
+		}
+		if found, err := lookPath(name); err == nil {
 			return found, nil
 		}
 	}
-	if found, ok := launcher.LookPath(); ok && found != "" {
-		return found, nil
+	if goos == "darwin" && !checkedDarwinBundles {
+		for _, appPath := range darwinChromeBundlePaths(homeDir) {
+			if fileExists(appPath) {
+				return appPath, nil
+			}
+		}
+	}
+	if launcherLookPath != nil {
+		if found, ok := launcherLookPath(); ok && found != "" {
+			return found, nil
+		}
 	}
 	return "", errors.New("rod: no local Chromium/Chrome executable found; set WithExecutablePath or WithControlURL")
 }
@@ -65,7 +117,129 @@ func alignedWindowSize(vp Viewport) (width, height int) {
 	return width, height
 }
 
+func hasCLIFlag(args []string, flag string) bool {
+	exact := strings.ToLower(strings.TrimSpace(flag))
+	if exact == "" {
+		return false
+	}
+	prefix := exact + "="
+	for _, a := range args {
+		lower := strings.ToLower(strings.TrimSpace(a))
+		if lower == exact || strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseChromeMajorVersion extracts the Chrome/Chromium major version token
+// (e.g. "156") from `<binPath> --version` output such as
+// "Google Chrome for Testing 156.0.8078.4" or "Chromium 128.0.6613.119 snap".
+func parseChromeMajorVersion(versionOutput string) string {
+	for _, field := range strings.Fields(versionOutput) {
+		token := field
+		if slash := strings.LastIndexByte(token, '/'); slash >= 0 {
+			token = token[slash+1:]
+		}
+		parts := strings.Split(token, ".")
+		if len(parts) < 3 {
+			continue
+		}
+		allDigits := true
+		for _, p := range parts {
+			if p == "" {
+				allDigits = false
+				break
+			}
+			for i := 0; i < len(p); i++ {
+				if p[i] < '0' || p[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if !allDigits {
+				break
+			}
+		}
+		if !allDigits {
+			continue
+		}
+		if major, err := strconv.Atoi(parts[0]); err == nil && major > 0 {
+			return parts[0]
+		}
+	}
+	return ""
+}
+
+func platformReducedChromeUA(goos, major string) string {
+	major = strings.TrimSpace(major)
+	if major == "" {
+		return ""
+	}
+	if n, err := strconv.Atoi(major); err != nil || n <= 0 {
+		return ""
+	}
+	var platform string
+	switch goos {
+	case "darwin":
+		platform = "Macintosh; Intel Mac OS X 10_15_7"
+	case "windows":
+		platform = "Windows NT 10.0; Win64; x64"
+	default:
+		platform = "X11; Linux x86_64"
+	}
+	return fmt.Sprintf(
+		"Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36",
+		platform,
+		major,
+	)
+}
+
+func probeChromiumMajorVersion(ctx context.Context, binPath string) string {
+	binPath = strings.TrimSpace(binPath)
+	if binPath == "" {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, chromeVersionProbeTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, binPath, "--version").Output()
+	if err != nil {
+		return ""
+	}
+	return parseChromeMajorVersion(string(out))
+}
+
+func (f *rodFactory) resolveStealthProcessUA(ctx context.Context, binPath string) string {
+	if !f.cfg.Stealth || strings.TrimSpace(f.cfg.UserAgent) != "" || hasCLIFlag(f.cfg.ExtraArgs, "--user-agent") {
+		return ""
+	}
+	f.stealthUAMu.Lock()
+	if f.stealthUAProbed {
+		ua := f.stealthUA
+		f.stealthUAMu.Unlock()
+		return ua
+	}
+	f.stealthUAMu.Unlock()
+
+	major := probeChromiumMajorVersion(ctx, binPath)
+	ua := platformReducedChromeUA(runtime.GOOS, major)
+	if ctx == nil || ctx.Err() == nil {
+		f.stealthUAMu.Lock()
+		f.stealthUA = ua
+		f.stealthUAProbed = true
+		f.stealthUAMu.Unlock()
+	}
+	return ua
+}
+
 func buildChromiumArgs(cfg Config, userDataDir string) []string {
+	return buildChromiumArgsWithUA(cfg, userDataDir, "")
+}
+
+func buildChromiumArgsWithUA(cfg Config, userDataDir, probedStealthUA string) []string {
 	winW, winH := alignedWindowSize(cfg.Viewport)
 	args := []string{
 		"--remote-debugging-port=0",
@@ -103,6 +277,15 @@ func buildChromiumArgs(cfg Config, userDataDir string) []string {
 	}
 	if cfg.Stealth {
 		args = append(args, "--disable-blink-features=AutomationControlled")
+		if !hasCLIFlag(cfg.ExtraArgs, "--user-agent") {
+			ua := sanitizeHeadlessUserAgent(cfg.UserAgent)
+			if ua == "" {
+				ua = sanitizeHeadlessUserAgent(probedStealthUA)
+			}
+			if ua != "" {
+				args = append(args, "--user-agent="+ua)
+			}
+		}
 	}
 	if cfg.NoSandbox {
 		args = append(args, "--no-sandbox")
@@ -110,123 +293,29 @@ func buildChromiumArgs(cfg Config, userDataDir string) []string {
 	if cfg.IgnoreCertErrors {
 		args = append(args, "--ignore-certificate-errors")
 	}
+	effectiveLang := ""
 	if locale := normalizeBCP47Locale(cfg.Locale); locale != "" {
-		args = append(args, "--lang="+locale)
+		effectiveLang = locale
+	} else if cfg.Stealth {
+		effectiveLang = "en-US"
+	}
+	if effectiveLang != "" {
+		args = append(args, "--lang="+effectiveLang)
+		if cfg.Stealth && !hasCLIFlag(cfg.ExtraArgs, "--accept-lang") {
+			args = append(args, "--accept-lang="+effectiveLang)
+		}
 	}
 	if cfg.SafeDialer != nil || cfg.BlockPrivateIPs {
+		args = append(args, "--dns-prefetch-disable")
+	}
+	if cfg.SafeDialer != nil || cfg.BlockPrivateIPs || cfg.Stealth || strings.TrimSpace(cfg.Proxy) != "" {
 		args = append(args,
-			"--dns-prefetch-disable",
 			"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+			"--enforce-webrtc-ip-permission-check",
 		)
 	}
 	if len(cfg.ExtraArgs) > 0 {
 		args = append(args, cfg.ExtraArgs...)
 	}
 	return args
-}
-
-const (
-	devToolsPrefix           = "DevTools listening on "
-	devToolsMaxStartupBufLen = 64 << 10 // 64 KiB cap during startup
-)
-
-// devToolsScanner implements io.Writer for Chromium's stderr, extracting the
-// DevTools WebSocket URL without blocking stderr writes. Once the DevTools URL
-// is extracted, subsequent writes discard immediately via an atomic fast path.
-type devToolsScanner struct {
-	found atomic.Bool
-
-	mu      sync.Mutex
-	buf     bytes.Buffer
-	wsCh    chan string
-	tail    []string
-	maxTail int
-}
-
-func newDevToolsScanner() *devToolsScanner {
-	return &devToolsScanner{
-		wsCh:    make(chan string, 1),
-		maxTail: 32,
-	}
-}
-
-func (s *devToolsScanner) Write(p []byte) (int, error) {
-	if s.found.Load() {
-		return len(p), nil
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.found.Load() {
-		return len(p), nil
-	}
-
-	remaining := p
-	for len(remaining) > 0 && !s.found.Load() {
-		chunk := remaining
-		if len(chunk) > devToolsMaxStartupBufLen {
-			chunk = chunk[:devToolsMaxStartupBufLen]
-		}
-		remaining = remaining[len(chunk):]
-
-		s.buf.Write(chunk)
-		for {
-			data := s.buf.Bytes()
-			idx := bytes.IndexByte(data, '\n')
-			if idx < 0 {
-				break
-			}
-			line := strings.TrimSpace(string(data[:idx]))
-			s.buf.Next(idx + 1)
-			s.consumeLineLocked(line)
-			if s.found.Load() {
-				s.buf.Reset()
-				return len(p), nil
-			}
-		}
-		if s.buf.Len() > devToolsMaxStartupBufLen {
-			// Retain trailing half so a split devToolsPrefix across chunk
-			// boundaries still matches while capping startup memory at 64 KiB.
-			keep := devToolsMaxStartupBufLen / 2
-			data := s.buf.Bytes()
-			trimmed := append([]byte(nil), data[len(data)-keep:]...)
-			s.buf.Reset()
-			s.buf.Write(trimmed)
-		}
-	}
-	return len(p), nil
-}
-
-func (s *devToolsScanner) consumeLineLocked(line string) {
-	if line == "" {
-		return
-	}
-	if len(s.tail) >= s.maxTail {
-		copy(s.tail, s.tail[1:])
-		s.tail[len(s.tail)-1] = line
-	} else {
-		s.tail = append(s.tail, line)
-	}
-	if !s.found.Load() {
-		if pos := strings.Index(line, devToolsPrefix); pos >= 0 {
-			wsURL := strings.TrimSpace(line[pos+len(devToolsPrefix):])
-			if wsURL != "" {
-				s.found.Store(true)
-				s.wsCh <- wsURL
-			}
-		}
-	}
-}
-
-func (s *devToolsScanner) tailString() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.buf.Len() > 0 {
-		sc := bufio.NewScanner(bytes.NewReader(s.buf.Bytes()))
-		for sc.Scan() {
-			s.consumeLineLocked(strings.TrimSpace(sc.Text()))
-		}
-		s.buf.Reset()
-	}
-	return strings.Join(s.tail, " | ")
 }

@@ -103,11 +103,17 @@ func (s *rodPageSession) startSessionHandlers(
 		}
 	}
 
+	if err := s.enableWorkerStealthAutoAttach(ctx); err != nil {
+		stopEvents()
+		return err
+	}
+
 	const (
-		evDialog        = "Page.javascriptDialogOpening"
-		evFetchPaused   = "Fetch.requestPaused"
-		evFetchAuth     = "Fetch.authRequired"
-		evTargetCreated = "Target.targetCreated"
+		evDialog         = "Page.javascriptDialogOpening"
+		evFetchPaused    = "Fetch.requestPaused"
+		evFetchAuth      = "Fetch.authRequired"
+		evTargetCreated  = "Target.targetCreated"
+		evTargetAttached = "Target.attachedToTarget"
 	)
 
 	var (
@@ -115,6 +121,7 @@ func (s *rodPageSession) startSessionHandlers(
 		authTried = make(map[proto.FetchRequestID]int)
 		handlerWG sync.WaitGroup
 		fetchSem  = make(chan struct{}, s.fetchConcurrency())
+		workerSem = make(chan struct{}, maxConcurrentWorkerStealthHandlers)
 	)
 
 	eventsDone := make(chan struct{})
@@ -177,6 +184,13 @@ func (s *rodPageSession) startSessionHandlers(
 				dispatchBounded(eventCtx, fetchSem, &handlerWG, func() {
 					s.handleFetchRequestPaused(eventCtx, paused, blockedSet, targetOrigin, sameOriginHeaders, safeDialer, allowedHosts)
 				})
+
+			case evTargetAttached:
+				var ev proto.TargetAttachedToTarget
+				if !msg.Load(&ev) {
+					continue
+				}
+				s.handlePageWorkerAttached(eventCtx, &ev, workerSem, &handlerWG)
 
 			case evFetchAuth:
 				if !hasAuth {

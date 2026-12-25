@@ -217,6 +217,21 @@ func isUnsupportedCDPCodeOrMessage(code int, message string) bool {
 		strings.Contains(msg, "not implemented")
 }
 
+func isInvalidParamsCDPError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var cdpErr *cdp.Error
+	if errors.As(err, &cdpErr) && cdpErr != nil {
+		if cdpErr.Code == cdpErrInvalidParams {
+			return true
+		}
+		msg := strings.ToLower(cdpErr.Message)
+		return strings.Contains(msg, "invalid parameters") || strings.Contains(msg, "invalid params")
+	}
+	return false
+}
+
 // isFrameNotFoundError reports whether err indicates that the requested
 // PageFrameID is no longer valid (e.g., after a cross-process or top-level
 // frame swap during navigation/redirects).
