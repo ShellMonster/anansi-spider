@@ -88,6 +88,10 @@ type browserFactory interface {
 type rodFactory struct {
 	cfg    Config
 	onExit func()
+
+	stealthUAMu     sync.Mutex
+	stealthUAProbed bool
+	stealthUA       string
 }
 
 func newRodFactory(cfg Config) *rodFactory {
@@ -121,12 +125,20 @@ type rodBrowserDriver struct {
 	exitCh         chan struct{}
 	closeTimeout   time.Duration
 	remote         bool
+	stealth        bool
 	lightweightCDP bool
 
 	nativeUAMu       sync.Mutex
 	nativeUAResolved bool
 	nativeUA         string
 	nativeProduct    string
+
+	workerStealthMu        sync.RWMutex
+	workerStealthByContext map[proto.BrowserBrowserContextID]*workerStealthConfig
+	browserAutoAttachMu    sync.Mutex
+	browserAutoAttachDone  bool
+	stopBrowserWorkerLoop  func()
+	browserWorkerDone      chan struct{}
 
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -256,6 +268,22 @@ func (d *rodBrowserDriver) NewIncognitoSession(ctx context.Context, opts session
 		workerLocale:       overrides.effectiveLocale,
 		mainFrameBlockedCh: make(chan struct{}),
 		crashCh:            make(chan struct{}),
+	}
+
+	if sess.needsWorkerStealth() && contextID != "" {
+		d.registerWorkerStealth(contextID, &workerStealthConfig{
+			uaOverride: overrides.uaOverride,
+			locale:     overrides.effectiveLocale,
+		})
+		sess.unregisterWorkerStealth = func() {
+			d.unregisterWorkerStealth(contextID)
+		}
+		if err := d.ensureBrowserWorkerStealth(ctx); err != nil {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), d.closeTimeout)
+			_ = sess.Close(cleanCtx)
+			cleanCancel()
+			return nil, err
+		}
 	}
 
 	// Only pass proxy credentials to Chromium's Fetch.authRequired when not

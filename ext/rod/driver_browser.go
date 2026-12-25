@@ -17,25 +17,39 @@ import (
 	"github.com/go-rod/rod/lib/proto"
 )
 
+func (d *rodBrowserDriver) initBrowser(ctx context.Context, ignoreCertErrors bool) error {
+	if ignoreCertErrors {
+		if err := callCDP(ctx, d.cdpClient, "", proto.SecuritySetIgnoreCertificateErrors{Ignore: true}, nil); err != nil {
+			return fmt.Errorf("rod: set ignore cert errors: %w", err)
+		}
+	}
+	if d.stealth {
+		if err := d.ensureBrowserWorkerStealth(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (f *rodFactory) connectRemote(ctx context.Context, wsURL string) (browserDriver, error) {
 	browser, client, stopBrowser, err := connectBrowser(ctx, wsURL)
 	if err != nil {
 		return nil, fmt.Errorf("rod: connect remote browser %q: %w", anansi.RedactURL(wsURL), anansi.SanitizeURLError(err, wsURL))
 	}
-	if f.cfg.IgnoreCertErrors {
-		if err := callCDP(ctx, client, "", proto.SecuritySetIgnoreCertificateErrors{Ignore: true}, nil); err != nil {
-			stopBrowser()
-			return nil, fmt.Errorf("rod: set ignore cert errors: %w", err)
-		}
-	}
-	return &rodBrowserDriver{
+	drv := &rodBrowserDriver{
 		browser:        browser,
 		cdpClient:      client,
 		stopBrowser:    stopBrowser,
 		closeTimeout:   f.cfg.CloseTimeout,
 		remote:         true,
+		stealth:        f.cfg.Stealth,
 		lightweightCDP: f.cfg.LightweightCDP,
-	}, nil
+	}
+	if err := drv.initBrowser(ctx, f.cfg.IgnoreCertErrors); err != nil {
+		stopBrowser()
+		return nil, err
+	}
+	return drv, nil
 }
 
 func (f *rodFactory) launchLocal(ctx context.Context) (browserDriver, error) {
@@ -49,7 +63,8 @@ func (f *rodFactory) launchLocal(ctx context.Context) (browserDriver, error) {
 		return nil, fmt.Errorf("rod: create temp user-data-dir: %w", err)
 	}
 
-	args := buildChromiumArgs(f.cfg, userDataDir)
+	probedStealthUA := f.resolveStealthProcessUA(ctx, binPath)
+	args := buildChromiumArgsWithUA(f.cfg, userDataDir, probedStealthUA)
 	cmd := exec.Command(binPath, args...)
 	setProcessGroup(cmd)
 
@@ -110,18 +125,8 @@ func (f *rodFactory) launchLocal(ctx context.Context) (browserDriver, error) {
 		cleanupOnFail()
 		return nil, fmt.Errorf("rod: connect chromium DevTools %q: %w", anansi.RedactURL(wsURL), anansi.SanitizeURLError(err, wsURL))
 	}
-	if f.cfg.IgnoreCertErrors {
-		if err := callCDP(ctx, client, "", proto.SecuritySetIgnoreCertificateErrors{Ignore: true}, nil); err != nil {
-			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), f.cfg.CloseTimeout)
-			_ = callCDP(cleanCtx, client, "", proto.BrowserClose{}, nil)
-			cleanCancel()
-			stopBrowser()
-			cleanupOnFail()
-			return nil, fmt.Errorf("rod: set ignore cert errors: %w", err)
-		}
-	}
 
-	return &rodBrowserDriver{
+	drv := &rodBrowserDriver{
 		browser:        browser,
 		cdpClient:      client,
 		stopBrowser:    stopBrowser,
@@ -130,8 +135,18 @@ func (f *rodFactory) launchLocal(ctx context.Context) (browserDriver, error) {
 		userDataDir:    userDataDir,
 		exitCh:         exitCh,
 		closeTimeout:   f.cfg.CloseTimeout,
+		stealth:        f.cfg.Stealth,
 		lightweightCDP: f.cfg.LightweightCDP,
-	}, nil
+	}
+	if err := drv.initBrowser(ctx, f.cfg.IgnoreCertErrors); err != nil {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), f.cfg.CloseTimeout)
+		_ = callCDP(cleanCtx, client, "", proto.BrowserClose{}, nil)
+		cleanCancel()
+		stopBrowser()
+		cleanupOnFail()
+		return nil, err
+	}
+	return drv, nil
 }
 
 // connectBrowser dials wsURL explicitly over cdp.WebSocket with a
@@ -187,6 +202,7 @@ func connectBrowser(launchCtx context.Context, wsURL string) (*gorod.Browser, *c
 func (d *rodBrowserDriver) Close(ctx context.Context) error {
 	d.closeOnce.Do(func() {
 		d.closed.Store(true)
+		d.stopBrowserWorkerStealth()
 
 		closeTimeout := d.closeTimeout
 		if closeTimeout <= 0 {

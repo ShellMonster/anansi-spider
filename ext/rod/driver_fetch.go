@@ -186,18 +186,11 @@ func (s *rodPageSession) startSessionHandlers(
 				})
 
 			case evTargetAttached:
-				if !s.needsWorkerStealth() {
-					continue
-				}
 				var ev proto.TargetAttachedToTarget
-				if !msg.Load(&ev) || !s.isOwnedWorkerTarget(&ev) {
+				if !msg.Load(&ev) {
 					continue
 				}
-				workerSessID := ev.SessionID
-				waitingForDebugger := ev.WaitingForDebugger
-				dispatchWorkerStealthNonBlocking(eventCtx, workerSem, &handlerWG, func() {
-					s.applyWorkerStealthOverrides(eventCtx, workerSessID, waitingForDebugger)
-				})
+				s.handlePageWorkerAttached(eventCtx, &ev, workerSem, &handlerWG)
 
 			case evFetchAuth:
 				if !hasAuth {

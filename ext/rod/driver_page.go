@@ -33,8 +33,9 @@ type rodPageSession struct {
 	isolatedCtxID       proto.RuntimeExecutionContextID
 	isolatedUnsupported bool
 
-	stopFetch           func()
-	fetchDone           chan struct{}
+	stopFetch               func()
+	fetchDone               chan struct{}
+	unregisterWorkerStealth func()
 	leftTargetOrigin    atomic.Bool
 	xhr                 *xhrCaptureState
 	storageInitScriptID proto.PageScriptIdentifier

@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -268,16 +271,23 @@ func TestPRG2_StandaloneStealthAndNonChromiumFallbackSanitizeHeadlessUA(t *testi
 func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 	const headlessUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
 
-	// 1. Stealth enables Target.setAutoAttach (Flatten: true) and propagates
-	// Emulation.setUserAgentOverride + Emulation.setLocaleOverride to owned
-	// service_worker / shared_worker / worker sessions while ignoring foreign
-	// contexts, sibling page sessions, and non-worker targets.
+	// 1. Stealth enables browser-level Target.setAutoAttach (Filter: shared_worker,
+	// service_worker) AND page-level Target.setAutoAttach (Filter: worker), both
+	// with WaitForDebuggerOnStart=true & Flatten=true. Overrides run BEFORE
+	// Runtime.runIfWaitingForDebugger, while foreign/empty/unregistered/non-worker
+	// paused targets receive NO overrides yet ALWAYS receive
+	// Runtime.runIfWaitingForDebugger so nothing ever freezes.
+	type autoAttachRecord struct {
+		SessionID string
+		Params    proto.TargetSetAutoAttach
+	}
 	var (
 		mu                sync.Mutex
-		autoAttachCalls   []proto.TargetSetAutoAttach
+		autoAttachCalls   []autoAttachRecord
+		workerCallOrder   = make(map[string][]string)
 		workerUACalls     = make(map[string]proto.EmulationSetUserAgentOverride)
 		workerLocaleCalls = make(map[string]proto.EmulationSetLocaleOverride)
-		workerDoneCh      = make(chan struct{}, 16)
+		resumedCh         = make(chan string, 32)
 	)
 
 	drv, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
@@ -292,16 +302,20 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 				var p proto.TargetSetAutoAttach
 				_ = json.Unmarshal(req.Params, &p)
 				mu.Lock()
-				autoAttachCalls = append(autoAttachCalls, p)
+				autoAttachCalls = append(autoAttachCalls, autoAttachRecord{
+					SessionID: req.SessionID,
+					Params:    p,
+				})
 				mu.Unlock()
 				return true, map[string]any{}, nil
 			case "Page.navigate":
-				// Emit worker attachments on this page session + isolation negatives.
+				// Browser-level shared_worker & service_worker owned by ctx-1.
 				emit(mockCDPEvent{
-					SessionID: "sess-1",
+					SessionID: "",
 					Method:    "Target.attachedToTarget",
 					Params: proto.TargetAttachedToTarget{
-						SessionID: "worker-sw-1",
+						SessionID:          "worker-sw-1",
+						WaitingForDebugger: true,
 						TargetInfo: &proto.TargetTargetInfo{
 							TargetID:         "t-sw-1",
 							Type:             "service_worker",
@@ -310,10 +324,11 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 					},
 				})
 				emit(mockCDPEvent{
-					SessionID: "sess-1",
+					SessionID: "",
 					Method:    "Target.attachedToTarget",
 					Params: proto.TargetAttachedToTarget{
-						SessionID: "worker-shared-1",
+						SessionID:          "worker-shared-1",
+						WaitingForDebugger: true,
 						TargetInfo: &proto.TargetTargetInfo{
 							TargetID:         "t-shared-1",
 							Type:             "shared_worker",
@@ -321,11 +336,13 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 						},
 					},
 				})
+				// Page-level dedicated worker owned by ctx-1.
 				emit(mockCDPEvent{
 					SessionID: "sess-1",
 					Method:    "Target.attachedToTarget",
 					Params: proto.TargetAttachedToTarget{
-						SessionID: "worker-ded-1",
+						SessionID:          "worker-ded-1",
+						WaitingForDebugger: true,
 						TargetInfo: &proto.TargetTargetInfo{
 							TargetID:         "t-ded-1",
 							Type:             "worker",
@@ -333,12 +350,13 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 						},
 					},
 				})
-				// Cross-context worker MUST be ignored.
+				// Browser-level foreign context worker: NO overrides, MUST resume!
 				emit(mockCDPEvent{
-					SessionID: "sess-1",
+					SessionID: "",
 					Method:    "Target.attachedToTarget",
 					Params: proto.TargetAttachedToTarget{
-						SessionID: "worker-foreign-ctx",
+						SessionID:          "worker-foreign-ctx",
+						WaitingForDebugger: true,
 						TargetInfo: &proto.TargetTargetInfo{
 							TargetID:         "t-foreign",
 							Type:             "service_worker",
@@ -346,25 +364,55 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 						},
 					},
 				})
-				// Sibling page session event MUST be ignored.
+				// Browser-level empty BrowserContextID: NEVER matches incognito, MUST resume!
 				emit(mockCDPEvent{
-					SessionID: "sess-other",
+					SessionID: "",
 					Method:    "Target.attachedToTarget",
 					Params: proto.TargetAttachedToTarget{
-						SessionID: "worker-sibling-sess",
+						SessionID:          "worker-empty-browser-ctx",
+						WaitingForDebugger: true,
 						TargetInfo: &proto.TargetTargetInfo{
-							TargetID:         "t-sibling",
-							Type:             "service_worker",
-							BrowserContextID: "ctx-1",
+							TargetID:         "t-empty-browser",
+							Type:             "shared_worker",
+							BrowserContextID: "",
 						},
 					},
 				})
-				// Non-worker target MUST be ignored.
+				// Page-level empty BrowserContextID: NEVER matches incognito, MUST resume!
 				emit(mockCDPEvent{
 					SessionID: "sess-1",
 					Method:    "Target.attachedToTarget",
 					Params: proto.TargetAttachedToTarget{
-						SessionID: "page-child-1",
+						SessionID:          "worker-empty-page-ctx",
+						WaitingForDebugger: true,
+						TargetInfo: &proto.TargetTargetInfo{
+							TargetID:         "t-empty-page",
+							Type:             "worker",
+							BrowserContextID: "",
+						},
+					},
+				})
+				// Sibling page session event MUST be ignored by sess-1.
+				emit(mockCDPEvent{
+					SessionID: "sess-other",
+					Method:    "Target.attachedToTarget",
+					Params: proto.TargetAttachedToTarget{
+						SessionID:          "worker-sibling-sess",
+						WaitingForDebugger: true,
+						TargetInfo: &proto.TargetTargetInfo{
+							TargetID:         "t-sibling",
+							Type:             "worker",
+							BrowserContextID: "ctx-1",
+						},
+					},
+				})
+				// Non-worker target on page session: NO overrides, MUST resume!
+				emit(mockCDPEvent{
+					SessionID: "sess-1",
+					Method:    "Target.attachedToTarget",
+					Params: proto.TargetAttachedToTarget{
+						SessionID:          "page-child-1",
+						WaitingForDebugger: true,
 						TargetInfo: &proto.TargetTargetInfo{
 							TargetID:         "t-page-child",
 							Type:             "page",
@@ -384,8 +432,8 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 					_ = json.Unmarshal(req.Params, &p)
 					mu.Lock()
 					workerUACalls[req.SessionID] = p
+					workerCallOrder[req.SessionID] = append(workerCallOrder[req.SessionID], req.Method)
 					mu.Unlock()
-					workerDoneCh <- struct{}{}
 				}
 				return true, map[string]any{}, nil
 			case "Emulation.setLocaleOverride":
@@ -394,17 +442,21 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 					_ = json.Unmarshal(req.Params, &p)
 					mu.Lock()
 					workerLocaleCalls[req.SessionID] = p
+					workerCallOrder[req.SessionID] = append(workerCallOrder[req.SessionID], req.Method)
 					mu.Unlock()
-					workerDoneCh <- struct{}{}
 				}
+				return true, map[string]any{}, nil
+			case "Runtime.runIfWaitingForDebugger":
+				mu.Lock()
+				workerCallOrder[req.SessionID] = append(workerCallOrder[req.SessionID], req.Method)
+				mu.Unlock()
+				resumedCh <- req.SessionID
 				return true, map[string]any{}, nil
 			}
 			return false, nil, nil
 		},
 	))
 
-	// Open session directly so we can wait deterministically for all 3 owned
-	// workers' async overrides before calling sess.Close().
 	sess, err := drv.NewIncognitoSession(context.Background(), sessionOptions{
 		TargetURL:      "https://example.com/",
 		AcceptLanguage: "en-US,en;q=0.9",
@@ -418,29 +470,79 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 		t.Fatalf("Navigate failed: %v", err)
 	}
 
+	// All 7 attached targets handled by browser-level or sess-1 MUST be resumed
+	// (3 owned workers + 4 non-owned/empty/non-worker paused targets).
+	wantResumed := map[string]bool{
+		"worker-sw-1":              true,
+		"worker-shared-1":          true,
+		"worker-ded-1":             true,
+		"worker-foreign-ctx":       true,
+		"worker-empty-browser-ctx": true,
+		"worker-empty-page-ctx":    true,
+		"page-child-1":             true,
+	}
+	gotResumed := make(map[string]bool)
 	deadline := time.After(3 * time.Second)
-	for received := 0; received < 6; received++ {
+	for len(gotResumed) < len(wantResumed) {
 		select {
-		case <-workerDoneCh:
+		case sid := <-resumedCh:
+			gotResumed[sid] = true
 		case <-deadline:
 			_ = sess.Close(context.Background())
-			t.Fatalf("timed out waiting for worker overrides (received %d/6)", received)
+			t.Fatalf("timed out waiting for Runtime.runIfWaitingForDebugger; got=%v want=%v", gotResumed, wantResumed)
 		}
 	}
 	if err := sess.Close(context.Background()); err != nil {
 		t.Fatalf("sess.Close failed: %v", err)
 	}
 
+	// Verify contextID was unregistered on sess.Close().
+	drv.workerStealthMu.RLock()
+	_, stillRegistered := drv.workerStealthByContext["ctx-1"]
+	drv.workerStealthMu.RUnlock()
+	if stillRegistered {
+		t.Fatal("expected ctx-1 to be unregistered from workerStealthByContext after Close")
+	}
+
 	mu.Lock()
-	if len(autoAttachCalls) != 1 {
+	if len(autoAttachCalls) != 2 {
 		mu.Unlock()
-		t.Fatalf("Target.setAutoAttach calls = %d, want 1", len(autoAttachCalls))
+		t.Fatalf("Target.setAutoAttach calls = %d, want 2 (1 browser + 1 page): %+v", len(autoAttachCalls), autoAttachCalls)
 	}
-	aa := autoAttachCalls[0]
-	if !aa.AutoAttach || aa.WaitForDebuggerOnStart || !aa.Flatten {
+	var browserAA, pageAA *proto.TargetSetAutoAttach
+	for i := range autoAttachCalls {
+		rec := &autoAttachCalls[i]
+		if rec.SessionID == "" {
+			browserAA = &rec.Params
+		} else if rec.SessionID == "sess-1" {
+			pageAA = &rec.Params
+		}
+	}
+	if browserAA == nil {
 		mu.Unlock()
-		t.Fatalf("Target.setAutoAttach = %+v, want AutoAttach=true WaitForDebuggerOnStart=false Flatten=true", aa)
+		t.Fatal("missing browser-level Target.setAutoAttach")
 	}
+	if !browserAA.AutoAttach || !browserAA.WaitForDebuggerOnStart || !browserAA.Flatten {
+		mu.Unlock()
+		t.Fatalf("browser Target.setAutoAttach = %+v, want AutoAttach=true WaitForDebuggerOnStart=true Flatten=true", *browserAA)
+	}
+	if len(browserAA.Filter) != 2 || browserAA.Filter[0].Type != "shared_worker" || browserAA.Filter[1].Type != "service_worker" {
+		mu.Unlock()
+		t.Fatalf("browser Target.setAutoAttach Filter = %+v, want [shared_worker, service_worker]", browserAA.Filter)
+	}
+	if pageAA == nil {
+		mu.Unlock()
+		t.Fatal("missing page-level Target.setAutoAttach")
+	}
+	if !pageAA.AutoAttach || !pageAA.WaitForDebuggerOnStart || !pageAA.Flatten {
+		mu.Unlock()
+		t.Fatalf("page Target.setAutoAttach = %+v, want AutoAttach=true WaitForDebuggerOnStart=true Flatten=true", *pageAA)
+	}
+	if len(pageAA.Filter) != 1 || pageAA.Filter[0].Type != "worker" {
+		mu.Unlock()
+		t.Fatalf("page Target.setAutoAttach Filter = %+v, want [worker]", pageAA.Filter)
+	}
+
 	for _, wantSess := range []string{"worker-sw-1", "worker-shared-1", "worker-ded-1"} {
 		ov, ok := workerUACalls[wantSess]
 		if !ok {
@@ -464,8 +566,23 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 			mu.Unlock()
 			t.Fatalf("worker %q Emulation.setLocaleOverride = %+v (ok=%v), want en_US", wantSess, loc, ok)
 		}
+		wantOrder := []string{
+			"Emulation.setLocaleOverride",
+			"Emulation.setUserAgentOverride",
+			"Runtime.runIfWaitingForDebugger",
+		}
+		if !slices.Equal(workerCallOrder[wantSess], wantOrder) {
+			mu.Unlock()
+			t.Fatalf("worker %q call order = %v, want %v", wantSess, workerCallOrder[wantSess], wantOrder)
+		}
 	}
-	for _, forbiddenSess := range []string{"worker-foreign-ctx", "worker-sibling-sess", "page-child-1"} {
+	for _, forbiddenSess := range []string{
+		"worker-foreign-ctx",
+		"worker-empty-browser-ctx",
+		"worker-empty-page-ctx",
+		"worker-sibling-sess",
+		"page-child-1",
+	} {
 		if _, leaked := workerUACalls[forbiddenSess]; leaked {
 			mu.Unlock()
 			t.Fatalf("unexpected Emulation.setUserAgentOverride leaked to %q", forbiddenSess)
@@ -476,6 +593,29 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 		}
 	}
 	mu.Unlock()
+
+	// Opening a second stealth session on the same driver MUST NOT re-send
+	// browser-level Target.setAutoAttach (only page-level once more).
+	sess2, err := drv.NewIncognitoSession(context.Background(), sessionOptions{
+		TargetURL:      "https://example.com/",
+		AcceptLanguage: "en-US,en;q=0.9",
+		Stealth:        true,
+	})
+	if err != nil {
+		t.Fatalf("second NewIncognitoSession failed: %v", err)
+	}
+	_ = sess2.Close(context.Background())
+	mu.Lock()
+	browserCount := 0
+	for _, rec := range autoAttachCalls {
+		if rec.SessionID == "" {
+			browserCount++
+		}
+	}
+	mu.Unlock()
+	if browserCount != 1 {
+		t.Fatalf("browser-level Target.setAutoAttach count = %d, want 1 across sessions", browserCount)
+	}
 
 	// 2. Under WithLightweightCDP(true), Target.setAutoAttach returning -32601
 	// degrades cleanly without failing Download.
@@ -517,7 +657,7 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 		}
 	}
 
-	// 4. Burst of worker target attachments racing with Close() never blocks
+	// 4. Burst of paused worker attachments racing with Close() never blocks
 	// the CDP event loop or races/leaks under -race.
 	drvBurst, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
 		func(req mockCDPRequest, emit func(mockCDPEvent)) (bool, any, *cdp.Error) {
@@ -527,10 +667,11 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 			case "Page.navigate":
 				for i := 0; i < 32; i++ {
 					emit(mockCDPEvent{
-						SessionID: "sess-1",
+						SessionID: "",
 						Method:    "Target.attachedToTarget",
 						Params: proto.TargetAttachedToTarget{
-							SessionID: proto.TargetSessionID("worker-burst-" + string(rune('a'+i%26))),
+							SessionID:          proto.TargetSessionID("worker-burst-" + string(rune('a'+i%26))),
+							WaitingForDebugger: true,
 							TargetInfo: &proto.TargetTargetInfo{
 								TargetID:         "t-burst",
 								Type:             "service_worker",
@@ -566,14 +707,278 @@ func TestPRG2_WorkerStealthAutoAttachAndIsolation(t *testing.T) {
 	}
 }
 
+func TestPR16_GuaranteedResumeOnOverrideErrorAndSemaphoreSaturation(t *testing.T) {
+	const headlessUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
+
+	// 1. Even when Emulation.setLocaleOverride, Emulation.setUserAgentOverride,
+	// AND Network.setUserAgentOverride all return CDP errors,
+	// Runtime.runIfWaitingForDebugger MUST still be sent.
+	resumedErrCh := make(chan string, 4)
+	drvErr, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+		func(req mockCDPRequest, emit func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			switch req.Method {
+			case "Browser.getVersion":
+				return true, proto.BrowserGetVersionResult{UserAgent: headlessUA}, nil
+			case "Emulation.setLocaleOverride", "Emulation.setUserAgentOverride", "Network.setUserAgentOverride":
+				if req.SessionID != "sess-1" {
+					return true, nil, &cdp.Error{Code: -32000, Message: "worker target error"}
+				}
+				return true, map[string]any{}, nil
+			case "Runtime.runIfWaitingForDebugger":
+				resumedErrCh <- req.SessionID
+				return true, map[string]any{}, nil
+			case "Page.navigate":
+				emit(mockCDPEvent{
+					SessionID: "",
+					Method:    "Target.attachedToTarget",
+					Params: proto.TargetAttachedToTarget{
+						SessionID:          "worker-err-1",
+						WaitingForDebugger: true,
+						TargetInfo: &proto.TargetTargetInfo{
+							TargetID:         "t-err-1",
+							Type:             "service_worker",
+							BrowserContextID: "ctx-1",
+						},
+					},
+				})
+				emit(mockCDPEvent{
+					SessionID: "sess-1",
+					Method:    "Page.lifecycleEvent",
+					Params:    proto.PageLifecycleEvent{FrameID: "target-1", LoaderID: "loader-1", Name: "load"},
+				})
+				return true, proto.PageNavigateResult{FrameID: "target-1", LoaderID: "loader-1"}, nil
+			}
+			return false, nil, nil
+		},
+	))
+	sessErr, err := drvErr.NewIncognitoSession(context.Background(), sessionOptions{
+		TargetURL:      "https://example.com/",
+		AcceptLanguage: "en-US,en;q=0.9",
+		Stealth:        true,
+	})
+	if err != nil {
+		t.Fatalf("NewIncognitoSession err case: %v", err)
+	}
+	if _, err := sessErr.Navigate(context.Background(), "https://example.com/", WaitLoad); err != nil {
+		_ = sessErr.Close(context.Background())
+		t.Fatalf("Navigate err case: %v", err)
+	}
+	select {
+	case sid := <-resumedErrCh:
+		if sid != "worker-err-1" {
+			t.Fatalf("resumed session = %q, want worker-err-1", sid)
+		}
+	case <-time.After(3 * time.Second):
+		_ = sessErr.Close(context.Background())
+		t.Fatal("timed out waiting for Runtime.runIfWaitingForDebugger after override errors")
+	}
+	_ = sessErr.Close(context.Background())
+
+	// 2. When concurrency semaphore is 100% saturated, dispatchWorkerStealth
+	// MUST still send Runtime.runIfWaitingForDebugger for WaitingForDebugger=true
+	// (never silently drop a paused worker!).
+	var (
+		resumedSat atomic.Int32
+		satCh      = make(chan string, 2)
+	)
+	drvSat, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+		func(req mockCDPRequest, _ func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			if req.Method == "Runtime.runIfWaitingForDebugger" {
+				resumedSat.Add(1)
+				satCh <- req.SessionID
+				return true, map[string]any{}, nil
+			}
+			return false, nil, nil
+		},
+	))
+	fullSem := make(chan struct{}, 1)
+	fullSem <- struct{}{} // pre-saturate semaphore
+	var wg sync.WaitGroup
+	ok := dispatchWorkerStealth(
+		context.Background(),
+		drvSat.cdpClient,
+		"worker-saturated-1",
+		&workerStealthConfig{locale: "en-US"},
+		true,
+		fullSem,
+		&wg,
+	)
+	if !ok {
+		t.Fatal("dispatchWorkerStealth returned false for WaitingForDebugger=true on saturated semaphore")
+	}
+	select {
+	case sid := <-satCh:
+		if sid != "worker-saturated-1" {
+			t.Fatalf("saturated fallback resumed %q, want worker-saturated-1", sid)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Runtime.runIfWaitingForDebugger on saturated semaphore")
+	}
+	wg.Wait()
+	if got := resumedSat.Load(); got != 1 {
+		t.Fatalf("Runtime.runIfWaitingForDebugger calls = %d, want 1", got)
+	}
+}
+
+func TestPR16_FilterRejectionFallbackAndLightweightDefaultContextScoping(t *testing.T) {
+	const headlessUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
+
+	// 1. If CDP rejects Target.setAutoAttach Filter with -32602, browser-level
+	// degrades cleanly and page-level retries without Filter (still keeping
+	// WaitForDebuggerOnStart: true).
+	var (
+		mu       sync.Mutex
+		aaCalls  []mockCDPRequest
+		aaParams []proto.TargetSetAutoAttach
+	)
+	drvFB, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+		func(req mockCDPRequest, _ func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			switch req.Method {
+			case "Browser.getVersion":
+				return true, proto.BrowserGetVersionResult{UserAgent: headlessUA}, nil
+			case "Target.setAutoAttach":
+				var p proto.TargetSetAutoAttach
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				aaCalls = append(aaCalls, req)
+				aaParams = append(aaParams, p)
+				mu.Unlock()
+				if len(p.Filter) > 0 {
+					return true, nil, &cdp.Error{Code: -32602, Message: "Invalid parameters: filter not supported"}
+				}
+				return true, map[string]any{}, nil
+			}
+			return false, nil, nil
+		},
+	))
+	sessFB, err := drvFB.NewIncognitoSession(context.Background(), sessionOptions{
+		TargetURL:      "https://example.com/",
+		AcceptLanguage: "en-US,en;q=0.9",
+		Stealth:        true,
+	})
+	if err != nil {
+		t.Fatalf("NewIncognitoSession with rejected Filter failed: %v", err)
+	}
+	_ = sessFB.Close(context.Background())
+
+	mu.Lock()
+	if len(aaCalls) != 3 {
+		mu.Unlock()
+		t.Fatalf("Target.setAutoAttach attempts = %d, want 3 (browser w/ filter, page w/ filter, page fallback w/o filter)", len(aaCalls))
+	}
+	if aaCalls[2].SessionID != "sess-1" || len(aaParams[2].Filter) != 0 || !aaParams[2].WaitForDebuggerOnStart {
+		mu.Unlock()
+		t.Fatalf("page fallback Target.setAutoAttach = (sess=%q, %+v), want sess-1 unfiltered WaitForDebuggerOnStart=true", aaCalls[2].SessionID, aaParams[2])
+	}
+	mu.Unlock()
+
+	// 2. LightweightCDP fallback to default context (s.contextID == ""):
+	// page-level worker attachments with empty BrowserContextID apply overrides
+	// & resume, while foreign BrowserContextID workers do NOT receive overrides.
+	resumedLightCh := make(chan string, 4)
+	var (
+		lightMu       sync.Mutex
+		lightOverrides = make(map[string]bool)
+	)
+	drvLightCtx, _ := newMockCDPDriver(t, true, defaultMockCDPHandler(
+		func(req mockCDPRequest, emit func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			switch req.Method {
+			case "Target.createBrowserContext":
+				return true, nil, &cdp.Error{Code: -32601, Message: "'Target.createBrowserContext' wasn't found"}
+			case "Browser.getVersion":
+				return true, proto.BrowserGetVersionResult{UserAgent: headlessUA}, nil
+			case "Emulation.setUserAgentOverride":
+				if req.SessionID != "sess-1" {
+					lightMu.Lock()
+					lightOverrides[req.SessionID] = true
+					lightMu.Unlock()
+				}
+				return true, map[string]any{}, nil
+			case "Runtime.runIfWaitingForDebugger":
+				resumedLightCh <- req.SessionID
+				return true, map[string]any{}, nil
+			case "Page.navigate":
+				emit(mockCDPEvent{
+					SessionID: "sess-1",
+					Method:    "Target.attachedToTarget",
+					Params: proto.TargetAttachedToTarget{
+						SessionID:          "light-default-worker",
+						WaitingForDebugger: true,
+						TargetInfo: &proto.TargetTargetInfo{
+							TargetID:         "t-lw-1",
+							Type:             "worker",
+							BrowserContextID: "",
+						},
+					},
+				})
+				emit(mockCDPEvent{
+					SessionID: "sess-1",
+					Method:    "Target.attachedToTarget",
+					Params: proto.TargetAttachedToTarget{
+						SessionID:          "light-foreign-worker",
+						WaitingForDebugger: true,
+						TargetInfo: &proto.TargetTargetInfo{
+							TargetID:         "t-lw-2",
+							Type:             "worker",
+							BrowserContextID: "ctx-foreign",
+						},
+					},
+				})
+				emit(mockCDPEvent{
+					SessionID: "sess-1",
+					Method:    "Page.lifecycleEvent",
+					Params:    proto.PageLifecycleEvent{FrameID: "target-1", LoaderID: "loader-1", Name: "load"},
+				})
+				return true, proto.PageNavigateResult{FrameID: "target-1", LoaderID: "loader-1"}, nil
+			}
+			return false, nil, nil
+		},
+	))
+	sessLight, err := drvLightCtx.NewIncognitoSession(context.Background(), sessionOptions{
+		TargetURL:      "https://example.com/",
+		AcceptLanguage: "en-US,en;q=0.9",
+		Stealth:        true,
+	})
+	if err != nil {
+		t.Fatalf("LightweightCDP default-context session failed: %v", err)
+	}
+	if _, err := sessLight.Navigate(context.Background(), "https://example.com/", WaitLoad); err != nil {
+		_ = sessLight.Close(context.Background())
+		t.Fatalf("LightweightCDP Navigate failed: %v", err)
+	}
+	gotLightResumed := make(map[string]bool)
+	for len(gotLightResumed) < 2 {
+		select {
+		case sid := <-resumedLightCh:
+			gotLightResumed[sid] = true
+		case <-time.After(2 * time.Second):
+			_ = sessLight.Close(context.Background())
+			t.Fatalf("timed out waiting for lightweight worker resumes; got=%v", gotLightResumed)
+		}
+	}
+	_ = sessLight.Close(context.Background())
+
+	lightMu.Lock()
+	if !lightOverrides["light-default-worker"] {
+		lightMu.Unlock()
+		t.Fatal("expected page-level default-context worker to receive override")
+	}
+	if lightOverrides["light-foreign-worker"] {
+		lightMu.Unlock()
+		t.Fatal("foreign BrowserContext worker must not receive override from default-context session")
+	}
+	lightMu.Unlock()
+}
+
 func TestPRG2_LaunchArgsWebRTCAndDefaultStealthLang(t *testing.T) {
-	// 1. Stealth with empty Locale emits --lang=en-US and both WebRTC flags.
+	// 1. Stealth with empty Locale emits --lang=en-US, --accept-lang=en-US, and both WebRTC flags.
 	cfgStealth := DefaultConfig()
 	cfgStealth.Stealth = true
 	cfgStealth.normalize()
 	stealthArgs := buildChromiumArgs(cfgStealth, "/tmp/stealth")
 	for _, want := range []string{
 		"--lang=en-US",
+		"--accept-lang=en-US",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--enforce-webrtc-ip-permission-check",
 	} {
@@ -582,17 +987,19 @@ func TestPRG2_LaunchArgsWebRTCAndDefaultStealthLang(t *testing.T) {
 		}
 	}
 
-	// 2. Stealth with explicit Locale uses that locale (not --lang=en-US).
+	// 2. Stealth with explicit Locale uses that locale for both --lang and --accept-lang.
 	cfgStealthLocale := DefaultConfig()
 	cfgStealthLocale.Stealth = true
 	cfgStealthLocale.Locale = "de_DE"
 	cfgStealthLocale.normalize()
 	stealthLocaleArgs := buildChromiumArgs(cfgStealthLocale, "/tmp/stealth-de")
-	if !slices.Contains(stealthLocaleArgs, "--lang=de-DE") {
-		t.Fatalf("expected --lang=de-DE, got %v", stealthLocaleArgs)
+	for _, want := range []string{"--lang=de-DE", "--accept-lang=de-DE"} {
+		if !slices.Contains(stealthLocaleArgs, want) {
+			t.Fatalf("expected %q, got %v", want, stealthLocaleArgs)
+		}
 	}
-	if slices.Contains(stealthLocaleArgs, "--lang=en-US") {
-		t.Fatalf("unexpected --lang=en-US when explicit Locale is set: %v", stealthLocaleArgs)
+	if slices.Contains(stealthLocaleArgs, "--lang=en-US") || slices.Contains(stealthLocaleArgs, "--accept-lang=en-US") {
+		t.Fatalf("unexpected en-US flags when explicit Locale is set: %v", stealthLocaleArgs)
 	}
 
 	// 3. Proxy emits both WebRTC leak-prevention flags even when Stealth=false.
@@ -608,21 +1015,140 @@ func TestPRG2_LaunchArgsWebRTCAndDefaultStealthLang(t *testing.T) {
 			t.Fatalf("proxy args missing %q: %v", want, proxyArgs)
 		}
 	}
-	if slices.Contains(proxyArgs, "--lang=en-US") {
-		t.Fatalf("unexpected --lang=en-US in non-stealth proxy args: %v", proxyArgs)
+	if slices.Contains(proxyArgs, "--lang=en-US") || slices.Contains(proxyArgs, "--accept-lang=en-US") {
+		t.Fatalf("unexpected stealth lang flags in non-stealth proxy args: %v", proxyArgs)
 	}
 
-	// 4. Default config omits WebRTC flags and --lang=.
+	// 4. Default config omits WebRTC flags, --lang=, --accept-lang=, and --user-agent=.
 	cfgDefault := DefaultConfig()
 	cfgDefault.normalize()
 	defaultArgs := buildChromiumArgs(cfgDefault, "/tmp/default")
 	for _, forbidden := range []string{
 		"--lang=en-US",
+		"--accept-lang=en-US",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--enforce-webrtc-ip-permission-check",
 	} {
 		if slices.Contains(defaultArgs, forbidden) {
 			t.Fatalf("default args must omit %q: %v", forbidden, defaultArgs)
+		}
+	}
+	for _, a := range defaultArgs {
+		if strings.HasPrefix(strings.ToLower(a), "--user-agent=") {
+			t.Fatalf("non-stealth default args must omit --user-agent=: %v", defaultArgs)
+		}
+	}
+}
+
+func TestPR16_StealthProcessUserAgentAndAcceptLangFlags(t *testing.T) {
+	// 1. parseChromeMajorVersion handles Chrome, Chrome for Testing, Chromium, Edge, and invalid inputs.
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"Google Chrome for Testing 156.0.8078.4 \n", "156"},
+		{"Google Chrome 146.0.7680.153", "146"},
+		{"Chromium 128.0.6613.119 snap", "128"},
+		{"HeadlessChrome/156.0.7680.153", "156"},
+		{"garbage output without version", ""},
+		{"0.0.0.0", ""},
+	}
+	for _, tc := range cases {
+		if got := parseChromeMajorVersion(tc.in); got != tc.want {
+			t.Fatalf("parseChromeMajorVersion(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// 2. platformReducedChromeUA produces coherent platform UAs without HeadlessChrome/.
+	if got := platformReducedChromeUA("darwin", "156"); got != "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36" {
+		t.Fatalf("darwin UA = %q", got)
+	}
+	if got := platformReducedChromeUA("linux", "156"); got != "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36" {
+		t.Fatalf("linux UA = %q", got)
+	}
+	if got := platformReducedChromeUA("windows", "156"); got != "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36" {
+		t.Fatalf("windows UA = %q", got)
+	}
+	if got := platformReducedChromeUA("darwin", ""); got != "" {
+		t.Fatalf("empty major UA = %q, want empty", got)
+	}
+
+	// 3. Explicit cfg.UserAgent in stealth mode is sanitized (no HeadlessChrome/)
+	// and wins over probedStealthUA.
+	cfgExplicit := DefaultConfig()
+	cfgExplicit.Stealth = true
+	cfgExplicit.UserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/144.0.0.0 Safari/537.36"
+	cfgExplicit.normalize()
+	explicitArgs := buildChromiumArgsWithUA(cfgExplicit, "/tmp/ua-exp", "Mozilla/5.0 ... Chrome/156.0.0.0 Safari/537.36")
+	wantExplicit := "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36"
+	if !slices.Contains(explicitArgs, wantExplicit) {
+		t.Fatalf("expected %q in %v", wantExplicit, explicitArgs)
+	}
+
+	// 4. Empty cfg.UserAgent uses probedStealthUA in stealth mode.
+	cfgProbed := DefaultConfig()
+	cfgProbed.Stealth = true
+	cfgProbed.normalize()
+	probedUA := platformReducedChromeUA(runtime.GOOS, "156")
+	probedArgs := buildChromiumArgsWithUA(cfgProbed, "/tmp/ua-probe", probedUA)
+	if !slices.Contains(probedArgs, "--user-agent="+probedUA) {
+		t.Fatalf("expected --user-agent=%s in %v", probedUA, probedArgs)
+	}
+	for _, a := range probedArgs {
+		if strings.Contains(a, "HeadlessChrome/") {
+			t.Fatalf("stealth launch args leaked HeadlessChrome/: %v", probedArgs)
+		}
+	}
+
+	// 5. ExtraArgs passing --user-agent= or --accept-lang= (case-insensitive)
+	// suppresses auto-injected flags so user overrides stay authoritative.
+	cfgOverride := DefaultConfig()
+	cfgOverride.Stealth = true
+	cfgOverride.UserAgent = "Mozilla/5.0 Chrome/144.0.0.0"
+	cfgOverride.ExtraArgs = []string{"--User-Agent=CustomUA/1.0", "--Accept-Lang=ja-JP"}
+	cfgOverride.normalize()
+	overrideArgs := buildChromiumArgsWithUA(cfgOverride, "/tmp/ua-override", probedUA)
+	uaFlagCount := 0
+	alFlagCount := 0
+	for _, a := range overrideArgs {
+		lower := strings.ToLower(a)
+		if strings.HasPrefix(lower, "--user-agent=") {
+			uaFlagCount++
+		}
+		if strings.HasPrefix(lower, "--accept-lang=") {
+			alFlagCount++
+		}
+	}
+	if uaFlagCount != 1 {
+		t.Fatalf("--user-agent flag count = %d, want 1 (ExtraArgs override only): %v", uaFlagCount, overrideArgs)
+	}
+	if alFlagCount != 1 {
+		t.Fatalf("--accept-lang flag count = %d, want 1 (ExtraArgs override only): %v", alFlagCount, overrideArgs)
+	}
+
+	// 6. resolveStealthProcessUA probes `<binPath> --version` once and caches,
+	// falling back safely to "" on probe error.
+	if runtime.GOOS != "windows" {
+		tmpDir := t.TempDir()
+		fakeBin := filepath.Join(tmpDir, "fake-chrome")
+		script := "#!/bin/sh\necho 'Google Chrome for Testing 156.0.8078.4'\n"
+		if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake chrome script: %v", err)
+		}
+		factory := newRodFactory(cfgProbed)
+		gotUA := factory.resolveStealthProcessUA(context.Background(), fakeBin)
+		if gotUA != probedUA {
+			t.Fatalf("resolveStealthProcessUA = %q, want %q", gotUA, probedUA)
+		}
+		// Remove script to prove second call uses cached result.
+		_ = os.Remove(fakeBin)
+		if gotCached := factory.resolveStealthProcessUA(context.Background(), fakeBin); gotCached != probedUA {
+			t.Fatalf("cached resolveStealthProcessUA = %q, want %q", gotCached, probedUA)
+		}
+		// Non-existent binary degrades safely to "".
+		factoryBad := newRodFactory(cfgProbed)
+		if gotBad := factoryBad.resolveStealthProcessUA(context.Background(), filepath.Join(tmpDir, "missing-chrome")); gotBad != "" {
+			t.Fatalf("missing binary resolveStealthProcessUA = %q, want empty", gotBad)
 		}
 	}
 }

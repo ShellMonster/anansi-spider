@@ -22,6 +22,11 @@ type resolvedSessionOverrides struct {
 	effectiveLocale string
 }
 
+type workerStealthConfig struct {
+	uaOverride *proto.EmulationSetUserAgentOverride
+	locale     string
+}
+
 func (d *rodBrowserDriver) resolveSessionUAOverride(
 	ctx context.Context,
 	opts sessionOptions,
@@ -124,6 +129,15 @@ func applyUserAgentOverride(
 	return nil
 }
 
+func isWorkerTargetType(targetType proto.TargetTargetInfoType) bool {
+	switch targetType {
+	case "service_worker", "shared_worker", "worker":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *rodPageSession) needsWorkerStealth() bool {
 	return s.stealth && (s.workerUAOverride != nil || s.workerLocale != "")
 }
@@ -132,66 +146,139 @@ func (s *rodPageSession) enableWorkerStealthAutoAttach(ctx context.Context) erro
 	if !s.needsWorkerStealth() {
 		return nil
 	}
-	if err := callCDP(ctx, s.cdpClient, s.sessionID, proto.TargetSetAutoAttach{
+	err := callCDP(ctx, s.cdpClient, s.sessionID, proto.TargetSetAutoAttach{
 		AutoAttach:             true,
-		WaitForDebuggerOnStart: false,
+		WaitForDebuggerOnStart: true,
 		Flatten:                true,
-	}, nil); err != nil && !ignoreLightweightCDPError(s.lightweightCDP, "Target.setAutoAttach", err) {
+		Filter:                 pageWorkerTargetFilter,
+	}, nil)
+	if err != nil && isInvalidParamsCDPError(err) {
+		// Older CDP implementations may reject the experimental filter parameter;
+		// retry without Filter so dedicated/service workers still pause for overrides.
+		err = callCDP(ctx, s.cdpClient, s.sessionID, proto.TargetSetAutoAttach{
+			AutoAttach:             true,
+			WaitForDebuggerOnStart: true,
+			Flatten:                true,
+		}, nil)
+	}
+	if err != nil && !ignoreLightweightCDPError(s.lightweightCDP, "Target.setAutoAttach", err) {
 		return fmt.Errorf("rod: enable target auto-attach: %w", err)
 	}
 	return nil
 }
 
-func (s *rodPageSession) isOwnedWorkerTarget(ev *proto.TargetAttachedToTarget) bool {
+func (s *rodPageSession) isOwnedPageWorkerTarget(ev *proto.TargetAttachedToTarget) bool {
 	if ev == nil || ev.SessionID == "" || ev.SessionID == s.sessionID || ev.TargetInfo == nil {
 		return false
 	}
-	switch ev.TargetInfo.Type {
-	case "service_worker", "shared_worker", "worker":
-	default:
+	if !isWorkerTargetType(ev.TargetInfo.Type) {
 		return false
 	}
-	if s.contextID != "" && ev.TargetInfo.BrowserContextID != "" && ev.TargetInfo.BrowserContextID != s.contextID {
-		return false
+	if s.contextID != "" {
+		return ev.TargetInfo.BrowserContextID == s.contextID
 	}
-	return true
+	return ev.TargetInfo.BrowserContextID == ""
 }
 
-func (s *rodPageSession) applyWorkerStealthOverrides(
+func (s *rodPageSession) handlePageWorkerAttached(
 	ctx context.Context,
+	ev *proto.TargetAttachedToTarget,
+	sem chan struct{},
+	wg *sync.WaitGroup,
+) {
+	if ev == nil || ev.SessionID == "" || ev.SessionID == s.sessionID {
+		return
+	}
+	if s.needsWorkerStealth() && s.isOwnedPageWorkerTarget(ev) {
+		cfg := &workerStealthConfig{
+			uaOverride: s.workerUAOverride,
+			locale:     s.workerLocale,
+		}
+		dispatchWorkerStealth(ctx, s.cdpClient, ev.SessionID, cfg, ev.WaitingForDebugger, sem, wg)
+		return
+	}
+	if ev.WaitingForDebugger {
+		dispatchWorkerResumeOnly(ctx, s.cdpClient, ev.SessionID, wg)
+	}
+}
+
+func applyWorkerStealthOverrides(
+	ctx context.Context,
+	client *cdp.Client,
 	workerSessionID proto.TargetSessionID,
+	cfg *workerStealthConfig,
 	waitingForDebugger bool,
 ) {
 	workerCtx, cancel := context.WithTimeout(ctx, workerStealthOverrideTimeout)
 	defer cancel()
-
-	if s.workerLocale != "" {
-		_ = callCDP(workerCtx, s.cdpClient, workerSessionID, proto.EmulationSetLocaleOverride{
-			Locale: toICULocale(s.workerLocale),
+	if waitingForDebugger {
+		defer resumeWorkerIfWaiting(ctx, client, workerSessionID)
+	}
+	if cfg == nil {
+		return
+	}
+	if cfg.locale != "" {
+		_ = callCDP(workerCtx, client, workerSessionID, proto.EmulationSetLocaleOverride{
+			Locale: toICULocale(cfg.locale),
 		}, nil)
 	}
-	if s.workerUAOverride != nil {
-		_ = applyUserAgentOverride(workerCtx, s.cdpClient, workerSessionID, true, s.workerUAOverride)
-	}
-	if waitingForDebugger {
-		_ = callCDP(workerCtx, s.cdpClient, workerSessionID, proto.RuntimeRunIfWaitingForDebugger{}, nil)
+	if cfg.uaOverride != nil {
+		_ = applyUserAgentOverride(workerCtx, client, workerSessionID, true, cfg.uaOverride)
 	}
 }
 
-// dispatchWorkerStealthNonBlocking dispatches fn on a bounded, WaitGroup-tracked
-// goroutine without ever blocking the CDP event loop if worker overrides burst.
-func dispatchWorkerStealthNonBlocking(
+func resumeWorkerIfWaiting(
 	ctx context.Context,
+	client *cdp.Client,
+	workerSessionID proto.TargetSessionID,
+) {
+	if client == nil || workerSessionID == "" || ctx.Err() != nil {
+		return
+	}
+	resumeCtx, cancel := context.WithTimeout(ctx, workerStealthOverrideTimeout)
+	defer cancel()
+	_ = callCDP(resumeCtx, client, workerSessionID, proto.RuntimeRunIfWaitingForDebugger{}, nil)
+}
+
+func dispatchWorkerResumeOnly(
+	ctx context.Context,
+	client *cdp.Client,
+	workerSessionID proto.TargetSessionID,
+	wg *sync.WaitGroup,
+) bool {
+	if client == nil || workerSessionID == "" || ctx.Err() != nil {
+		return false
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		resumeWorkerIfWaiting(ctx, client, workerSessionID)
+	}()
+	return true
+}
+
+// dispatchWorkerStealth runs worker stealth overrides on a bounded,
+// WaitGroup-tracked goroutine without blocking the CDP event loop. If sem is
+// saturated and waitingForDebugger is true, it immediately spawns a lightweight
+// Runtime.runIfWaitingForDebugger fallback so a paused worker never freezes.
+func dispatchWorkerStealth(
+	ctx context.Context,
+	client *cdp.Client,
+	workerSessionID proto.TargetSessionID,
+	cfg *workerStealthConfig,
+	waitingForDebugger bool,
 	sem chan struct{},
 	wg *sync.WaitGroup,
-	fn func(),
 ) bool {
-	if ctx.Err() != nil {
+	if client == nil || workerSessionID == "" || ctx.Err() != nil {
 		return false
 	}
 	select {
 	case sem <- struct{}{}:
 	default:
+		if waitingForDebugger {
+			return dispatchWorkerResumeOnly(ctx, client, workerSessionID, wg)
+		}
 		return false
 	}
 	wg.Add(1)
@@ -200,7 +287,7 @@ func dispatchWorkerStealthNonBlocking(
 			<-sem
 			wg.Done()
 		}()
-		fn()
+		applyWorkerStealthOverrides(ctx, client, workerSessionID, cfg, waitingForDebugger)
 	}()
 	return true
 }
