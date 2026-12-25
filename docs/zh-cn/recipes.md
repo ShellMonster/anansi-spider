@@ -308,7 +308,7 @@ go run ./cmd/anansi inspect -file ./checkpoints/checkpoint.json -kind auto -limi
 git config core.hooksPath .githooks
 ```
 
-### 全量单元测试、静态检查与发布校验（全部 7 个模块）
+### 全量单元测试、静态检查与发布校验（全部 8 个模块）
 
 ```sh
 # 根模块（包含 AST 架构守卫、CLI 与示例构建）
@@ -316,14 +316,14 @@ go vet ./...
 go test -race -count=1 ./...
 go build ./cmd/anansi ./examples/...
 
-# 全部 6 个扩展子模块（workspace 模式）
-for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+# 全部 7 个扩展子模块（workspace 模式）
+for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
   (cd "$mod" && go vet ./... && go test -race -count=1 ./...)
 done
 
 # 独立 GOWORK=off 校验（根模块及所有 ext/* 子模块）
 GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...
-for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
   (cd "$mod" && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
 done
 

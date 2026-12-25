@@ -17,6 +17,7 @@ go get github.com/ShellMonster/anansi-spider/ext/mongo     # MongoDB v2 分块 B
 go get github.com/ShellMonster/anansi-spider/ext/tls       # 浏览器 TLS/HTTP2/HTTP3 指纹模拟
 go get github.com/ShellMonster/anansi-spider/ext/rod       # 池化无头 Chromium 渲染下载器
 go get github.com/ShellMonster/anansi-spider/ext/selector  # 多字符集 CSS、XPath、JSON、正则、JSON-LD、Markdown
+go get github.com/ShellMonster/anansi-spider/ext/js        # 纯 Go 零 CGO 沙箱 JS 执行器（sobek）
 ```
 
 ## 最小 `AirSpider` 示例

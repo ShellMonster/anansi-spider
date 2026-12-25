@@ -1,0 +1,96 @@
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-cli:
+    name: Build & Publish Draft CLI Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate root semver tag
+        run: |
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "ERROR: tag '${GITHUB_REF_NAME}' is not a valid root semver tag" >&2
+            exit 1
+          fi
+
+      - name: Set up Go 1.27
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+
+      - name: Vet and test CLI (GOWORK=off)
+        run: |
+          GOWORK=off go vet ./cmd/anansi/... ./anansi/...
+          GOWORK=off go test -race -count=1 ./cmd/anansi/...
+
+      - name: Cross-compile CLI release archives
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          DIST_DIR="${PWD}/dist"
+          STAGE_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_ROOT"' EXIT
+
+          rm -rf "$DIST_DIR"
+          mkdir -p "$DIST_DIR"
+
+          TARGETS=(
+            "linux/amd64"
+            "linux/arm64"
+            "darwin/amd64"
+            "darwin/arm64"
+            "windows/amd64"
+            "windows/arm64"
+          )
+
+          for target in "${TARGETS[@]}"; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            stage="${STAGE_ROOT}/${goos}_${goarch}"
+            mkdir -p "$stage"
+
+            bin="anansi"
+            if [[ "$goos" == "windows" ]]; then
+              bin="anansi.exe"
+            fi
+
+            echo "==> Building ${goos}/${goarch} (${VERSION})"
+            GOWORK=off CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags "-s -w -X main.Version=${VERSION}" \
+              -o "${stage}/${bin}" ./cmd/anansi
+
+            cp LICENSE README.md "${stage}/"
+
+            if [[ "$goos" == "windows" ]]; then
+              archive="anansi_${VERSION}_${goos}_${goarch}.zip"
+              (cd "$stage" && zip -q "${DIST_DIR}/${archive}" "$bin" LICENSE README.md)
+            else
+              archive="anansi_${VERSION}_${goos}_${goarch}.tar.gz"
+              tar -C "$stage" -czf "${DIST_DIR}/${archive}" "$bin" LICENSE README.md
+            fi
+          done
+
+          (
+            cd "$DIST_DIR"
+            LC_ALL=C sha256sum anansi_*.tar.gz anansi_*.zip > SHA256SUMS.txt
+          )
+          ls -la "$DIST_DIR"
+          cat "${DIST_DIR}/SHA256SUMS.txt"
+
+      - name: Create draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          fail_on_unmatched_files: true
+          files: dist/*

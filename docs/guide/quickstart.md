@@ -17,6 +17,7 @@ go get github.com/ShellMonster/anansi-spider/ext/mongo     # MongoDB v2 chunked 
 go get github.com/ShellMonster/anansi-spider/ext/tls       # Browser TLS/HTTP2/HTTP3 fingerprint impersonation
 go get github.com/ShellMonster/anansi-spider/ext/rod       # Pooled headless Chromium renderer
 go get github.com/ShellMonster/anansi-spider/ext/selector  # Multi-charset CSS, XPath, JSON, Regex, JSON-LD, Markdown
+go get github.com/ShellMonster/anansi-spider/ext/js        # Pure-Go zero-CGO sandboxed JS evaluator (sobek)
 ```
 
 ## Minimal `AirSpider` Example

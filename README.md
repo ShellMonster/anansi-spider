@@ -133,6 +133,23 @@ Large-scale local E2E crawl (`10,001` unique pages, `300k` links, `16` workers, 
 
 Reproduce via `./benchmarks/run_all.sh` — see [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) for all scales (`500`/`2k`/`10k`) and micro-benchmarks.
 
+## Anti-Bot & Stealth Verification
+
+Live verification against public bot and fingerprint detectors (`main @ cf8db6d`, macOS arm64 / Chrome for Testing 156) covering **`ext/rod` Stealth Chromium** (both standalone `WithStealth(true)` and `WithStealth(true)` + `IdentityMiddleware(ProfileChrome150)`) and **`ext/tls`** (`ProfileChrome150` + `IdentityMiddleware`):
+
+| Detector / Target | Module & Mode | Result | Key Signals Verified |
+| :--- | :--- | :--- | :--- |
+| **Rebrowser Bot Detector** (`bot-detector.rebrowser.net`) | `ext/rod` (`WithStealth(true)` ± `IdentityMiddleware`) | **All active checks pass** | `runtimeEnableLeak`, `navigatorWebdriver`, `ipcFloodingProtection`, `platformMismatch`, `headless` ("No signs of headless Chrome"), `workerConsistency`, `nativeTampering`, `useragent` all green; `mainWorldExecution` & `sourceUrlLeak` untriggered via `Page.createIsolatedWorld` |
+| **DeviceAndBrowserInfo** (`are_you_a_bot`) | `ext/rod` (standalone & `ProfileChrome150`) | **You are human!** | `isBot: false` (`0/22` bot flags, `hasInconsistentWorkerValues: false`) |
+| **BrowserScan** (`bot-detection`) | `ext/rod` (standalone & `ProfileChrome150`) | **Normal** | All 4 indicators (`Webdriver`, `User-Agent`, `CDP`, `Navigator`) clear |
+| **Pixelscan** (`bot-check`) | `ext/rod` (standalone & `ProfileChrome150`) | **You're Definitely a Human** | `Navigator 73/73`, `Webdriver 37/37`, `CDP 2/2`, `User Agent` all clear |
+| **CreepJS** | `ext/rod` (standalone & `ProfileChrome150`) | **0% headless · 0% stealth** | `webDriverIsOn: false`, `hasHeadlessUA: false`, `hasHeadlessWorkerUA: false`, `uaDataIsBlank: false` |
+| **SannySoft & Intoli** | `ext/rod` (standalone & `ProfileChrome150`) | **100% pass** | Native `navigator.webdriver === false`, zero `HeadlessChrome/` UA leakage |
+| **BrowserLeaks JS & WebGL** | `ext/rod` (standalone & `ProfileChrome150`) | **Clean desktop metrics** | `1366×856` outer/screen geometry (no `800×600` letterboxing), valid `languages` & `userAgentData` (`Google Chrome` brand) |
+| **`tls.peet.ws` / `tls.browserleaks.com` / `tools.scrapfly.io`** | `ext/tls` (`ProfileChrome150` + `IdentityMiddleware`) | **Chrome 150 H2/JA4 exact** | JA4 `t13d1517h2_8daaf6152771_cb7bf5808d99`, Akamai H2 `52d84b11737d980aef856699f885ca86`, RFC 9218 `Priority` (`u=0, i` / `u=1, i`), `ModeFetch` `Accept: */*`, 100% SSOT `ChromeHeaderOrder()` match |
+
+- **Environment note**: Live results were captured on macOS arm64 (real Metal GPU; GPU-less Linux containers expose SwiftShader WebGL), and public detector heuristics evolve over time. See [`docs/guide/anti-bot-sessions.md`](docs/guide/anti-bot-sessions.md) and [`docs/guide/browser-rod.md`](docs/guide/browser-rod.md) for TLS/session profiles and stealth browser configuration.
+
 ## Documentation
 
 - **Documentation Site (Docsify)**: [English](https://shellmonster.github.io/anansi-spider/) | [简体中文](https://shellmonster.github.io/anansi-spider/#/zh-cn/) — Full guides & reference (local preview: `python3 -m http.server -d docs 3000`).

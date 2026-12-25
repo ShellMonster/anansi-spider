@@ -133,6 +133,23 @@ go run ./examples/control_plane_pipeline
 
 本地复现：`./benchmarks/run_all.sh` — 全规模（`500`/`2k`/`10k`）与微基准详见 [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md)。
 
+## 反爬与隐身实测
+
+针对公开反爬与指纹检测站点的实测结果（`main @ cf8db6d`，macOS arm64 / Chrome for Testing 156），涵盖 **`ext/rod` 隐身 Chromium**（独立 `WithStealth(true)` 及 `WithStealth(true)` + `IdentityMiddleware(ProfileChrome150)` 两种模式）与 **`ext/tls`**（`ProfileChrome150` + `IdentityMiddleware`）：
+
+| 检测站点 / 目标 | 模块与模式 | 实测结果 | 已验证关键信号 |
+| :--- | :--- | :--- | :--- |
+| **Rebrowser Bot Detector** (`bot-detector.rebrowser.net`) | `ext/rod`（`WithStealth(true)` ± `IdentityMiddleware`） | **全部主动检测通过** | `runtimeEnableLeak`、`navigatorWebdriver`、`ipcFloodingProtection`、`platformMismatch`、`headless`（"No signs of headless Chrome"）、`workerConsistency`、`nativeTampering`、`useragent` 全绿；通过 `Page.createIsolatedWorld` 未触发 `mainWorldExecution` 与 `sourceUrlLeak` |
+| **DeviceAndBrowserInfo** (`are_you_a_bot`) | `ext/rod`（独立模式 & `ProfileChrome150`） | **You are human!** | `isBot: false`（`0/22` 项机器人标记，`hasInconsistentWorkerValues: false`） |
+| **BrowserScan** (`bot-detection`) | `ext/rod`（独立模式 & `ProfileChrome150`） | **Normal** | 全部 4 项指标（`Webdriver`、`User-Agent`、`CDP`、`Navigator`）正常 |
+| **Pixelscan** (`bot-check`) | `ext/rod`（独立模式 & `ProfileChrome150`） | **You're Definitely a Human** | `Navigator 73/73`、`Webdriver 37/37`、`CDP 2/2`、`User Agent` 全部通过 |
+| **CreepJS** | `ext/rod`（独立模式 & `ProfileChrome150`） | **0% headless · 0% stealth** | `webDriverIsOn: false`、`hasHeadlessUA: false`、`hasHeadlessWorkerUA: false`、`uaDataIsBlank: false` |
+| **SannySoft & Intoli** | `ext/rod`（独立模式 & `ProfileChrome150`） | **100% 通过** | 原生 `navigator.webdriver === false`，零 `HeadlessChrome/` UA 泄露 |
+| **BrowserLeaks JS & WebGL** | `ext/rod`（独立模式 & `ProfileChrome150`） | **桌面环境指标正常** | `1366×856` 窗口/屏幕几何尺寸（无 `800×600` 黑边），`languages` 与 `userAgentData`（`Google Chrome` 品牌）有效 |
+| **`tls.peet.ws` / `tls.browserleaks.com` / `tools.scrapfly.io`** | `ext/tls`（`ProfileChrome150` + `IdentityMiddleware`） | **Chrome 150 H2/JA4 精确匹配** | JA4 `t13d1517h2_8daaf6152771_cb7bf5808d99`、Akamai H2 `52d84b11737d980aef856699f885ca86`、RFC 9218 `Priority`（`u=0, i` / `u=1, i`）、`ModeFetch` `Accept: */*`，100% 匹配 SSOT `ChromeHeaderOrder()` |
+
+- **环境说明**：实测结果采集于 macOS arm64（原生 Metal GPU；无 GPU 的 Linux 容器会暴露 SwiftShader WebGL），且公开检测站点的启发式规则会持续演进。TLS/会话画像与隐身浏览器配置详见 [`docs/zh-cn/guide/anti-bot-sessions.md`](docs/zh-cn/guide/anti-bot-sessions.md) 与 [`docs/zh-cn/guide/browser-rod.md`](docs/zh-cn/guide/browser-rod.md)。
+
 ## 文档导航
 
 - **在线文档站（Docsify）**：[简体中文](https://shellmonster.github.io/anansi-spider/#/zh-cn/) | [English](https://shellmonster.github.io/anansi-spider/) — 完整双语指南与参考（本地预览：`python3 -m http.server -d docs 3000`）。
