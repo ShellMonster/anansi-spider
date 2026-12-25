@@ -99,6 +99,7 @@ type wave16SpyFrontier struct {
 	popFailures []int
 	nacks       []anansi.NackDecision
 	cooldowns   map[string]time.Time
+	onNack      func([]anansi.NackDecision)
 }
 
 func newWave16SpyFrontier() *wave16SpyFrontier {
@@ -123,7 +124,11 @@ func (f *wave16SpyFrontier) PopBatch(ctx context.Context, params anansi.PopParam
 func (f *wave16SpyFrontier) NackBatch(ctx context.Context, decisions []anansi.NackDecision) error {
 	f.mu.Lock()
 	f.nacks = append(f.nacks, decisions...)
+	cb := f.onNack
 	f.mu.Unlock()
+	if cb != nil {
+		cb(decisions)
+	}
 	return f.MemoryFrontier.NackBatch(ctx, decisions)
 }
 
@@ -731,22 +736,36 @@ func TestE2EWave16_AntiBotSoftBlockDeferBreakerAndCheckpointCooldowns(t *testing
 		synctest.Test(t, func(t *testing.T) {
 			synCtx := context.Background()
 
-			// 1. HostBreaker + AntiBotClassifierMiddleware: 429 trips breaker ->
-			// subsequent attempt short-circuits with ErrHostCoolingDown -> Engine defers
-			// without consuming failure budget.
+			// 1. HostBreaker + AntiBotClassifierMiddleware: AntiBotClassifierMiddleware
+			// runs outermost and BreakerMiddleware innermost so BreakerMiddleware
+			// observes the real HTTP 429 and trips the 500ms breaker before
+			// AntiBotClassifierMiddleware converts it into a 50ms SoftBlock deferral.
+			// When the 50ms deferral expires, BreakerMiddleware short-circuits with
+			// ErrHostCoolingDown without hitting breakerDL -> Engine defers with
+			// "host_cooling_down" without consuming failure budget.
+			const breakerBase = 500 * time.Millisecond
 			breaker := anansi.NewHostBreaker(
-				anansi.WithBreakerBase(200*time.Millisecond),
-				anansi.WithBreakerMax(time.Second),
+				anansi.WithBreakerBase(breakerBase),
+				anansi.WithBreakerMax(2*time.Second),
 			)
-			var breakerHits atomic.Int32
+			var (
+				breakerHits atomic.Int32
+				firstHitNs  atomic.Int64
+				secondHitNs atomic.Int64
+			)
 			breakerDL := &stubInlineDownloader{
 				fn: func(_ context.Context, a *anansi.Attempt) (*anansi.Response, error) {
-					if breakerHits.Add(1) == 1 {
+					hit := breakerHits.Add(1)
+					if hit == 1 {
+						firstHitNs.Store(time.Now().UnixNano())
 						return &anansi.Response{
 							Request:    a.Request,
 							StatusCode: http.StatusTooManyRequests,
 							Body:       []byte("too many requests"),
 						}, nil
+					}
+					if hit == 2 {
+						secondHitNs.Store(time.Now().UnixNano())
 					}
 					return &anansi.Response{
 						Request:    a.Request,
@@ -758,6 +777,23 @@ func TestE2EWave16_AntiBotSoftBlockDeferBreakerAndCheckpointCooldowns(t *testing
 
 			breakerFrontier := newWave16SpyFrontier()
 			defer breakerFrontier.Close()
+
+			var (
+				observedBreakerTripped atomic.Bool
+				observedBreakerRem     atomic.Int64
+				hitsAtCooldownDefer    atomic.Int32
+			)
+			breakerFrontier.onNack = func(decisions []anansi.NackDecision) {
+				for _, dec := range decisions {
+					if dec.Reason == "host_cooling_down" {
+						if rem, cooling := breaker.Cooldown("rate.example.com"); cooling && rem > 0 {
+							observedBreakerTripped.Store(true)
+							observedBreakerRem.Store(int64(rem))
+						}
+						hitsAtCooldownDefer.Store(breakerHits.Load())
+					}
+				}
+			}
 
 			var parsedCount atomic.Int32
 			breakerSpider := &e2eFuncSpider{
@@ -775,8 +811,8 @@ func TestE2EWave16_AntiBotSoftBlockDeferBreakerAndCheckpointCooldowns(t *testing
 				anansi.WithFrontier(breakerFrontier),
 				anansi.WithDownloader(breakerDL),
 				anansi.WithMiddleware(
+					anansi.AntiBotClassifierMiddleware(anansi.WithAntiBotCooldown(50*time.Millisecond)),
 					anansi.BreakerMiddleware(breaker),
-					anansi.AntiBotClassifierMiddleware(anansi.WithAntiBotCooldown(200*time.Millisecond)),
 				),
 				anansi.WithDefaultMaxRetries(0),
 				anansi.WithMaxThrottleDefers(5),
@@ -790,6 +826,64 @@ func TestE2EWave16_AntiBotSoftBlockDeferBreakerAndCheckpointCooldowns(t *testing
 			if parsedCount.Load() != 1 || breakerHits.Load() != 2 {
 				t.Fatalf("breaker run: parsed=%d hits=%d, want 1 and 2", parsedCount.Load(), breakerHits.Load())
 			}
+			if !observedBreakerTripped.Load() || observedBreakerRem.Load() <= 0 {
+				t.Fatalf("expected HostBreaker to be actively tripped during host_cooling_down defer, tripped=%v rem=%v",
+					observedBreakerTripped.Load(), time.Duration(observedBreakerRem.Load()))
+			}
+			if hitsAtCooldownDefer.Load() != 1 {
+				t.Fatalf("expected cooled-down attempt to short-circuit without calling downloader (hits=%d, want 1)",
+					hitsAtCooldownDefer.Load())
+			}
+			if firstHitNs.Load() == 0 || secondHitNs.Load() == 0 {
+				t.Fatalf("expected two downloader hit timestamps, got first=%d second=%d", firstHitNs.Load(), secondHitNs.Load())
+			}
+			if gap := time.Duration(secondHitNs.Load() - firstHitNs.Load()); gap < breakerBase {
+				t.Fatalf("second downloader hit occurred too early (%v < %v breaker cooldown)", gap, breakerBase)
+			}
+			if rem, cooling := breaker.Cooldown("rate.example.com"); cooling {
+				t.Fatalf("expected HostBreaker cooldown cleared after 200 OK, still cooling for %v", rem)
+			}
+
+			breakerFrontier.mu.Lock()
+			if len(breakerFrontier.popFailures) < 3 {
+				pops := slices.Clone(breakerFrontier.popFailures)
+				breakerFrontier.mu.Unlock()
+				t.Fatalf("expected >= 3 frontier pops (429 + breaker short-circuit + 200), got %v", pops)
+			}
+			for i, f := range breakerFrontier.popFailures {
+				if f != 0 {
+					breakerFrontier.mu.Unlock()
+					t.Fatalf("Invariant 3 violated: breaker pop[%d] had Lease.Failures=%d, want 0", i, f)
+				}
+			}
+			var sawSoftBlockDefer, sawHostCoolingDown bool
+			for i, dec := range breakerFrontier.nacks {
+				if dec.Action != anansi.NackDefer {
+					breakerFrontier.mu.Unlock()
+					t.Fatalf("breaker nack[%d].Action = %v, want NackDefer (%+v)", i, dec.Action, dec)
+				}
+				if dec.Lease.Failures != 0 {
+					breakerFrontier.mu.Unlock()
+					t.Fatalf("Invariant 3 violated: breaker nack[%d].Lease.Failures=%d, want 0", i, dec.Lease.Failures)
+				}
+				if strings.HasPrefix(dec.Reason, "soft block") {
+					sawSoftBlockDefer = true
+				}
+				if dec.Reason == "host_cooling_down" {
+					sawHostCoolingDown = true
+				}
+			}
+			if !sawSoftBlockDefer || !sawHostCoolingDown {
+				nacksCopy := slices.Clone(breakerFrontier.nacks)
+				breakerFrontier.mu.Unlock()
+				t.Fatalf("expected both soft block and host_cooling_down NackDefers, got %+v", nacksCopy)
+			}
+			if _, cooled := breakerFrontier.cooldowns["rate.example.com"]; !cooled {
+				cds := breakerFrontier.cooldowns
+				breakerFrontier.mu.Unlock()
+				t.Fatalf("expected bucket cooldown for rate.example.com, got %v", cds)
+			}
+			breakerFrontier.mu.Unlock()
 
 			// 2. CheckpointSnapshot.BucketCooldowns survives Engine pause/stop & restore.
 			cooldownDur := 5 * time.Second

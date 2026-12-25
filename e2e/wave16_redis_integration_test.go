@@ -16,15 +16,43 @@ import (
 
 	"github.com/ShellMonster/anansi-spider/anansi"
 	aredis "github.com/ShellMonster/anansi-spider/ext/redis"
+	"github.com/ShellMonster/anansi-spider/testkit"
 )
 
 // TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines verifies live
 // Redis-backed anansi.HostBreaker coordination across two independent Client
 // instances and two independent Engine instances.
 func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T) {
-	redisClient, _ := startEphemeralRedis(t)
+	baseline := testkit.BaselineGoroutines()
+
+	redisClient, closeRedis := startEphemeralRedis(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+
+	// Delete all {anansi:<spider>:cooldown}:* keys created by a subtest when it
+	// finishes (safe against an external ANANSI_TEST_REDIS_ADDR).
+	cleanupCooldownKeys := func(t *testing.T, prefix string) {
+		t.Helper()
+		t.Cleanup(func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cleanCancel()
+			pattern := prefix + ":*"
+			var cursor uint64
+			for {
+				keys, next, err := redisClient.Scan(cleanCtx, cursor, pattern, 100).Result()
+				if err != nil {
+					return
+				}
+				if len(keys) > 0 {
+					_ = redisClient.Del(cleanCtx, keys...).Err()
+				}
+				cursor = next
+				if cursor == 0 {
+					return
+				}
+			}
+		})
+	}
 
 	t.Run("TwoClientsShareHostBreakerCooldownViaRedis", func(t *testing.T) {
 		var (
@@ -59,6 +87,7 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 			t.Fatalf("NewCooldownStore(1): %v", err)
 		}
 		defer store1.Close()
+		cleanupCooldownKeys(t, store1.Prefix())
 
 		store2, err := aredis.NewCooldownStore(redisClient, spiderName)
 		if err != nil {
@@ -148,10 +177,12 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 		var (
 			blockedOnce atomic.Bool
 			originHits  atomic.Int32
+			trippedAtNs atomic.Int64
 		)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			originHits.Add(1)
 			if r.URL.Path == "/trip" && !blockedOnce.Swap(true) {
+				trippedAtNs.Store(time.Now().UnixNano())
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = io.WriteString(w, "blocked")
 				return
@@ -167,6 +198,7 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 			t.Fatalf("NewCooldownStore(e1): %v", err)
 		}
 		defer store1.Close()
+		cleanupCooldownKeys(t, store1.Prefix())
 
 		store2, err := aredis.NewCooldownStore(redisClient, spiderName)
 		if err != nil {
@@ -174,7 +206,7 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 		}
 		defer store2.Close()
 
-		const cdDur = 250 * time.Millisecond
+		const cdDur = time.Second
 		breaker1 := anansi.NewHostBreaker(
 			anansi.WithBreakerBase(cdDur),
 			anansi.WithBreakerCooldownStore(store1),
@@ -189,7 +221,7 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 		dl2 := anansi.NewHTTPDownloader(anansi.WithBlockPrivateIPs(false), anansi.WithRequestTimeout(5*time.Second))
 		defer dl2.Close()
 
-		// Engine 1 hits 403 -> trips Breaker 1 -> persists 250ms Redis cooldown.
+		// Engine 1 hits 403 -> trips Breaker 1 -> persists 1s Redis cooldown.
 		eng1 := anansi.NewEngine(
 			anansi.WithConcurrency(1),
 			anansi.WithDownloader(dl1),
@@ -210,7 +242,10 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 		if err := eng1.Run(ctx, spider1); err != nil {
 			t.Fatalf("Engine 1 Run failed: %v", err)
 		}
-		trippedAt := time.Now()
+		if trippedAtNs.Load() == 0 {
+			t.Fatal("Engine 1 did not hit /trip")
+		}
+		trippedAt := time.Unix(0, trippedAtNs.Load())
 
 		// Engine 2 starts immediately with its own Frontier & Breaker 2 backed by Redis:
 		// its first attempt MUST short-circuit via ErrHostCoolingDown -> NackDefer
@@ -249,12 +284,12 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 			t.Fatalf("Engine 2 Run failed: %v", err)
 		}
 
-		parsedAt := time.Unix(0, eng2ParsedAt.Load())
-		if parsedAt.IsZero() {
+		if eng2ParsedAt.Load() == 0 {
 			t.Fatal("Engine 2 did not parse /after")
 		}
-		if elapsed := parsedAt.Sub(trippedAt); elapsed < 150*time.Millisecond {
-			t.Fatalf("Engine 2 completed too early (%v < 150ms), bypassing Redis cooldown", elapsed)
+		parsedAt := time.Unix(0, eng2ParsedAt.Load())
+		if elapsed := parsedAt.Sub(trippedAt); elapsed < 800*time.Millisecond {
+			t.Fatalf("Engine 2 completed too early (%v < 800ms), bypassing Redis cooldown", elapsed)
 		}
 		if originHits.Load() != 2 {
 			t.Fatalf("originHits = %d, want 2 (1 from Engine 1 + 1 from Engine 2 after cooldown)", originHits.Load())
@@ -262,8 +297,20 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 
 		spyFrontier2.mu.Lock()
 		defer spyFrontier2.mu.Unlock()
-		if len(spyFrontier2.nacks) == 0 || spyFrontier2.nacks[0].Action != anansi.NackDefer {
+		if len(spyFrontier2.nacks) == 0 {
 			t.Fatalf("expected Engine 2 to NackDefer on Redis cooldown, got nacks=%+v", spyFrontier2.nacks)
+		}
+		sawHostCoolingDown := false
+		for i, dec := range spyFrontier2.nacks {
+			if dec.Action != anansi.NackDefer {
+				t.Fatalf("Engine 2 nack[%d].Action = %v, want NackDefer (%+v)", i, dec.Action, dec)
+			}
+			if dec.Reason == "host_cooling_down" {
+				sawHostCoolingDown = true
+			}
+		}
+		if !sawHostCoolingDown {
+			t.Fatalf("expected Engine 2 NackDefer with reason host_cooling_down, got nacks=%+v", spyFrontier2.nacks)
 		}
 		for i, f := range spyFrontier2.popFailures {
 			if f != 0 {
@@ -271,4 +318,8 @@ func TestE2EWave16_RedisCooldownStoreSharedAcrossClientsAndEngines(t *testing.T)
 			}
 		}
 	})
+
+	// Close Redis client pool before asserting zero leaked goroutines.
+	closeRedis()
+	testkit.AssertNoGoroutineLeak(t, baseline, 4, 3*time.Second)
 }
