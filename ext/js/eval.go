@@ -118,7 +118,7 @@ func (s *Sandbox) Call(ctx context.Context, script, fnName string, args ...any) 
 		if _, runErr := env.vm.RunString(script); runErr != nil {
 			return runErr
 		}
-		thisVal, fnVal, err := resolveCallable(env.vm, trimmedFn)
+		thisVal, fnVal, err := resolveCallable(env, trimmedFn, s.cfg.maxOutputBytes)
 		if err != nil {
 			return err
 		}
@@ -150,18 +150,22 @@ func (s *Sandbox) Call(ctx context.Context, script, fnName string, args ...any) 
 	return result, nil
 }
 
-func resolveCallable(vm *sobek.Runtime, path string) (thisVal sobek.Value, target sobek.Value, err error) {
-	thisVal, target, err = resolvePropertyPath(vm, path)
+func resolveCallable(env *vmEnv, path string, maxBytes int) (thisVal sobek.Value, target sobek.Value, err error) {
+	thisVal, target, err = resolvePropertyPath(env.vm, path)
 	if err != nil {
 		return nil, nil, err
 	}
 	if (target == nil || sobek.IsUndefined(target)) && isSimpleJSIdentifier(path) {
-		val, runErr := vm.RunString("(" + path + "\n)")
+		val, runErr := env.vm.RunString("(" + path + "\n)")
 		if runErr == nil {
 			return sobek.Undefined(), val, nil
 		}
-		if isJSReferenceError(runErr) {
-			return sobek.Undefined(), sobek.Undefined(), nil
+		if _, ex := extractSobekError(runErr); ex != nil {
+			jsErr := materializeException(env, ex, maxBytes)
+			if isJSReferenceError(jsErr) {
+				return sobek.Undefined(), sobek.Undefined(), nil
+			}
+			return nil, nil, jsErr
 		}
 		return nil, nil, runErr
 	}

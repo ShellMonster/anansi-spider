@@ -37,7 +37,7 @@ func (s *Sandbox) ExtractGlobalJSON(ctx context.Context, script, expr string) ([
 		if _, runErr := env.vm.RunString(script); runErr != nil {
 			return runErr
 		}
-		val, evalErr := evalExtractExpr(env.vm, trimmedExpr)
+		val, evalErr := evalExtractExpr(env, trimmedExpr, s.cfg.maxOutputBytes)
 		if evalErr != nil {
 			return evalErr
 		}
@@ -138,11 +138,15 @@ func ExtractFirstGlobal[T any](ctx context.Context, s *Sandbox, scripts []string
 	return out, nil
 }
 
-func evalExtractExpr(vm *sobek.Runtime, expr string) (sobek.Value, error) {
-	val, err := vm.RunString("(" + expr + "\n)")
+func evalExtractExpr(env *vmEnv, expr string, maxBytes int) (sobek.Value, error) {
+	val, err := env.vm.RunString("(" + expr + "\n)")
 	if err != nil {
-		if isJSReferenceError(err) {
-			return nil, fmt.Errorf("%w: %s", ErrValueNotFound, truncateLabel(expr))
+		if _, ex := extractSobekError(err); ex != nil {
+			jsErr := materializeException(env, ex, maxBytes)
+			if isJSReferenceError(jsErr) {
+				return nil, fmt.Errorf("%w: %s", ErrValueNotFound, truncateLabel(expr))
+			}
+			return nil, jsErr
 		}
 		return nil, err
 	}
@@ -165,18 +169,6 @@ func isSimpleJSIdentifier(s string) bool {
 		}
 	}
 	return true
-}
-
-func isJSReferenceError(err error) bool {
-	var ex *sobek.Exception
-	if !errors.As(err, &ex) || ex == nil {
-		return false
-	}
-	val := ex.Value()
-	if val == nil {
-		return false
-	}
-	return strings.HasPrefix(val.String(), "ReferenceError:")
 }
 
 func isFatalExtractError(err error) bool {

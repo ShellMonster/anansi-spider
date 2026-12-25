@@ -224,15 +224,25 @@ func exportBigInt(val sobek.Value, b *exportBudget) (*big.Int, error) {
 }
 
 func exportSymbol(env *vmEnv, val sobek.Value, b *exportBudget) (string, error) {
-	if env.symbolDesc != nil {
-		if descVal, err := env.symbolDesc(val); err == nil {
-			if jsStr, ok := descVal.(sobek.String); ok && jsStr.Length() > b.remaining {
-				return "", fmt.Errorf("%w: symbol description exceeds budget %d", ErrOutputTooLarge, b.maxBytes)
-			}
-		}
+	if env == nil || env.symbolDesc == nil {
+		return "", fmt.Errorf("%w: symbol", ErrUnsupportedValue)
 	}
-	symStr := val.String()
-	return symStr, b.consume(max(len(symStr), 1))
+	descVal, err := env.symbolDesc(val)
+	if err != nil {
+		return "", fmt.Errorf("%w: symbol", ErrUnsupportedValue)
+	}
+	if descVal == nil || sobek.IsUndefined(descVal) {
+		return "", b.consume(1)
+	}
+	jsStr, ok := descVal.(sobek.String)
+	if !ok {
+		return "", fmt.Errorf("%w: symbol", ErrUnsupportedValue)
+	}
+	if jsStr.Length() > b.remaining {
+		return "", fmt.Errorf("%w: symbol description exceeds budget %d", ErrOutputTooLarge, b.maxBytes)
+	}
+	s := jsStr.String()
+	return s, b.consume(max(len(s), 1))
 }
 
 func exportBinaryBuffer(env *vmEnv, obj *sobek.Object, exportType reflect.Type, b *exportBudget) (any, error) {

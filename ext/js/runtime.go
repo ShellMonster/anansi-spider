@@ -192,8 +192,10 @@ type vmEnv struct {
 	vm                 *sobek.Runtime
 	isArrayBufferView  sobek.Callable
 	stringValueOf      sobek.Callable
+	getOwnPropDesc     sobek.Callable
 	symbolDesc         sobek.Callable
 	dataViewByteLength sobek.Callable
+	refErrorProto      *sobek.Object
 	closed             *atomic.Bool
 }
 
@@ -212,10 +214,16 @@ func captureIntrinsics(vm *sobek.Runtime, closed *atomic.Bool) *vmEnv {
 			env.stringValueOf, _ = sobek.AssertFunction(proto.ToObject(vm).Get("valueOf"))
 		}
 	}
+	if refErrVal := vm.Get("ReferenceError"); refErrVal != nil && !sobek.IsUndefined(refErrVal) {
+		if proto := refErrVal.ToObject(vm).Get("prototype"); proto != nil && !sobek.IsUndefined(proto) {
+			env.refErrorProto = proto.ToObject(vm)
+		}
+	}
 	objVal := vm.Get("Object")
 	if objVal != nil && !sobek.IsUndefined(objVal) {
 		objCtor := objVal.ToObject(vm)
 		if getDesc, ok := sobek.AssertFunction(objCtor.Get("getOwnPropertyDescriptor")); ok {
+			env.getOwnPropDesc = getDesc
 			env.symbolDesc = captureGetter(vm, objCtor, getDesc, "Symbol", "description")
 			env.dataViewByteLength = captureGetter(vm, objCtor, getDesc, "DataView", "byteLength")
 		}
@@ -297,8 +305,9 @@ func (s *Sandbox) run(ctx context.Context, fn func(runCtx context.Context, env *
 		}
 	}()
 
-	// LIFO defer order: panic recovery runs first, then watchdog cleanup
-	// deterministically stops and joins the watchdog goroutine.
+	// LIFO defer order: panic recovery runs first (while the watchdog is still
+	// active so any recovered *sobek.Exception is materialized safely), then
+	// watchdog cleanup deterministically stops and joins the watchdog goroutine.
 	defer func() {
 		close(done)
 		wg.Wait()
@@ -306,22 +315,21 @@ func (s *Sandbox) run(ctx context.Context, fn func(runCtx context.Context, env *
 	}()
 	defer func() {
 		if r := recover(); r != nil {
-			retErr = normalizePanic(r, ctx, runCtx, s)
+			retErr = normalizePanic(r, ctx, runCtx, env, s)
 		}
 	}()
 
 	if err := fn(runCtx, env); err != nil {
-		return normalizeError(err, ctx, runCtx, s)
+		return normalizeError(err, ctx, runCtx, env, s)
 	}
 	return nil
 }
 
-func normalizeError(err error, ctx, runCtx context.Context, s *Sandbox) error {
+func normalizeError(err error, ctx, runCtx context.Context, env *vmEnv, s *Sandbox) error {
 	if err == nil {
 		return nil
 	}
-	var ie *sobek.InterruptedError
-	if errors.As(err, &ie) {
+	if ie, ex := extractSobekError(err); ie != nil {
 		if cause, ok := ie.Value().(error); ok && cause != nil {
 			if errors.Is(cause, ErrTimeout) || errors.Is(cause, ErrSandboxClosed) {
 				return cause
@@ -335,6 +343,12 @@ func normalizeError(err error, ctx, runCtx context.Context, s *Sandbox) error {
 			return ctx.Err()
 		}
 		return fmt.Errorf("%w: %v", ErrTimeout, ie.Value())
+	} else if ex != nil {
+		maxBytes := DefaultMaxOutputBytes
+		if s != nil {
+			maxBytes = s.cfg.maxOutputBytes
+		}
+		return materializeException(env, ex, maxBytes)
 	}
 	if errors.Is(err, context.DeadlineExceeded) && (ctx == nil || ctx.Err() == nil) && runCtx != nil && runCtx.Err() != nil {
 		if s != nil && s.closed.Load() {
@@ -345,9 +359,16 @@ func normalizeError(err error, ctx, runCtx context.Context, s *Sandbox) error {
 	return err
 }
 
-func normalizePanic(r any, ctx, runCtx context.Context, s *Sandbox) error {
+func normalizePanic(r any, ctx, runCtx context.Context, env *vmEnv, s *Sandbox) error {
 	if err, ok := r.(error); ok {
-		return normalizeError(err, ctx, runCtx, s)
+		return normalizeError(err, ctx, runCtx, env, s)
+	}
+	if val, ok := r.(sobek.Value); ok {
+		maxBytes := DefaultMaxOutputBytes
+		if s != nil {
+			maxBytes = s.cfg.maxOutputBytes
+		}
+		return materializeValueException(env, val, maxBytes)
 	}
 	return fmt.Errorf("anansi/js: panic during execution: %v", r)
 }
