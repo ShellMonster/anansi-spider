@@ -651,20 +651,23 @@ func TestW9_BoundedFetchDispatchConcurrency(t *testing.T) {
 }
 
 func TestW9_StealthLocaleTimezoneAndMaxUsesDefault(t *testing.T) {
-	// 1. Stealth script has no deprecated Native Client and ships modern Chrome PDF plugins.
-	if strings.Contains(defaultStealthScript, "Native Client") || strings.Contains(defaultStealthScript, "internal-nacl-plugin") {
-		t.Fatalf("defaultStealthScript still contains deprecated Native Client plugin:\n%s", defaultStealthScript)
-	}
-	for _, want := range []string{
-		"PDF Viewer",
-		"Chrome PDF Viewer",
-		"Chromium PDF Viewer",
-		"Microsoft Edge PDF Viewer",
-		"WebKit built-in PDF",
+	// 1. Stealth script avoids counter-productive JS prototype over-patching
+	// (no webdriver => undefined, no plain-Array fakePlugins, no arrow-function
+	// permissions.query wrapper) while preserving safe window.chrome initialization.
+	for _, forbidden := range []string{
+		"Native Client",
+		"internal-nacl-plugin",
+		"webdriver",
+		"fakePlugins",
+		"navigator.plugins",
+		"permissions.query",
 	} {
-		if !strings.Contains(defaultStealthScript, want) {
-			t.Fatalf("defaultStealthScript missing modern plugin %q", want)
+		if strings.Contains(defaultStealthScript, forbidden) {
+			t.Fatalf("defaultStealthScript must not contain counter-productive patch %q:\n%s", forbidden, defaultStealthScript)
 		}
+	}
+	if !strings.Contains(defaultStealthScript, "window.chrome") {
+		t.Fatalf("defaultStealthScript missing window.chrome guard:\n%s", defaultStealthScript)
 	}
 
 	// 2. Locale-aligned stealth script & helpers.

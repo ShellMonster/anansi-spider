@@ -830,7 +830,7 @@ func TestSessionOptionsPropagation(t *testing.T) {
 	if len(capturedOpts.BlockedResources) != 1 || capturedOpts.BlockedResources[0] != ResourceImage {
 		t.Fatalf("BlockedResources = %v, want [Image]", capturedOpts.BlockedResources)
 	}
-	if len(capturedOpts.InitScripts) != 2 || !strings.Contains(capturedOpts.InitScripts[0], "webdriver") || capturedOpts.InitScripts[1] != "window.__custom = true;" {
+	if len(capturedOpts.InitScripts) != 2 || !strings.Contains(capturedOpts.InitScripts[0], "window.chrome") || strings.Contains(capturedOpts.InitScripts[0], "webdriver") || capturedOpts.InitScripts[1] != "window.__custom = true;" {
 		t.Fatalf("InitScripts = %+v", capturedOpts.InitScripts)
 	}
 	if capturedOpts.Proxy == nil || capturedOpts.Proxy.Server != "http://127.0.0.1:8888" || capturedOpts.Proxy.Username != "user" {

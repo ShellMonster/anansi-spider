@@ -35,6 +35,7 @@ type sessionOptions struct {
 	Proxy             *proxyConfig
 	UserAgent         string
 	AcceptLanguage    string
+	UserAgentOverride *proto.EmulationSetUserAgentOverride
 	Locale            string
 	Timezone          string
 	ExtraHeaders      map[string]string
@@ -43,6 +44,7 @@ type sessionOptions struct {
 	InitScripts       []string
 	BlockedResources  []ResourceType
 	Viewport          Viewport
+	Stealth           bool
 	IgnoreCertErrors  bool
 	SafeDialer        *anansi.SafeDialer
 	AllowedHosts      []string
@@ -109,15 +111,16 @@ func (f *rodFactory) Launch(ctx context.Context) (browserDriver, error) {
 }
 
 type rodBrowserDriver struct {
-	browser      *gorod.Browser
-	cdpClient    *cdp.Client
-	stopBrowser  func()
-	cmd          *exec.Cmd
-	pid          int
-	userDataDir  string
-	exitCh       chan struct{}
-	closeTimeout time.Duration
-	remote       bool
+	browser        *gorod.Browser
+	cdpClient      *cdp.Client
+	stopBrowser    func()
+	cmd            *exec.Cmd
+	pid            int
+	userDataDir    string
+	exitCh         chan struct{}
+	closeTimeout   time.Duration
+	remote         bool
+	lightweightCDP bool
 
 	closed    atomic.Bool
 	closeOnce sync.Once
@@ -168,10 +171,17 @@ func (d *rodBrowserDriver) NewIncognitoSession(ctx context.Context, opts session
 
 	var ctxRes proto.TargetCreateBrowserContextResult
 	if err := callCDP(ctx, d.cdpClient, "", createReq, &ctxRes); err != nil {
-		if guardProxy != nil {
-			_ = guardProxy.Close()
+		// Never weaken BrowserContext isolation when SafeDialer or Proxy requires
+		// per-context proxy routing.
+		if opts.SafeDialer == nil && opts.Proxy == nil &&
+			ignoreLightweightCDPError(d.lightweightCDP, "Target.createBrowserContext", err) {
+			ctxRes.BrowserContextID = ""
+		} else {
+			if guardProxy != nil {
+				_ = guardProxy.Close()
+			}
+			return nil, fmt.Errorf("rod: create incognito browser context: %w", err)
 		}
-		return nil, fmt.Errorf("rod: create incognito browser context: %w", err)
 	}
 	contextID := ctxRes.BrowserContextID
 
@@ -187,7 +197,7 @@ func (d *rodBrowserDriver) NewIncognitoSession(ctx context.Context, opts session
 	if err := callCDP(ctx, d.cdpClient, "", proto.BrowserSetDownloadBehavior{
 		Behavior:         proto.BrowserSetDownloadBehaviorBehaviorDeny,
 		BrowserContextID: contextID,
-	}, nil); err != nil {
+	}, nil); err != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Browser.setDownloadBehavior", err) {
 		cleanup("")
 		return nil, fmt.Errorf("rod: set download behavior deny: %w", err)
 	}
@@ -213,90 +223,9 @@ func (d *rodBrowserDriver) NewIncognitoSession(ctx context.Context, opts session
 	sessionID := attachRes.SessionID
 	frameID := proto.PageFrameID(targetID)
 
-	if opts.Viewport.Width > 0 && opts.Viewport.Height > 0 {
-		scale := opts.Viewport.DeviceScaleFactor
-		if scale <= 0 {
-			scale = 1
-		}
-		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetDeviceMetricsOverride{
-			Width:             opts.Viewport.Width,
-			Height:            opts.Viewport.Height,
-			DeviceScaleFactor: scale,
-			Mobile:            opts.Viewport.Mobile,
-		}, nil); err != nil {
-			cleanup(targetID)
-			return nil, fmt.Errorf("rod: set viewport: %w", err)
-		}
-	}
-
-	if opts.Locale != "" {
-		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetLocaleOverride{
-			Locale: toICULocale(opts.Locale),
-		}, nil); err != nil {
-			cleanup(targetID)
-			return nil, fmt.Errorf("rod: set locale override %q: %w", opts.Locale, err)
-		}
-	}
-
-	if opts.Timezone != "" {
-		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetTimezoneOverride{
-			TimezoneID: opts.Timezone,
-		}, nil); err != nil {
-			cleanup(targetID)
-			return nil, fmt.Errorf("rod: set timezone override %q: %w", opts.Timezone, err)
-		}
-	}
-
-	if opts.UserAgent != "" {
-		acceptLang := opts.AcceptLanguage
-		if acceptLang == "" && opts.Locale != "" {
-			acceptLang = strings.Join(localeLanguages(opts.Locale), ",")
-		}
-		if err := callCDP(ctx, d.cdpClient, sessionID, proto.NetworkSetUserAgentOverride{
-			UserAgent:      opts.UserAgent,
-			AcceptLanguage: acceptLang,
-		}, nil); err != nil {
-			cleanup(targetID)
-			return nil, fmt.Errorf("rod: set user-agent: %w", err)
-		}
-	}
-
-	if len(opts.ExtraHeaders) > 0 {
-		if err := callCDP(ctx, d.cdpClient, sessionID, setExtraHTTPHeadersReq{
-			Headers: opts.ExtraHeaders,
-		}, nil); err != nil {
-			cleanup(targetID)
-			return nil, fmt.Errorf("rod: set extra HTTP headers: %w", err)
-		}
-	}
-
-	if len(opts.Cookies) > 0 {
-		cookieParams := make([]*proto.NetworkCookieParam, 0, len(opts.Cookies))
-		for _, c := range opts.Cookies {
-			cookieParams = append(cookieParams, &proto.NetworkCookieParam{
-				Name:  c.Name,
-				Value: c.Value,
-				URL:   opts.TargetURL,
-			})
-		}
-		if err := callCDP(ctx, d.cdpClient, sessionID, proto.NetworkSetCookies{
-			Cookies: cookieParams,
-		}, nil); err != nil {
-			cleanup(targetID)
-			return nil, fmt.Errorf("rod: set cookies: %w", err)
-		}
-	}
-
-	for _, script := range opts.InitScripts {
-		if strings.TrimSpace(script) == "" {
-			continue
-		}
-		if err := callCDP(ctx, d.cdpClient, sessionID, proto.PageAddScriptToEvaluateOnNewDocument{
-			Source: script,
-		}, nil); err != nil {
-			cleanup(targetID)
-			return nil, fmt.Errorf("rod: add init script: %w", err)
-		}
+	if err := d.configurePageSession(ctx, sessionID, opts); err != nil {
+		cleanup(targetID)
+		return nil, err
 	}
 
 	sess := &rodPageSession{
@@ -308,6 +237,8 @@ func (d *rodBrowserDriver) NewIncognitoSession(ctx context.Context, opts session
 		frameID:            frameID,
 		guardProxy:         guardProxy,
 		closeTimeout:       d.closeTimeout,
+		stealth:            opts.Stealth,
+		lightweightCDP:     d.lightweightCDP,
 		mainFrameBlockedCh: make(chan struct{}),
 		crashCh:            make(chan struct{}),
 	}

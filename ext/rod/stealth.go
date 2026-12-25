@@ -6,20 +6,21 @@ import (
 	"strings"
 )
 
-// defaultStealthScript is evaluated via Page.addScriptToEvaluateOnNewDocument
-// when WithStealth(true) is enabled without an explicit locale override. It
-// masks common headless Chromium automation signals without breaking page
-// execution.
+// Canonical stealth in ext/rod relies on Chromium's C++ flag
+// --disable-blink-features=AutomationControlled (which makes
+// navigator.webdriver natively return false with [native code] in both main
+// thread and Web Workers), realistic headless window/screen geometry, coherent
+// Emulation.setUserAgentOverride metadata, and Page.createIsolatedWorld for
+// internal DOM queries.
+//
+// Counter-productive JavaScript prototype over-patching — overriding
+// Navigator.prototype.webdriver to undefined, injecting a plain JS Array as
+// navigator.plugins (breaking instanceof PluginArray), and wrapping
+// navigator.permissions.query with an arrow function (leaking non-native
+// toString()) — is intentionally omitted.
 const defaultStealthScript = stealthScriptPrefix + defaultLanguagesSnippet + stealthScriptSuffix
 
 const stealthScriptPrefix = `(() => {
-	try {
-		Object.defineProperty(Navigator.prototype, 'webdriver', {
-			get: () => undefined,
-			configurable: true,
-		});
-	} catch (_) {}
-
 	try {
 		if (!window.chrome) {
 			Object.defineProperty(window, 'chrome', {
@@ -44,34 +45,7 @@ const defaultLanguagesSnippet = `
 	} catch (_) {}
 `
 
-const stealthScriptSuffix = `
-	try {
-		if (!navigator.plugins || navigator.plugins.length === 0) {
-			const fakePlugins = [
-				{ name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-				{ name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-				{ name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-				{ name: 'Microsoft Edge PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-				{ name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format' },
-			];
-			Object.defineProperty(Navigator.prototype, 'plugins', {
-				get: () => fakePlugins,
-				configurable: true,
-			});
-		}
-	} catch (_) {}
-
-	try {
-		if (window.navigator && navigator.permissions && navigator.permissions.query) {
-			const origQuery = navigator.permissions.query.bind(navigator.permissions);
-			navigator.permissions.query = (parameters) => (
-				parameters && parameters.name === 'notifications'
-					? Promise.resolve({ state: Notification.permission })
-					: origQuery(parameters)
-			);
-		}
-	} catch (_) {}
-})();`
+const stealthScriptSuffix = `})();`
 
 func normalizeBCP47Locale(locale string) string {
 	trimmed := strings.TrimSpace(locale)

@@ -325,7 +325,9 @@ func TestIntegration_DisableImagesStealthProxyAndCleanup(t *testing.T) {
 		t.Fatalf("imageHits = %d, want 0 when WithDisableImages(true)", hits)
 	}
 
-	// 2. Stealth masks navigator.webdriver and populates window.chrome.
+	// 2. Stealth relies on C++ --disable-blink-features=AutomationControlled so
+	// navigator.webdriver natively returns false (not JS-patched undefined) and
+	// window.chrome is populated.
 	stealthResp, err := d.Download(context.Background(), &anansi.Attempt{
 		Request: anansi.NewRequest(targetSrv.URL + "/stealth"),
 	})
@@ -333,7 +335,7 @@ func TestIntegration_DisableImagesStealthProxyAndCleanup(t *testing.T) {
 		_ = d.Close()
 		t.Fatalf("Download /stealth failed: %v", err)
 	}
-	if !strings.Contains(stealthResp.Text(), "webdriver=undefined|chrome=true") {
+	if !strings.Contains(stealthResp.Text(), "webdriver=false|chrome=true") {
 		_ = d.Close()
 		t.Fatalf("stealth check failed, body:\n%s", stealthResp.Text())
 	}

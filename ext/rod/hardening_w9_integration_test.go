@@ -390,7 +390,7 @@ func TestIntegration_W9_StealthLocaleTimezoneAndFetchBurst(t *testing.T) {
 		t.Fatalf("deprecated Native Client found in rendered plugins:\n%s", body)
 	}
 	for _, want := range []string{
-		`<div id="webdriver">undefined</div>`,
+		`<div id="webdriver">false</div>`,
 		`<div id="lang">fr-FR</div>`,
 		`<div id="langs">fr-FR,fr</div>`,
 		`<div id="intl-locale">fr-FR</div>`,

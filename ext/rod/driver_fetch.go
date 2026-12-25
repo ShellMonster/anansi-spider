@@ -87,7 +87,8 @@ func (s *rodPageSession) startSessionHandlers(
 		stopEvents()
 		return fmt.Errorf("rod: enable Page domain: %w", err)
 	}
-	if err := callCDP(ctx, s.cdpClient, s.sessionID, proto.InspectorEnable{}, nil); err != nil {
+	if err := callCDP(ctx, s.cdpClient, s.sessionID, proto.InspectorEnable{}, nil); err != nil &&
+		!ignoreLightweightCDPError(s.lightweightCDP, "Inspector.enable", err) {
 		stopEvents()
 		return fmt.Errorf("rod: enable Inspector domain: %w", err)
 	}

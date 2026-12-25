@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -11,7 +13,13 @@ import (
 	"github.com/go-rod/rod/lib/proto"
 )
 
-const waitSelectorPollInterval = 25 * time.Millisecond
+const (
+	waitSelectorPollInterval = 25 * time.Millisecond
+	stealthClickMinBoxSize   = 6.0
+	stealthClickMaxJitterPx  = 6.0
+	stealthClickHoldMinMs    = 15
+	stealthClickHoldSpanMs   = 31 // [15ms, 45ms]
+)
 
 func (s *rodPageSession) actionContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if ctx == nil {
@@ -41,33 +49,6 @@ func (s *rodPageSession) checkSessionFault(callerCtx context.Context, cdpErr err
 	return nil
 }
 
-func (s *rodPageSession) evalJS(
-	actCtx, callerCtx context.Context,
-	op string,
-	expr string,
-	awaitPromise bool,
-) (proto.RuntimeEvaluateResult, error) {
-	var evalRes proto.RuntimeEvaluateResult
-	err := callCDP(actCtx, s.cdpClient, s.sessionID, proto.RuntimeEvaluate{
-		Expression:    expr,
-		AwaitPromise:  awaitPromise,
-		ReturnByValue: true,
-	}, &evalRes)
-	if fault := s.checkSessionFault(callerCtx, err); fault != nil {
-		return proto.RuntimeEvaluateResult{}, fault
-	}
-	if err != nil {
-		if actCtx.Err() != nil {
-			return proto.RuntimeEvaluateResult{}, fmt.Errorf("rod: %s: %w", op, actCtx.Err())
-		}
-		return proto.RuntimeEvaluateResult{}, fmt.Errorf("rod: %s: %w", op, err)
-	}
-	if evalRes.ExceptionDetails != nil {
-		return proto.RuntimeEvaluateResult{}, fmt.Errorf("rod: %s exception: %s", op, evalRes.ExceptionDetails.Text)
-	}
-	return evalRes, nil
-}
-
 func (s *rodPageSession) WaitSelector(ctx context.Context, selector string, timeout time.Duration) error {
 	sel := strings.TrimSpace(selector)
 	if sel == "" {
@@ -88,7 +69,7 @@ func (s *rodPageSession) WaitSelector(ctx context.Context, selector string, time
 	op := fmt.Sprintf("wait selector %q", sel)
 
 	for {
-		evalRes, err := s.evalJS(actCtx, ctx, op, expr, false)
+		evalRes, err := s.evalJSInWorld(actCtx, ctx, op, expr, false, true)
 		if err != nil {
 			return err
 		}
@@ -141,7 +122,9 @@ func (s *rodPageSession) RunAction(ctx context.Context, action RenderAction) err
 		}
 		return s.checkSessionFault(ctx, nil)
 	case ActionEval:
-		if _, err := s.evalJS(actCtx, ctx, "eval", action.Script, true); err != nil {
+		// User-supplied JS executes in the page main world so it can inspect
+		// page window globals and application state.
+		if _, err := s.evalJSInWorld(actCtx, ctx, "eval", action.Script, true, false); err != nil {
 			return err
 		}
 	default:
@@ -176,13 +159,13 @@ func (s *rodPageSession) runClickAction(actCtx, callerCtx context.Context, actio
 		if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
 		const r = el.getBoundingClientRect();
 		if (r && r.width > 0 && r.height > 0) {
-			return { found: true, useMouse: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+			return { found: true, useMouse: true, x: r.left + r.width / 2, y: r.top + r.height / 2, width: r.width, height: r.height };
 		}
 		el.click();
 		return { found: true, useMouse: false };
 	})(%s)`, selJSON)
 
-	evalRes, err := s.evalJS(actCtx, callerCtx, fmt.Sprintf("click %q", sel), expr, false)
+	evalRes, err := s.evalJSInWorld(actCtx, callerCtx, fmt.Sprintf("click %q", sel), expr, false, true)
 	if err != nil {
 		return err
 	}
@@ -195,20 +178,57 @@ func (s *rodPageSession) runClickAction(actCtx, callerCtx context.Context, actio
 
 	x := evalRes.Result.Value.Get("x").Num()
 	y := evalRes.Result.Value.Get("y").Num()
+	width := evalRes.Result.Value.Get("width").Num()
+	height := evalRes.Result.Value.Get("height").Num()
+	if s.stealth && width >= stealthClickMinBoxSize && height >= stealthClickMinBoxSize {
+		x, y = jitterClickPoint(x, y, width, height)
+	}
+
 	steps := []proto.InputDispatchMouseEvent{
 		{Type: proto.InputDispatchMouseEventTypeMouseMoved, X: x, Y: y},
 		{Type: proto.InputDispatchMouseEventTypeMousePressed, X: x, Y: y, Button: proto.InputMouseButtonLeft, ClickCount: 1},
 		{Type: proto.InputDispatchMouseEventTypeMouseReleased, X: x, Y: y, Button: proto.InputMouseButtonLeft, ClickCount: 1},
 	}
-	for _, ev := range steps {
+	for i, ev := range steps {
 		if err := callCDP(actCtx, s.cdpClient, s.sessionID, ev, nil); err != nil {
 			if fault := s.checkSessionFault(callerCtx, err); fault != nil {
 				return fault
 			}
 			return fmt.Errorf("rod: click %q dispatch mouse event: %w", sel, err)
 		}
+		if i == 1 && s.stealth {
+			hold := time.Duration(stealthClickHoldMinMs+rand.IntN(stealthClickHoldSpanMs)) * time.Millisecond
+			if err := waitWithContextOrCancel(actCtx, hold, s.crashCh); err != nil {
+				if fault := s.checkSessionFault(callerCtx, err); fault != nil {
+					return fault
+				}
+				return fmt.Errorf("rod: click %q hold: %w", sel, err)
+			}
+		}
 	}
 	return nil
+}
+
+func jitterClickPoint(cx, cy, width, height float64) (float64, float64) {
+	maxDX := min(width*0.15, stealthClickMaxJitterPx)
+	maxDY := min(height*0.15, stealthClickMaxJitterPx)
+	dx := (rand.Float64()*2 - 1) * maxDX
+	dy := (rand.Float64()*2 - 1) * maxDY
+	if math.Abs(dx) < 0.5 && maxDX >= 0.5 {
+		if dx < 0 {
+			dx = -0.5
+		} else {
+			dx = 0.5
+		}
+	}
+	if math.Abs(dy) < 0.5 && maxDY >= 0.5 {
+		if dy < 0 {
+			dy = -0.5
+		} else {
+			dy = 0.5
+		}
+	}
+	return cx + dx, cy + dy
 }
 
 func (s *rodPageSession) runFillAction(actCtx, callerCtx context.Context, action RenderAction) error {
@@ -249,7 +269,7 @@ func (s *rodPageSession) runFillAction(actCtx, callerCtx context.Context, action
 		return { found: true, unsupported: false };
 	})(%s, %s)`, selJSON, valJSON)
 
-	evalRes, err := s.evalJS(actCtx, callerCtx, fmt.Sprintf("fill %q", sel), expr, false)
+	evalRes, err := s.evalJSInWorld(actCtx, callerCtx, fmt.Sprintf("fill %q", sel), expr, false, true)
 	if err != nil {
 		return err
 	}
@@ -290,7 +310,7 @@ func (s *rodPageSession) runScrollAction(actCtx, callerCtx context.Context, acti
 		return { found: true };
 	})(%s, %d)`, selJSON, action.ScrollY)
 
-	evalRes, err := s.evalJS(actCtx, callerCtx, "scroll", expr, false)
+	evalRes, err := s.evalJSInWorld(actCtx, callerCtx, "scroll", expr, false, true)
 	if err != nil {
 		return err
 	}
