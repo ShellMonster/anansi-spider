@@ -1,3 +1,5 @@
+github.com/ShellMonster/anansi-spider v0.1.0 h1:oVrRGsUZ7gf0Jn1ryaDY2cjwH2lqKYTz8FOtYZHSI+I=
+github.com/ShellMonster/anansi-spider v0.1.0/go.mod h1:YO9CD2WJueX2HpgGlgReGXXasxOtrLZx1P0+/hVHOD4=
 github.com/alicebob/miniredis/v2 v2.41.0 h1:LnpAh9DPc7EVkpykUnub2L+yPnZF1INHaNvdCMJSmqI=
 github.com/alicebob/miniredis/v2 v2.41.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=

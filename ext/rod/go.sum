@@ -1,3 +1,5 @@
+github.com/ShellMonster/anansi-spider v0.1.0 h1:oVrRGsUZ7gf0Jn1ryaDY2cjwH2lqKYTz8FOtYZHSI+I=
+github.com/ShellMonster/anansi-spider v0.1.0/go.mod h1:YO9CD2WJueX2HpgGlgReGXXasxOtrLZx1P0+/hVHOD4=
 github.com/go-rod/rod v0.116.2 h1:A5t2Ky2A+5eD/ZJQr1EfsQSe5rms5Xof/qj296e+ZqA=
 github.com/go-rod/rod v0.116.2/go.mod h1:H+CMO9SCNc2TJ2WfrG+pKhITz57uGNYU43qYHh438Mg=
 github.com/ysmood/fetchup v0.2.3 h1:ulX+SonA0Vma5zUFXtv52Kzip/xe7aj4vqT5AJwQ+ZQ=
