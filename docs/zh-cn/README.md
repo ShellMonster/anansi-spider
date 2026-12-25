@@ -109,11 +109,11 @@
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **`anansi-spider`** | **610.19 ms** | **16,390.0 QPS** | **618.46 ms** | **49.34 MiB** | **5.57 s** (4.55u + 1.02s) | 10,541 (17,212.0 raw QPS) |
 | **`gocolly/colly/v2`** | 1,977.11 ms | 5,058.4 QPS | 2,017.22 ms | 3,817.52 MiB | 23.88 s (21.26u + 2.62s) | 24,658 (12,583.7 raw QPS) |
-| **Python `feapder 1.9.3`**（active / full\*） | 10,613.72 ms / 11,050.57 ms | 942.3 / 905.0 QPS | 11,775.35 ms | 71.38 MiB | 13.06 s (11.34u + 1.72s) | 10,001 (942.3 raw QPS) |
+| <strong>Python `feapder 1.9.3`</strong>（active / full\*） | 10,613.72 ms / 11,050.57 ms | 942.3 / 905.0 QPS | 11,775.35 ms | 71.38 MiB | 13.06 s (11.34u + 1.72s) | 10,001 (942.3 raw QPS) |
 
 - **冷启动与空闲 RSS**：冷启动 `6.29 ms`、空闲 RSS 仅 `11.98 MiB`（`MemoryBloomFilter` 存储 100 万 URL 仅占 `2.09 MiB` / `2.2 B/URL`）。
 - **列式管线热路径**：`BuildItemBatchAny` 处理 `100k` 条记录吞吐达 `32.00M items/s`，全程恒定 `8` 次内存分配。
-- **\*`feapder` 完成轮询**：`feapder.AirSpider` 以 1 秒周期轮询完成状态（`tools.delay_time(1)`），因此表中同时展示有效抓取耗时与完整 `start()/join()` 耗时。
+- <strong>\*`feapder` 完成轮询</strong>：`feapder.AirSpider` 以 1 秒周期轮询完成状态（`tools.delay_time(1)`），因此表中同时展示有效抓取耗时与完整 `start()/join()` 耗时。
 - 全规模（`500` / `2k` / `10k`）与微基准测试方法论详见：[`benchmarks/RESULTS.md`](https://github.com/ShellMonster/anansi-spider/blob/main/benchmarks/RESULTS.md)。
 
 ## 开始阅读
@@ -132,10 +132,10 @@ python3 -m http.server -d docs 3000
 # 浏览器打开 http://localhost:3000
 ```
 
-发布到 **GitHub Pages** 时，在仓库中打开 **Settings → Pages → Build and deployment**，将 **Source** 设为 **Deploy from a branch**，分支选择 **`main`**、目录选择 **`/docs`** 即可。
+发布到 **GitHub Pages** 时，在仓库中打开 **Settings → Pages → Build and deployment**，将 **Source** 设为 **Deploy from a branch**，分支选择 <strong>`main`</strong>、目录选择 <strong>`/docs`</strong> 即可。
 
 ## 致谢
 
-特别感谢 **[feapder](https://github.com/Boris-code/feapder)**，其 `AirSpider` 轻量上手体验、分布式任务/批次分层与结构化 Item 管线流等设计为 Anansi Spider 提供了重要启发。
+特别感谢 <strong>[feapder](https://github.com/Boris-code/feapder)</strong>，其 `AirSpider` 轻量上手体验、分布式任务/批次分层与结构化 Item 管线流等设计为 Anansi Spider 提供了重要启发。
 
 > 工程规范手册与 ADR 见 [`AGENTS.md`](https://github.com/ShellMonster/anansi-spider/blob/main/AGENTS.md)；完整源码托管在 [GitHub](https://github.com/ShellMonster/anansi-spider)。

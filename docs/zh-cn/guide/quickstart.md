@@ -1,6 +1,6 @@
 # 快速上手
 
-使用 **Go 1.27+**，两分钟内运行你的第一个 Anansi Spider 爬虫。
+使用 <strong>Go 1.27+</strong>，两分钟内运行你的第一个 Anansi Spider 爬虫。
 
 ## 安装
 

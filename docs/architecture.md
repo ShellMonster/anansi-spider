@@ -7,53 +7,38 @@ Anansi Spider is a distributed Go 1.27 web crawler framework built around a zero
 ```mermaid
 flowchart TB
     subgraph Scheduling ["1. Scheduling & Egress"]
-        Seed["Spider.Seed (iter.Seq2 / SeedURLs / SeedRequests)"]
-        FilterCheck["Opt-in Filter.ContainsBatch"]
-        Frontier["Frontier (Mercator Two-Level)"]
-        Acct["Optional AccountPool.Acquire"]
-        Egress["EgressPlanner (Power-of-K + PeekPacing)"]
-        ProxyPool["ProxyPool (Snapshot Cache)"]
-        RateLimiter["RateLimiter (GCRA + TTL Slot)"]
-
-        Seed --> FilterCheck
-        FilterCheck --> Frontier
-        Frontier -->|"PopBatch -> Lease"| Acct
-        Acct --> Egress
-        Egress --> ProxyPool
-        Egress --> RateLimiter
-        Egress -->|"NackDefer if paced/saturated"| Frontier
+        Seed["Spider.Seed<br/>(iter.Seq2)"] --> FilterCheck["Filter.Contains<br/>(opt-in)"]
+        FilterCheck --> Frontier["Frontier<br/>(Mercator)"]
+        Frontier -->|"PopBatch"| Acct["Account /<br/>SessionPool"]
+        Acct --> Egress["EgressPlanner<br/>(Power-of-K)"]
+        ProxyPool["ProxyPool<br/>(Snapshot)"] -.->|"Sample K"| Egress
+        RateLimiter["RateLimiter<br/>(GCRA + Slot)"] -.->|"Pacing & Slot"| Egress
+        Egress -.->|"NackDefer"| Frontier
     end
 
     subgraph Execution ["2. Download & Parse"]
-        Downloader["Middleware Chain -> Downloader (HTTP / ext/tls / ext/rod)"]
-        Validator["Validator & Router.Lookup"]
-        Handler["HandlerFunc(ctx, *Scope, *Response)"]
-        DLQ["DeadLetterSink + FailedHandler"]
+        Downloader["Middleware -> Downloader<br/>(HTTP / ext/tls / ext/rod)"]
+        Validator["Validator &<br/>Router"]
+        Handler["HandlerFunc<br/>(ctx, *Scope, *Response)"]
+        DLQ["DeadLetterSink<br/>+ FailedHandler"]
 
-        Downloader -->|"Release Slot Immediately"| Validator
+        Downloader -->|"Release Slot"| Validator
         Validator --> Handler
-        Downloader -->|"Policy / Fatal / MaxRetries"| DLQ
+        Downloader -.->|"Fatal / MaxRetry"| DLQ
     end
 
     subgraph Commit ["3. CommitBarrier & Post-Ack"]
-        ItemBuf["Columnar ItemBuffer"]
-        Pipeline["Pipeline (PG UNNEST / MySQL / Mongo / CSV / JSONL)"]
-        Barrier["CommitBarrier (Ref-Counted M:N)"]
-        BloomAdd["Filter.AddBatch"]
-        Listener["EventListener -> Control Plane"]
-
-        ItemBuf -->|"Flush ItemBatch"| Pipeline
-        Pipeline -->|"Batch Committed"| Barrier
-        Barrier -->|"TaskCommitted / TaskDeadLettered"| Listener
+        ItemBuf["Columnar<br/>ItemBuffer"] -->|"Flush"| Pipeline["Pipeline<br/>(PG / MySQL / Mongo / CSV)"]
+        Pipeline -->|"Committed"| Barrier["CommitBarrier<br/>(Ref-Counted M:N)"]
+        Barrier -->|"Post-Ack"| BloomAdd["Filter.AddBatch"]
+        Barrier -->|"TaskEvents"| Listener["EventListener<br/>-> Control Plane"]
     end
 
-    Egress -->|"Attempt + Slot Lease"| Downloader
-    Downloader -->|"ErrHostCoolingDown: NackDefer + CooldownBucket"| Frontier
+    Egress -->|"Attempt + Slot"| Downloader
+    Downloader -.->|"Cooldown"| Frontier
     Handler -->|"EmitRequest"| Barrier
-    Handler -->|"EmitItem / EmitUpdateItem"| ItemBuf
-    Barrier -->|"Push Child Reqs"| Frontier
-    Barrier -->|"AckBatch (Fencing Token)"| Frontier
-    Frontier -->|"Post-Ack Only (if Filter set)"| BloomAdd
+    Handler -->|"EmitItem"| ItemBuf
+    Barrier -.->|"Push & Ack"| Frontier
 ```
 
 - **Seeding & Pre-Push Dedup**: Pull-based `iter.Seq2[*Request, error]` (`Spider.Seed`), depth gating (`WithMaxDepth`, `WithDepthPriority`), active in-queue/in-flight dedup (`FilterRepeat`), and opt-in historical `Filter.ContainsBatch`.

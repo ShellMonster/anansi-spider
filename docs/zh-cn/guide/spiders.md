@@ -88,8 +88,8 @@ func buildDistributedEngine(ctx context.Context, rdb goredis.UniversalClient, pi
 
 依据 ADR-09，**控制面（Control Plane）** 负责持久化种子任务与周期性批次调度，**数据面（Data Plane，`Engine`）** 则专注抓取、解析、入库，并通过 `anansi.WithEventListener(coord)` 回传 `TaskEvent`（`TaskCommitted` / `TaskDeadLettered`）。
 
-- **`TaskCoordinator`**：通过 `ClaimBatch` 认领 `SeedTask` 记录（写入 `lease_owner` 与 `lease_until`），经由 `SeedBuilder` 将每条任务展开为 1:N 个 `*anansi.Request`，利用 `TaskChildTracker` 追踪 1:N 子请求完成度、通过 `TaskLeaseExtender` 续期在途任务租约，并借助 `ReclaimExpired` 自动回收宕机节点的过期任务。
-- **`BatchCoordinator`**：在 `TaskCoordinator` 之上组合 `BatchStore` 与 `DistributedLock`（`ext/redis.DistributedLock` 或 `ext/sql.MySQLDistributedLock`）。通过带 CAS 围栏校验的 `AdvanceBatch(ctx, spider, prevVersion)` 推进 `batch_version`，支持 `WithDependencyChecker` 上游依赖门禁，并暴露 `coord.Progress()`（`DoneTasks`、`FailedTasks`、`RemainingTasks`、`ThroughputPerSec`、`ETA`）。
+- <strong>`TaskCoordinator`</strong>：通过 `ClaimBatch` 认领 `SeedTask` 记录（写入 `lease_owner` 与 `lease_until`），经由 `SeedBuilder` 将每条任务展开为 1:N 个 `*anansi.Request`，利用 `TaskChildTracker` 追踪 1:N 子请求完成度、通过 `TaskLeaseExtender` 续期在途任务租约，并借助 `ReclaimExpired` 自动回收宕机节点的过期任务。
+- <strong>`BatchCoordinator`</strong>：在 `TaskCoordinator` 之上组合 `BatchStore` 与 `DistributedLock`（`ext/redis.DistributedLock` 或 `ext/sql.MySQLDistributedLock`）。通过带 CAS 围栏校验的 `AdvanceBatch(ctx, spider, prevVersion)` 推进 `batch_version`，支持 `WithDependencyChecker` 上游依赖门禁，并暴露 `coord.Progress()`（`DoneTasks`、`FailedTasks`、`RemainingTasks`、`ThroughputPerSec`、`ETA`）。
 
 ```go
 package main
