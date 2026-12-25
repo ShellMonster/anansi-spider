@@ -58,7 +58,7 @@ flowchart TB
 
 - **Seeding & Pre-Push Dedup**: Pull-based `iter.Seq2[*Request, error]` (`Spider.Seed`), depth gating (`WithMaxDepth`, `WithDepthPriority`), active in-queue/in-flight dedup (`FilterRepeat`), and opt-in historical `Filter.ContainsBatch`.
 - **Pre-Slot Governance & Egress Planning**: Opt-in RFC 9309 `RobotsGuard` runs before `AccountPool.Acquire`, `SessionPool.Acquire`, `EgressPlanner.Plan`, and `AcquireSlot`. `EgressPlanner` samples `K` proxies (`ProxyPool`), resolves `[]RateConstraint` (`internal/dns.Resolver` with `singleflight` + TTL/negative cache for `ScopeTargetIP`), ranks via `PeekPacing`, reserves via `ReservePacing`, and defers via `NackDefer` on pacing/saturation (**Invariant 3**).
-- **Scoped Download & Post-`Validator` Observe**: TTL-leased `AcquireSlot` wraps **only** `Downloader.Download` (**Invariant 1**). Local short-circuits (`ErrHostCoolingDown`) and policy/closed errors (`IsNonFallbackError`) never poison egress pools or trigger `FallbackDownloader`. `Validator.Validate` runs **before** `ObserveOutcome` / `AccountPool.Report` / `SessionPool.RecordOutcome` so `*SoftBlockError` triggers AIMD backoff, proxy penalty, and `SessionEvictor` retirement.
+- **Scoped Download & Post-`Validator` Observe**: TTL-leased `AcquireSlot` wraps **only** `Downloader.Download` (**Invariant 1**). Local short-circuits (`ErrHostCoolingDown`) and policy/closed errors (`IsNonFallbackError`) never poison egress pools or trigger `FallbackDownloader`. `Validator.Validate` runs **before** `ObserveOutcome` / `AccountPool.Report` / `SessionPool.RecordOutcome` so `*SoftBlockError` (including `AntiBotClassifierMiddleware` with `WithSoftBlockDefer(true)` -> `NackDefer` bounded by `WithMaxThrottleDefers`) triggers AIMD backoff, proxy penalty, and `SessionEvictor` retirement.
 - **CommitBarrier & Post-Ack Dedup**: `CommitBarrier` ref-counts columnar `ItemBuffer -> Pipeline` flushes and child `Frontier.PushBatch` calls (recovering user panics), executes fencing-verified `Frontier.AckBatch` (**Invariant 2**), runs irreversible `Filter.AddBatch` **strictly post-Ack** (**Invariant 4**), and emits `TaskCommitted` / `TaskDeadLettered`.
 
 ## 2. Module & Workspace Topology (`go.work`)
@@ -72,6 +72,7 @@ graph TD
     TLS["ext/tls"]
     Selector["ext/selector"]
     Mongo["ext/mongo"]
+    JS["ext/js"]
     E2E["e2e/ (standalone go.mod, out-of-go.work)"]
     Bench["benchmarks/ (standalone go.mod, out-of-go.work)"]
 
@@ -81,6 +82,7 @@ graph TD
     TLS --> Root
     Selector --> Root
     Mongo --> Root
+    JS --> Root
     E2E -.-> Root
     E2E -.-> Redis
     E2E -.-> SQL
@@ -98,13 +100,16 @@ graph TD
 | `anansi/` (root `go.mod`) | Pure Go 1.27 stdlib (zero `require`): SPI contracts, SSOT security/protocol primitives, `Engine`, `Client`, `CommitBarrier`, `EgressPlanner`, `SessionPool`, `SafeDialer`, `HTTPDownloader`, `FallbackDownloader`, file/blob pipelines, checkpoints, admin/stats, `arch_guard_test.go`. |
 | `internal/*` (10 pkgs) | Zero-dep helpers: `barrier`, `buffer`, `deltahash`, `dns`, `histogram`, `pool`, `ringcache`, `robots`, `schema`, `strutil`. |
 | `cmd/anansi/`, `testkit/` | CLI (`inspect`, `replay`) and shared conformance, `ChaosServer`, fault/leak, and SSOT-scrubbed VCR cassette suites. |
-| `ext/redis` | Cluster-safe Mercator `Frontier`, Dual `BloomFilter`/`ExpireFilter`, GCRA+Slot `RateLimiter`, `ProxyPool`, `AccountPool`, `DistributedLock`, DLQ, `ResponseCache`, `RedisPolicyProvider`, `FreshnessStore`, `RobotsStore`, `StreamPipeline`. |
-| `ext/sql` | PostgreSQL (`pgx/v5`) & MySQL columnar pipelines, Task/Batch Control Plane stores, `MySQLDistributedLock`, migrations. |
-| `ext/rod` | Pooled headless Chromium `RenderDownloader`: per-attempt incognito `BrowserContext`, localhost `ssrfGuardProxy`, same-origin auth isolation, `RenderSpec`/XHR/screenshots/`StorageState`, crash fast-fail & download denial. |
-| `ext/tls` | Single-engine `bogdanfinn/tls-client` HTTP/2/3 `Downloader`: `CustomFingerprint`, `SafeDialer` parity, `ChromiumSecCHUA`, `EvictSession`, `IsTLSHandshakeError`. |
+| `ext/redis` | Cluster-safe Mercator `Frontier`, Dual `BloomFilter`/`ExpireFilter`, GCRA+Slot `RateLimiter`, `ProxyPool`, `AccountPool`, `CooldownStore`, `DistributedLock`, DLQ, `ResponseCache`, `RedisPolicyProvider`, `FreshnessStore`, `RobotsStore`, `StreamPipeline`. |
+| `ext/sql` | PostgreSQL (`pgx/v5`) & MySQL columnar pipelines, `PostgresFrontier`/`MySQLFrontier` (`FOR UPDATE SKIP LOCKED`), `PostgresCooldownStore`/`MySQLCooldownStore`, Task/Batch Control Plane stores, `MySQLDistributedLock`, migrations. |
+| `ext/rod` | Pooled stealth headless Chromium `RenderDownloader`: per-attempt incognito `BrowserContext`, `Page.createIsolatedWorld`, split browser+page Worker stealth, coherent `UserAgentMetadata`, `WithLightweightCDP` support, localhost `ssrfGuardProxy`, `RenderSpec`/XHR/screenshots/`StorageState`. |
+| `ext/tls` | Single-engine `bogdanfinn/tls-client` HTTP/2/3 `Downloader`: Chrome 144–150 profiles, SSOT header ordering, `CustomFingerprint`, `SafeDialer` parity, `ChromiumSecCHUA`, `EvictSession`, `IsTLSHandshakeError`. |
 | `ext/selector` | Multi-charset HTML/CSS (`goquery`), XPath, JSON (`gjson`), Regex, `JSONLD()`, `MetaMap()`, byte-bounded GFM `Markdown()`, WHATWG absolute link extraction. |
 | `ext/mongo` | MongoDB v2 chunked `BulkWrite` columnar `MongoPipeline` (`ConflictUpsert`/`ConflictIgnore`, cycle-safe `bson:",inline"`). |
+| `ext/js` | Pure-Go zero-CGO sandboxed ECMAScript evaluator (`grafana/sobek`): fresh isolated VMs, hard timeout/stack/byte budgets, `EvalJSON`/`Call`/`ExtractGlobalJSON`. |
 | `e2e/`, `benchmarks/` | Standalone out-of-`go.work` cross-module E2E/adversarial, multi-scale benchmark, and chaos soak verification modules. |
+
+- **3-Tier JS Execution Model**: Choose the lightest runtime per route — **Tier 1** (`ext/js` pure-Go `sobek` sandbox, `< 10 MiB` RAM for SSR state & JS signers) → **Tier 2** (`ext/rod` `WithControlURL` + `WithLightweightCDP(true)` for lightweight CDP engines such as Lightpanda) → **Tier 3** (`ext/rod` stealth headless Chromium with isolated-world DOM queries, split Worker stealth, and `ssrfGuardProxy`).
 
 ## 3. Redis Key & Lua Schema (`ext/redis`)
 
@@ -130,6 +135,7 @@ Spider namespaces escape `%`, `{`, `}` via `normalizeSpider` so Redis Cluster ha
 | **`RateLimiter` (ADR-03)** | `{anansi:<spider>:rl}:{gcra,slots}:<scope>:<key>` | Single-slot dry-run `PeekPacing`/`ReservePacing` GCRA + TTL-leased slot ZSET + SoftBlock AIMD parity (`Observe`) |
 | **`ProxyPool` (ADR-04)** | `{anansi:<spider>:proxy}:{pool,meta,host_cd,host_score}` | Atomic local snapshot cache; per-host field `<len(proxyID)>:<proxyID>:<host>` |
 | **`AccountPool`** | `{anansi:<spider>:accounts}:{data,config,state,host_cd,ids,seq}` | Single-slot Lua-fenced exclusive TTL leases, LRU `:ids`, daily quotas, DST `WorkHours`, cooldowns, lock-free relogin |
+| **`CooldownStore`** | `{anansi:<spider>:cooldown}:<sha256(host)>` | Atomic monotonic Lua deadline & `PEXPIRE` backing distributed `HostBreaker` cooldowns |
 | **`DistributedLock`** | `{anansi:<spider>:lock}:<key>` | `SET NX PX` + UUIDv7 token Lua renew/release (`ErrLeaseLost`) + `StartWatchdog` (`ttl/3`) |
 | **`ResponseCache`** | `{anansi:<spider>:cache}:<key>` | `WireEnvelope` STRING cache keyed by `anansi.ResponseCacheKey` with auth/`Set-Cookie`/`BodyStream` guards |
 | **`FreshnessStore` / `RobotsStore`** | `{anansi:<spider>:freshness}:<sha256>`, `{anansi:<spider>:robots}:<sha256(origin)>` | Conditional/delta freshness (`ETag`/`ContentHash`) & RFC 9309 robots cache (`<= 512 KiB`) |
@@ -139,6 +145,7 @@ Spider namespaces escape `%`, `{`, `}` via `normalizeSpider` so Redis Cluster ha
 
 - **PostgreSQL (`pgx/v5`)**: Compiled per-type `internal/schema` extractor feeds columnar `ItemBatch` into generic `encodePGNullableSlice` + `UNNEST($1::...)` with intra-chunk unique-key dedup and `ON CONFLICT (...) DO UPDATE` / `DO NOTHING` (**Invariant 5**).
 - **MySQL & `MySQLDistributedLock`**: Chunked multi-row `ON DUPLICATE KEY UPDATE` / `INSERT IGNORE` (bounded by `max_allowed_packet` and `65535` placeholders, with deadlock retry); zero-Redis `MySQLDistributedLock` pins one `*sql.Conn` per `GET_LOCK`, evicts tainted connections via `driver.ErrBadConn`, and fails closed (`ErrLeaseLost`) on canceled `Renew`.
+- **SQL Frontier & Cooldown Stores**: `PostgresFrontier` / `MySQLFrontier` (`Ensure*FrontierSchema`) implement relational Mercator queues with transactional `FOR UPDATE SKIP LOCKED` claims, atomic fencing tokens (**Invariant 2**), `NackDefer` (**Invariant 3**), and per-bucket cooldowns; `PostgresCooldownStore` / `MySQLCooldownStore` (`Ensure*CooldownSchema`) persist distributed `HostBreaker` deadlines via monotonic `GREATEST` upserts.
 - **SQL Control Plane Stores**: `PostgresTaskStore` / `MySQLTaskStore` (`lease_until` reclaim, `TaskLeaseExtender`, 1:N `TaskChildTracker`), `PostgresBatchStore` / `MySQLBatchStore` (`batch_version` CAS fencing), and schema helpers (`migrations.go`).
 - **MongoDB (`ext/mongo`)**: MongoDB v2 chunked `BulkWrite` columnar `MongoPipeline` defaulting to idempotent `ConflictUpsert` / `ConflictIgnore` with cycle-safe `bson:",inline"` traversal.
 
@@ -163,7 +170,7 @@ stateDiagram-v2
 
 - **Wire & Identity**: Versioned `WireEnvelope{Version: 1}` + shared `anansi.JSONMarshalOptions()`/`JSONUnmarshalOptions()` (`encoding/json/v2`), `uuid.NewV7()`, `net/http.Header`, zero-alloc clean-URL `fp1:` SHA-256 fingerprint (`fpCache`), `ChromiumSecCHUA` GREASE parity, and `SessionIDMetaKey` isolation.
 - **SSOT Security & Protocol Ownership**: Canonical zero-dep owners in `anansi` (`RedactURL`, `DeriveProxyID`, `SanitizeURLError`, `SameOrigin`, `CanonicalOrigin`, `IsSensitiveAuthHeader`, `AccountHeaderKeys`, `StripSensitiveRedirectHeaders`, `CheckResponseContentType`, `CheckAllowedHost`, `ValidateHTTPURL`, `ResolveSafeDialer`, `IsCacheableRequest`/`IsCacheableResponse`/`ResponseCacheKey`, `StricterRateRule`/`EffectiveAdaptiveBounds`, shared closed/policy sentinels) with zero copy-paste across siblings.
-- **Defense-in-Depth & Resume**: TOCTOU-free `SafeDialer` (Happy Eyeballs, `%`-zone rejection, redirect/proxy/`TargetIP`/`Host` validation) and atomic disk checkpoints (`ExportPending` before `ExportCheckpoints`).
+- **Defense-in-Depth & Resume**: TOCTOU-free `SafeDialer` (Happy Eyeballs, `%`-zone rejection, redirect/proxy/`TargetIP`/`Host` validation) and atomic disk checkpoints (`ExportPending` + `ExportBucketCooldowns` before `ExportCheckpoints`).
 
 | Hot Path | Design Choice | Budget / Goal |
 | --- | --- | --- |
@@ -214,7 +221,7 @@ stateDiagram-v2
 - [Rate Limiting, Proxies & Accounts](guide/rate-limit-egress.md) — `RateRule`, `EgressPlanner`, `ProxyPool`, `AccountPool`, and `HostBreaker`.
 - [Dedup, Checkpoints & Budgets](guide/dedup-checkpoint.md) — Active vs. historical dedup, `BloomAuto`, disk checkpoints, depth, robots, and `CrawlBudget`.
 - [Soft-Block, Sessions & TLS](guide/anti-bot-sessions.md) — `*SoftBlockError`, `SessionPool`, `IdentityMiddleware`, `SafeDialer`, and `ext/tls`.
-- [Headless Browser (ext/rod)](guide/browser-rod.md) — `RenderDownloader`, `RenderSpec`, XHR capture, screenshots, `StorageState`, and `ssrfGuardProxy`.
+- [JS Execution & Browser (ext/js, ext/rod)](guide/browser-rod.md) — 3-tier JS stack (`ext/js` `sobek` sandbox, `WithLightweightCDP`, stealth Chromium `RenderDownloader`, `RenderSpec`, XHR, `StorageState`, `ssrfGuardProxy`).
 - [Parsing, Selector & Feeds](guide/selector-parsing.md) — `ext/selector` CSS/XPath/JSON/Regex, `JSONLD`, `MetaMap`, `Markdown`, Sitemap/RSS/Atom.
 - [Pipelines, Delta & Blobs](guide/pipelines-storage.md) — `ext/sql`, `ext/mongo`, `StreamPipeline`, `DeltaPipeline`, CSV/JSONL rotation, `BlobStore`.
 - [Ops, CLI & Testing](guide/ops-testing.md) — `NewAdminHandler`, latency histograms, `cmd/anansi`, `testkit` VCR, `e2e/`, and `benchmarks/soak`.

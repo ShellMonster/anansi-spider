@@ -153,6 +153,6 @@ func buildMemoryAccountPool() *anansi.MemoryAccountPool {
 
 ## 域名熔断（`HostBreaker` + `CooldownStore`）
 
-挂载 `anansi.BreakerMiddleware(breaker)` 即可在源站异常时触发指数退避冷却（`WithBreakerBase`、`WithBreakerMax`，并通过 `WithBreakerMaxHosts` 限制内存表上限）。可选挂载持久化 `CooldownStore`（`WithBreakerCooldownStore`）在进程重启或多副本间共享冷却截止时间。
+挂载 `anansi.BreakerMiddleware(breaker)` 即可在源站异常时触发指数退避冷却（`WithBreakerBase`、`WithBreakerMax`，并通过 `WithBreakerMaxHosts` 限制内存表上限）。可选挂载分布式 `CooldownStore`（`WithBreakerCooldownStore`）——支持 `ext/redis.NewCooldownStore`、`ext/sql.NewPostgresCooldownStore` 与 `ext/sql.NewMySQLCooldownStore`——在进程重启或多副本间共享单调冷却截止时间（参见 [软封禁、会话与 TLS 指纹](anti-bot-sessions.md) 与 [管线、增量与 Blob 存储](pipelines-storage.md)）。
 
 本地 `ErrHostCoolingDown` 短路绝不会污染 `EgressPlanner`、`ProxyPool` 或 `AccountPool`；在 `Engine` 中会干净地走 `NackDefer` + `CooldownBucket` 延后重排（不变量 3）。

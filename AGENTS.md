@@ -6,7 +6,7 @@ This document is the authoritative engineering contract for all contributors and
 
 ```text
 .
-├── go.work                  # Go 1.27 workspace uniting root + all 6 ext/* modules
+├── go.work                  # Go 1.27 workspace uniting root + all 7 ext/* modules
 ├── go.mod                   # Root module: github.com/ShellMonster/anansi-spider (ZERO external deps)
 ├── anansi/                  # package anansi (import github.com/ShellMonster/anansi-spider/anansi): SPI contracts, Engine, Client, SafeDialer, Security/SSOT primitives, HTTP downloader, arch_guard_test.go
 ├── internal/                # Zero-dep internal helpers (barrier, buffer, deltahash, dns, histogram, pool, ringcache, robots, schema, strutil)
@@ -16,18 +16,19 @@ This document is the authoritative engineering contract for all contributors and
 ├── e2e/                     # Standalone out-of-go.work cross-module E2E & adversarial test suite
 ├── benchmarks/              # Standalone out-of-go.work multi-scale crawl & micro-benchmark harness
 ├── .githooks/pre-push       # Blocks direct pushes to main
-├── .github/workflows/ci.yml # Go 1.27 vet + test -race (workspace & GOWORK=off) across all 7 modules
+├── .github/workflows/ci.yml # Go 1.27 vet + test -race (workspace & GOWORK=off) across all 8 modules
 ├── ext/redis/               # Independent go.mod -> Redis Frontier, Dual Bloom/ExpireFilter, GCRA/Slot, ProxyPool, AccountPool, Lock, DLQ, Cache, Policy
 ├── ext/sql/                 # Independent go.mod -> PostgreSQL (pgx/v5) & MySQL columnar pipelines, Stores & MySQLDistributedLock
 ├── ext/rod/                 # Independent go.mod -> Pooled headless Chromium RenderDownloader + per-attempt incognito BrowserContext & SSRF guard proxy
 ├── ext/tls/                 # Independent go.mod -> Single-engine bogdanfinn/tls-client Downloader (composable fallback via root anansi.FallbackDownloader)
 ├── ext/selector/            # Independent go.mod -> Multi-charset HTML/CSS/XPath/JSON/Regex parsing & link extraction
-└── ext/mongo/               # Independent go.mod -> MongoDB v2 chunked BulkWrite columnar Pipeline
+├── ext/mongo/               # Independent go.mod -> MongoDB v2 chunked BulkWrite columnar Pipeline
+└── ext/js/                  # Independent go.mod -> Pure-Go zero-CGO sandboxed JS evaluator via grafana/sobek
 ```
 
 **Dependency Direction Rule (Non-Negotiable)**:
 - Root module `github.com/ShellMonster/anansi-spider` (core package `anansi` imported as `github.com/ShellMonster/anansi-spider/anansi`) **MUST have zero heavy external dependencies** (zero third-party `require` entries in root `go.mod`) and **MUST keep 0 `.go` files in the repository root**.
-- `ext/redis`, `ext/sql`, `ext/rod`, `ext/tls`, `ext/selector`, and `ext/mongo` are independent `go.mod` submodules that depend **unidirectionally** on root `github.com/ShellMonster/anansi-spider`.
+- `ext/redis`, `ext/sql`, `ext/rod`, `ext/tls`, `ext/selector`, `ext/mongo`, and `ext/js` are independent `go.mod` submodules that depend **unidirectionally** on root `github.com/ShellMonster/anansi-spider`.
 - **Zero import cycles**: root `anansi` MUST NEVER import any `ext/*` module, and `ext/*` modules MUST NOT import each other unless explicitly approved by a new ADR. (`ext/tls` is single-engine `bogdanfinn/tls-client`; fallback chains compose via root `anansi.FallbackDownloader`.)
 
 ## 2. Architecture Decision Records (ADR-01 .. ADR-12)

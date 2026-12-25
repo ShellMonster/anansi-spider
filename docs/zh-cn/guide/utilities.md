@@ -187,6 +187,32 @@ func fetchJSONWithRetry(ctx context.Context, client *anansi.Client, targetURL st
 }
 ```
 
+## 浏览器请求头排序与 `Accept-Language` 解析
+
+根包 `package anansi` 导出了在 `IdentityMiddleware`、`ext/tls` 与 `ext/rod` 间共享的权威浏览器线序请求头顺序与严格 RFC 9110 `Accept-Language` 解析函数：
+
+- **`anansi.ChromeHeaderOrder()` / `anansi.FirefoxHeaderOrder()` / `anansi.SafariHeaderOrder()`**：返回各浏览器家族权威小写 HTTP/2 请求头顺序的防御性副本（涵盖 Client Hints、Fetch Metadata、`Referer`、`Cookie` 与 RFC 9218 `Priority` 槽位）。
+- **`anansi.ParseAcceptLanguageTags(header string) []string`**：按 RFC 9110 严格解析 `Accept-Language` 请求头，返回有序、大小写不敏感去重后的有效 BCP-47 / RFC 4647 语言标签切片，自动去除 `;q=` 权重并拒绝 `q=0`、非法 qvalue、通配符 `*` 与控制字符。
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+)
+
+func inspectBrowserHeaderHelpers() {
+	tags := anansi.ParseAcceptLanguageTags("zh-CN, zh;q=0.9, en-US;q=0.8, fr;q=0, *")
+	// 输出：[zh-CN zh en-US]
+	fmt.Println(tags)
+
+	chromeOrder := anansi.ChromeHeaderOrder()
+	fmt.Printf("chrome header slots=%d first=%s last=%s\n", len(chromeOrder), chromeOrder[0], chromeOrder[len(chromeOrder)-1])
+}
+```
+
 ## 内置工具速查表
 
 根包 `package anansi` 中还直接提供以下零依赖实用工具：
@@ -197,6 +223,8 @@ func fetchJSONWithRetry(ctx context.Context, client *anansi.Client, targetURL st
 | `RegexFindFirst`、`RegexFindAll`、`RegexFindSubmatch` | 基于 `*anansi.Response` 的缓存正则提取辅助函数 | [Request、Response 与路由](request-response.md) |
 | `ParseSitemap`、`ParseFeed` | 流式 XML Sitemap / Sitemap Index 与 RSS/Atom 订阅源解析迭代器 | [解析、Selector 与订阅源](selector-parsing.md) |
 | `BuiltinUserAgents`、`ProfilePicker` | 内置浏览器 User-Agent 集合与一致性浏览器指纹画像轮换 | [软封禁、会话与 TLS 指纹](anti-bot-sessions.md) |
+| `ChromeHeaderOrder`、`FirefoxHeaderOrder`、`SafariHeaderOrder` | 返回各浏览器权威 HTTP/2 线序请求头排序副本（根包与 `ext/tls` 单一事实来源） | [软封禁、会话与 TLS 指纹](anti-bot-sessions.md) |
+| `ParseAcceptLanguageTags` | 严格 RFC 9110 `Accept-Language` BCP-47 标签提取（去 `;q=`，过滤 `q=0` / `*` / 非法标签） | [JS 执行与无头浏览器（ext/js、ext/rod）](browser-rod.md) |
 | `RedactURL` | 在日志输出与检查前自动脱敏 URL 中的 userinfo 凭证（`user:pass@` -> `REDACTED:REDACTED@`，不处理查询参数） | [运维、CLI 与测试](ops-testing.md) |
 | `ExponentialBackoff`、`SleepContext`、`WorkHoursWait` | 防溢出指数退避、可取消休眠与账号工作时段等待 | [限速、代理池与账号池](rate-limit-egress.md) |
 | `Notifier`（`Webhook*`、`Feishu*`、`DingTalk*`、`WeCom*`、`RateLimited*`） | 告警通知投递与限频健康状态告警 | [运维、CLI 与测试](ops-testing.md) |

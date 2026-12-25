@@ -68,7 +68,7 @@
       <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
     </div>
     <div class="anansi-card-title">反爬对抗与浏览器</div>
-    <div class="anansi-card-desc">软封禁识别、会话与代理池、TLS 指纹伪装（<code>ext/tls</code>）与 SSRF 防护无头 Chromium（<code>ext/rod</code>）。</div>
+    <div class="anansi-card-desc">软封禁分类、会话与代理池、TLS 指纹（<code>ext/tls</code>）、纯 Go JS（<code>ext/js</code>）与隐身 Chromium（<code>ext/rod</code>）。</div>
   </a>
   <a class="anansi-card" href="#/zh-cn/guide/pipelines-storage">
     <div class="anansi-card-top">
@@ -84,7 +84,7 @@
 
 ## 为什么选择 Anansi Spider？
 
-- **零依赖 Go 1.27 核心**：核心包 `github.com/ShellMonster/anansi-spider/anansi`（根模块 `github.com/ShellMonster/anansi-spider`）仅依赖 Go 1.27 标准库（`encoding/json/v2`、`uuid.NewV7()`、`iter.Seq2`、泛型方法）。重型驱动全部解耦在 6 个独立 `ext/*` 子模块中（`ext/redis`、`ext/sql`、`ext/mongo`、`ext/tls`、`ext/rod`、`ext/selector`）。
+- **零依赖 Go 1.27 核心**：核心包 `github.com/ShellMonster/anansi-spider/anansi`（根模块 `github.com/ShellMonster/anansi-spider`）仅依赖 Go 1.27 标准库（`encoding/json/v2`、`uuid.NewV7()`、`iter.Seq2`、泛型方法）。重型驱动全部解耦在 7 个独立 `ext/*` 子模块中（`ext/redis`、`ext/sql`、`ext/mongo`、`ext/tls`、`ext/rod`、`ext/selector`、`ext/js`）。
 - **六大系统不变量**：作用域并发槽、Lua 原子围栏校验、保留失败预算的延迟退避（`NackDefer`）、Ack 后去重、幂等 Upsert 默认语义与两阶段优雅关停。
 - **务实默认策略**：`robots.txt` 合规检查**默认严格关闭**（需通过 `WithRobotsGuard` 显式启用）。启用 `SafeDialer` 后，开箱拦截回环地址、私有网段与云元数据 IP。
 
@@ -95,7 +95,7 @@
 | 模式 | 入口 | 状态后端 | 适用场景 |
 | :--- | :--- | :--- | :--- |
 | **AirSpider** | `anansi.NewAirSpider` | 纯内存（可选 `WithCheckpointDir` 磁盘检查点） | 单机抓取、快速原型、轻量本地任务 |
-| **分布式 Engine** | `anansi.NewEngine` | `ext/redis`（`Frontier`、`BloomFilter`、`RateLimiter`、`ProxyPool`、`AccountPool`） | 多节点水平扩展抓取，共享限速与去重 |
+| **分布式 Engine** | `anansi.NewEngine` | `ext/redis` 或 `ext/sql`（`Frontier`、`CooldownStore`）+ `BloomFilter`、`RateLimiter`、`ProxyPool`、`AccountPool` | 多节点水平扩展抓取，共享限速、冷却与去重 |
 | **TaskCoordinator** | `anansi.NewTaskCoordinator` | `ext/sql`（`PostgresTaskStore` / `MySQLTaskStore`）+ `Frontier` | 持久化种子任务队列，支持 `lease_until` 崩溃回收与 1:N 扇出追踪 |
 | **BatchCoordinator** | `anansi.NewBatchCoordinator` | `TaskStore` + `BatchStore` + `DistributedLock` | 周期性批次调度，支持 `batch_version` 围栏推进与 ETA 进度统计 |
 

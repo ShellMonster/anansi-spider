@@ -10,9 +10,9 @@
 - **高吞吐与有界内存**：万页抓取达 `16,390.0 QPS`、峰值 RSS 仅 `49.34 MiB`（冷启动 `6.29 ms`，空闲 RSS `11.98 MiB`）。
 - **Mercator 调度与两阶段限速**：分桶就绪 + 优先级 `Frontier`、原子 GCRA 节流 `ReservePacing`、TTL 租约并发槽 `AcquireSlot` 及解耦 `EgressPlanner`。
 - **Ack 后去重与列式管线**：引用计数 `CommitBarrier`、严格 Ack 后执行的 64 分片 Bloom（`2.2 B/URL`），以及 `32.00M items/s` 列式 `ItemBatch`（PostgreSQL、MySQL、MongoDB、Redis Streams、CSV、JSONL）。
-- **反爬与无头浏览器栈**：`ext/tls`（JA3 / Akamai HTTP/2 指纹模拟）、`ext/rod`（交互式 `RenderSpec`、XHR 捕获、隐身 `StorageState`、本地 SSRF 防护代理）、`SoftBlock` + `SessionPool`。
+- **反爬与三层 JS 执行栈**：`ext/tls`（Chrome 144–150 画像、JA3/Akamai H2）、`AntiBotClassifierMiddleware` / `WithSoftBlockDefer` + `SessionPool`、`ext/js` 纯 Go `sobek` 沙箱与 `ext/rod`（隐身 Chromium、`WithLightweightCDP`、`RenderSpec`、XHR 捕获、本地 SSRF 代理）。
 - **多字符集解析与 LLM Markdown**：`ext/selector` 惰性解码 `gbk`/`gb18030`/`big5`/`shift_jis`/`utf-8`，支持 CSS、XPath、JSON、正则、零新增依赖 `JSONLD()`、`MetaMap()` 及有界 GFM `Markdown()`。
-- **断点续爬与增量抓取**：支持单机检查点（`WithCheckpointDir`）与分布式 Redis/SQL 后端，内置 `WithCrawlBudget`、`WithMaxDepth`、`304` 条件抓取及 `DeltaPipeline`。
+- **断点续爬与增量抓取**：支持单机检查点（`WithCheckpointDir` + 分桶冷却）与分布式 Redis/SQL 后端（`PostgresFrontier`/`MySQLFrontier` + `CooldownStore`），内置 `WithCrawlBudget`、`WithMaxDepth`、`304` 条件抓取及 `DeltaPipeline`。
 - **独立客户端与运维能力**：独立 `anansi.Client`、`Engine.Pause`/`Resume`、只读 `/metrics` 管理端点、流式 `FSBlobStore` 及 SSOT 脱敏 `testkit` VCR 录制回放。
 - **抓取合规治理**：**`robots.txt` 默认严格关闭**（需通过 `WithRobotsGuard` 显式启用）。
 
@@ -21,12 +21,13 @@
 | 模块 | 导入路径 | 核心职责 |
 | :--- | :--- | :--- |
 | `.`（[`anansi/`](anansi/)） | `github.com/ShellMonster/anansi-spider/anansi` | 零依赖核心 SPI、`Engine`、`AirSpider`、`Client`、`HTTPDownloader`、`SafeDialer`、`SessionPool`、检查点、CSV/JSONL、`FSBlobStore` |
-| [`ext/redis`](ext/redis/) | `.../ext/redis` | Cluster 分片 Mercator `Frontier`、双模式 `BloomFilter`、GCRA/Slot `RateLimiter`、`ProxyPool`、`AccountPool`、`Lock`、`Cache`、`StreamPipeline` |
-| [`ext/sql`](ext/sql/) | `.../ext/sql` | PostgreSQL `UNNEST` 与 MySQL 分块 Upsert 管线、`TaskStore`、`BatchStore`、`MySQLDistributedLock` |
-| [`ext/rod`](ext/rod/) | `.../ext/rod` | 池化无头 Chromium `RenderDownloader`、隐身 `BrowserContext`、`RenderSpec`、XHR 捕获与本地 SSRF 防护代理 |
-| [`ext/tls`](ext/tls/) | `.../ext/tls` | 单引擎 `bogdanfinn/tls-client` 浏览器 TLS/H2/H3 模拟（`ParseJA3` + `ParseAkamaiH2`）、`SafeDialer` 对齐、`EvictSession` |
+| [`ext/redis`](ext/redis/) | `.../ext/redis` | Cluster 分片 Mercator `Frontier`、双模式 `BloomFilter`、GCRA/Slot `RateLimiter`、`ProxyPool`、`AccountPool`、`CooldownStore`、`Lock`、`Cache`、`StreamPipeline` |
+| [`ext/sql`](ext/sql/) | `.../ext/sql` | PostgreSQL `UNNEST` 与 MySQL Upsert 管线、`PostgresFrontier`/`MySQLFrontier`、`CooldownStore`、`TaskStore`/`BatchStore`、`MySQLDistributedLock` |
+| [`ext/rod`](ext/rod/) | `.../ext/rod` | 池化隐身无头 Chromium `RenderDownloader`、`WithLightweightCDP`、隐身 `BrowserContext`、`RenderSpec`、XHR 捕获与 SSRF 防护代理 |
+| [`ext/tls`](ext/tls/) | `.../ext/tls` | 单引擎 `bogdanfinn/tls-client` TLS/H2/H3 模拟（Chrome 144–150、`ParseJA3` + `ParseAkamaiH2`）、`SafeDialer` 对齐、`EvictSession` |
 | [`ext/selector`](ext/selector/) | `.../ext/selector` | 多字符集惰性 CSS、XPath、JSON（`gjson`）、正则、`JSONLD()`、`MetaMap()`、有界 GFM `Markdown()` |
 | [`ext/mongo`](ext/mongo/) | `.../ext/mongo` | 列式 `ItemBatch` 分块写入 MongoDB v2 `BulkWrite` Upsert/Ignore 管线 |
+| [`ext/js`](ext/js/) | `.../ext/js` | 纯 Go 零 CGO 沙箱 ECMAScript 执行器（`grafana/sobek`），适用于 SSR 状态提取与纯 JS 签名计算 |
 
 同时包含：[`cmd/anansi`](cmd/anansi/)（CLI）、[`testkit/`](testkit/)（SPI 一致性与 VCR）、[`examples/`](examples/)（可运行示例）、[`e2e/`](e2e/)（跨模块测试）及 [`benchmarks/`](benchmarks/)（可复现基准测试）。
 
@@ -45,6 +46,7 @@ go get github.com/ShellMonster/anansi-spider/ext/mongo
 go get github.com/ShellMonster/anansi-spider/ext/tls
 go get github.com/ShellMonster/anansi-spider/ext/rod
 go get github.com/ShellMonster/anansi-spider/ext/selector
+go get github.com/ShellMonster/anansi-spider/ext/js
 ```
 
 ## 快速开始

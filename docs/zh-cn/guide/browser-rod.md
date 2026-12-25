@@ -1,14 +1,120 @@
-# 无头浏览器（`ext/rod`）
+# JS 执行与无头浏览器（`ext/js`、`ext/rod`）
 
-当目标页面需要 JavaScript 渲染、DOM 交互或 XHR 拦截时，`ext/rod` 提供池化的无头 Chromium `RenderDownloader`，同时完整保留 Anansi Spider 的安全边界、隔离语义与分布式 `WireEnvelope` 序列化能力。
+Anansi Spider 采用**三层 JavaScript 执行模型**，按目标站点复杂度选择最轻量的运行时，同时在每一层严格保持安全边界、隔离语义与分布式 `WireEnvelope` 序列化能力。
 
-## 架构与隔离保障
+| 层级 | 模块 / 模式 | 适用场景 | 开销与权衡 |
+| :--- | :--- | :--- | :--- |
+| **第一层** | [`ext/js`](https://github.com/ShellMonster/anansi-spider/tree/main/ext/js)（纯 Go `grafana/sobek`） | SSR `window.__INITIAL_STATE__` / `__NUXT__` 提取、内联脚本解码、纯 JS 令牌/签名计算 | 零 CGO、`< 10 MiB` 内存、亚毫秒启动；不含 DOM/网络/CSS 布局 |
+| **第二层** | `ext/rod` + `WithControlURL` + `WithLightweightCDP(true)` | 轻量级 CDP 引擎（如 Lightpanda CDP）快速 JS 渲染，避免完整 Chromium 进程开销 | 远程轻量 CDP；Chromium 专属可选域按 `-32601` 优雅降级，安全边界故障拒绝 |
+| **第三层** | `ext/rod` 隐身 Chromium 与 Sidecar 模式 | 完整 DOM/WebGL/SPA 交互、`RenderSpec` 动作、XHR 捕获、截图或外部魔改浏览器 Sidecar | 完整无头 Chromium 进程池（`RenderDownloader`）、原生 C++ 隐身、隔离世界 DOM 查询、分层 Worker 隐身 |
 
-- **有界 Chromium 进程池**：复用有界的无头 Chromium 进程池（`WithPoolSize`、`WithMaxBrowsers`、`WithMaxUsesPerBrowser`），在 `Close()` 时清理整个 OS 进程组，杜绝僵尸 Chromium 进程残留。
-- **单次请求独立隐身 `BrowserContext`**：每次 `Download` 都分配全新的隐身 `BrowserContext` 与 `Page`，完成后立即销毁——确保不同请求之间零 Cookie、localStorage、请求头或代理状态泄漏。
-- **本地 SSRF 防护代理（`ProxyBypassList: "<-loopback>"`）**：配置 `WithSafeDialer(...)` 或 `WithBlockPrivateIPs(true)` 时，每个 `BrowserContext` 会将**全部**浏览器流量经由进程内本地防护代理转发并由 `anansi.SafeDialer` 校验（同时禁用非代理 WebRTC UDP 并保持弹窗拦截）。弹窗、iframe、Service Worker、WebSocket 与 DNS 重绑定均无法绕过 SSRF 防护。
-- **同源敏感头隔离**：认证/会话请求头（包含通过 `anansi.AccountHeaderKeys` 与 `anansi.IsSensitiveAuthHeader` 识别的自定义 `Account.Headers`）绝不通过 `Network.setExtraHTTPHeaders` 全局注入页面，仅严格附加到同源请求（`anansi.CanonicalOrigin`）。
-- **禁止下载与标签页崩溃快失败**：通过 CDP `Browser.setDownloadBehavior(deny)` 禁止文件下载；监听 CDP 崩溃/分离事件（`Inspector.targetCrashed`、`Target.targetCrashed`、`Target.detachedFromTarget`），立即取消在途导航并返回 `extrod.ErrPageCrashed`，避免干等到超时。
+## 第一层 —— 纯 Go 沙箱 JS（`ext/js`）
+
+`github.com/ShellMonster/anansi-spider/ext/js` 基于 `github.com/grafana/sobek` 提供纯 Go、零 CGO 的有界沙箱（`*js.Sandbox`）：
+
+- **每次调用全新隔离 VM**：每次 `Eval`、`EvalJSONBytes`、`Call` 或 `ExtractGlobalJSON` 都在全新 `sobek.Runtime` 中运行，彻底杜绝跨页面状态或原型链污染泄漏，且默认不暴露任何 OS、文件系统、网络或 DOM API。
+- **严格资源与安全边界**：通过 `js.New(opts...)` 配置：
+  - `js.WithTimeout(d)` — 硬性墙钟超时中断看门狗（默认 `500ms`），同时响应 `ctx.Done()`。
+  - `js.WithMaxCallStack(depth)` — 最大 JS 调用栈深度（默认 `256`）。
+  - `js.WithMaxScriptBytes(n)` — 最大输入脚本字节数（默认 `1 MiB`）。
+  - `js.WithMaxOutputBytes(n)` — 最大导出/序列化输出字节数（默认 `2 MiB`）。
+  - `js.WithGlobals(map[string]any)` — 每次执行注入防御性深拷贝的只读全局变量。
+  - `js.WithSafeBrowserStubs(bool)` — 仅暴露无害别名 `window = self = globalThis`（默认 `true`），使赋值 `window.__INITIAL_STATE__` 的 SSR 脚本不报 `ReferenceError`。
+- **强类型辅助方法**：`js.EvalJSON[T]`、`js.ExtractGlobal[T]`、`js.ExtractFirstGlobal[T]`（顺序扫描内联 `<script>` 切片并跳过无关脚本）、`Sandbox.ExtractGlobalJSON`、`Sandbox.ExtractFirstGlobalJSON` 以及 `Sandbox.Call(ctx, script, fnName, args...)`（支持 `"signer.sign"` 点分路径）。
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	extjs "github.com/ShellMonster/anansi-spider/ext/js"
+)
+
+type initialState struct {
+	UserID string   `json:"user_id"`
+	Items  []string `json:"items"`
+}
+
+func evaluatePureJS(ctx context.Context, inlineScript string) error {
+	sb, err := extjs.New(
+		extjs.WithTimeout(300*time.Millisecond),
+		extjs.WithMaxCallStack(128),
+		extjs.WithMaxScriptBytes(512<<10),
+		extjs.WithMaxOutputBytes(1<<20),
+	)
+	if err != nil {
+		return err
+	}
+	defer sb.Close()
+
+	// 1. 安全提取 SSR 状态（如 window.__INITIAL_STATE__）为 JSON
+	raw, err := sb.ExtractGlobalJSON(ctx, inlineScript, "window.__INITIAL_STATE__")
+	if err != nil {
+		return err
+	}
+	state, err := extjs.ExtractGlobal[initialState](ctx, sb, inlineScript, "window.__INITIAL_STATE__")
+	if err != nil {
+		return err
+	}
+
+	// 2. 通过 Call 调用纯 JS 签名函数，并通过 EvalJSON 解码结构化输出
+	signerScript := `const signer = { sign(id, ts) { return id + ":" + (ts ^ 0x5a5a); } };`
+	token, err := sb.Call(ctx, signerScript, "signer.sign", state.UserID, int64(1700000000))
+	if err != nil {
+		return err
+	}
+	meta, err := extjs.EvalJSON[map[string]int](ctx, sb, `({ ok: 1, count: 3 })`)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("raw=%dB user=%s token=%v count=%d\n", len(raw), state.UserID, token, meta["count"])
+	return nil
+}
+```
+
+## 第二层 —— 轻量级 CDP 端点（`ext/rod` `WithLightweightCDP`）
+
+通过 `extrod.WithControlURL(wsURL)` + `extrod.WithLightweightCDP(true)` 连接轻量级 CDP 服务（如 Lightpanda CDP）：
+
+- **优雅降级 `-32601`**：当远端对 Chromium 专属可选增强域（`Browser.setDownloadBehavior`、`Inspector.enable`、`Emulation.*`、`Page.addScriptToEvaluateOnNewDocument`、`Page.setLifecycleEventsEnabled`、`Page.createIsolatedWorld`、`Target.setAutoAttach`）返回 method-not-found（`-32601`）时优雅降级而非中断下载。
+- **并发兄弟标签页安全**：若远端不支持 `Target.createBrowserContext` 而回退到默认共享上下文（`contextID == ""`），异常弹窗关闭会严格校验 `OpenerID == s.targetID`，确保并发的兄弟标签页互不误杀。
+- **认证、Cookie 与安全边界故障拒绝（fail-closed）**：`WithLightweightCDP(true)` 下核心安全边界（`SafeDialer`、`AllowedHosts`、`Fetch` 拦截）**绝不弱化**；此外，只要请求启用了 `SafeDialer`、`Proxy`、`Cookies`、`StorageState` 或 `SameOriginHeaders`，回退到共享默认上下文会被**直接拒绝（fail-closed）**，防止凭证、Cookie 与代理配置在标签页间串扰。
+
+```go
+package main
+
+import (
+	"time"
+
+	extrod "github.com/ShellMonster/anansi-spider/ext/rod"
+)
+
+func buildLightweightCDPDownloader() *extrod.RenderDownloader {
+	return extrod.NewRenderDownloader(
+		extrod.WithControlURL("ws://127.0.0.1:9222"),
+		extrod.WithLightweightCDP(true),
+		extrod.WithAllowedHosts("example.com", "*.example.com"),
+		extrod.WithWaitUntil(extrod.WaitDOMContentLoaded),
+		extrod.WithRequestTimeout(15*time.Second),
+	)
+}
+```
+
+## 第三层 —— 隐身 Chromium 架构与隔离保障（`ext/rod`）
+
+当需要完整 Chromium 渲染、DOM 交互或深度反检测隐身时，`ext/rod` 提供池化的无头 Chromium `RenderDownloader`：
+
+- **有界 Chromium 进程池与 macOS Chrome 发现优先级**：复用有界进程池（`WithPoolSize`、`WithMaxBrowsers`、`WithMaxUsesPerBrowser`），并在 `Close()` 时回收整个 OS 进程组。自动发现优先选用官方桌面 Chrome（`google-chrome`、`google-chrome-stable`、`chrome`，以及 macOS 下的 `/Applications/Google Chrome.app` 与 `~/Applications/Google Chrome.app`），优先于精简版 `chromium`/`chromium-browser`，以保留真实编解码器/PDF/品牌指纹（可用 `WithExecutablePath` 显式覆盖）。
+- **原生 C++ 隐身与一致性 `Emulation.setUserAgentOverride`**：依赖 Chromium 原生 `--disable-blink-features=AutomationControlled` 参数（在主线程与 Worker 中原生返回 `navigator.webdriver === false` 且保留 `[native code]`，避免脆弱的 JS 原型链过度补丁）；自动剥离 `HeadlessChrome/` -> `Chrome/`，结合 `Browser.getVersion` 补全缩减版 UA 完整版本号，生成一致的 `UserAgentMetadata` 与 `Platform`，并经由 `anansi.ParseAcceptLanguageTags` 去除 `;q=` 权重生成纯逗号分隔 BCP-47 `AcceptLanguage`。同步下发 `Emulation.setLocaleOverride`（优先取 `WithLocale`，否则回退至 `Accept-Language` 首个合法标签）以及进程级 `--lang` / `--accept-lang` / `--user-agent` 参数。
+- **隔离世界隐身 DOM 查询（`Page.createIsolatedWorld`）**：框架内部 DOM 提取（`HTML`、`WaitSelector` 及 `ActionClick`/`ActionFill`/`ActionScroll` 坐标查询）均在惰性缓存的隔离世界（`"anansi_isolated"`）中执行，对页面主世界的猴补丁不可见；用户脚本 `ActionEval` 则有意运行在页面主世界以读取应用全局变量。隐身点击同时附带小幅坐标抖动与按压保持时间。
+- **浏览器 + 页面分层 Worker 隐身**：在浏览器级开启 `Target.setAutoAttach(WaitForDebuggerOnStart: true)` 接管 `shared_worker` / `service_worker`，在页面级开启 `Target.setAutoAttach(WaitForDebuggerOnStart: true)` 接管 `worker`（`DedicatedWorker`）——在执行 `Runtime.runIfWaitingForDebugger` 放行前完成 `Emulation.setUserAgentOverride` 与 `Emulation.setLocaleOverride` 注入，避免重复挂起。
+- **单次独立隐身 `BrowserContext` 与 WebRTC UDP 泄漏阻断**：每次 `Download` 均分配并立即销毁全新隐身 `BrowserContext` + `Page`（零跨请求状态泄漏）；只要启用了 `SafeDialer`、`BlockPrivateIPs`、`Stealth` 或 `Proxy`，自动附加 `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` 与 `--enforce-webrtc-ip-permission-check`。
+- **本地 SSRF 防护代理（`ProxyBypassList: "<-loopback>"`）**：配置 `WithSafeDialer(...)` 或 `WithBlockPrivateIPs(true)` 时，每个 `BrowserContext` 将**全部**浏览器流量路由至基于 `anansi.SafeDialer` 的进程内本地防护代理，弹窗、iframe、Worker、WebSocket 与 DNS 重绑定均无法绕过 SSRF 校验。
+- **同源敏感头隔离、禁止下载与崩溃快失败**：认证/会话头（含经 `anansi.AccountHeaderKeys` + `anansi.IsSensitiveAuthHeader` 识别的 `Account.Headers`）仅严格同源注入（`anansi.CanonicalOrigin`），绝不通过全局 `Network.setExtraHTTPHeaders` 下发。文件下载由 `Browser.setDownloadBehavior(deny)` 禁止；CDP 崩溃/分离事件立即中止导航并返回 `extrod.ErrPageCrashed`。
+- **可选外部 Sidecar 模式（Camoufox / 魔改浏览器）**：支持通过 `extrod.WithControlURL("ws://...")` 对接远程 CDP 兼容浏览器服务；对于非 CDP 魔改浏览器（如 Firefox/Camoufox HTTP 服务），只需封装薄 HTTP Sidecar 实现 `anansi.Downloader`，再通过 `anansi.WithRenderDownloader(...)` 或 `anansi.NewFallbackDownloader(...)` 接入即可。
 
 ## 声明式 `RenderSpec` 与临时 `StorageState`
 

@@ -187,6 +187,32 @@ func fetchJSONWithRetry(ctx context.Context, client *anansi.Client, targetURL st
 }
 ```
 
+## Browser Header Orders & `Accept-Language` Parsing
+
+Root `package anansi` exports canonical browser wire header orders and strict RFC 9110 `Accept-Language` tag parsing used across `IdentityMiddleware`, `ext/tls`, and `ext/rod`:
+
+- **`anansi.ChromeHeaderOrder()` / `anansi.FirefoxHeaderOrder()` / `anansi.SafariHeaderOrder()`**: Return defensive clones of the canonical lowercase HTTP/2 wire header order for each browser family (including Client Hints, Fetch Metadata, `Referer`, `Cookie`, and RFC 9218 `Priority` slots).
+- **`anansi.ParseAcceptLanguageTags(header string) []string`**: Parses an RFC 9110 `Accept-Language` header into an ordered, case-insensitively deduplicated slice of valid BCP-47 / RFC 4647 language tags, stripping `;q=` weights and rejecting `q=0`, malformed qvalues, wildcard `*`, and control characters.
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+)
+
+func inspectBrowserHeaderHelpers() {
+	tags := anansi.ParseAcceptLanguageTags("zh-CN, zh;q=0.9, en-US;q=0.8, fr;q=0, *")
+	// Output: [zh-CN zh en-US]
+	fmt.Println(tags)
+
+	chromeOrder := anansi.ChromeHeaderOrder()
+	fmt.Printf("chrome header slots=%d first=%s last=%s\n", len(chromeOrder), chromeOrder[0], chromeOrder[len(chromeOrder)-1])
+}
+```
+
 ## Built-in Utility Quick Reference
 
 Other zero-dependency helpers available directly in `package anansi`:
@@ -197,6 +223,8 @@ Other zero-dependency helpers available directly in `package anansi`:
 | `RegexFindFirst`, `RegexFindAll`, `RegexFindSubmatch` | Cached regex extraction helpers on `*anansi.Response` | [Request, Response & Routing](request-response.md) |
 | `ParseSitemap`, `ParseFeed` | Streaming XML Sitemap / Sitemap Index and RSS/Atom feed iterators | [Parsing, Selector & Feeds](selector-parsing.md) |
 | `BuiltinUserAgents`, `ProfilePicker` | Curated browser User-Agent sets and coherent browser profile rotation | [Soft-Block, Sessions & TLS](anti-bot-sessions.md) |
+| `ChromeHeaderOrder`, `FirefoxHeaderOrder`, `SafariHeaderOrder` | Defensive clones of canonical browser HTTP/2 wire header orders (SSOT for root & `ext/tls`) | [Soft-Block, Sessions & TLS](anti-bot-sessions.md) |
+| `ParseAcceptLanguageTags` | Strict RFC 9110 `Accept-Language` BCP-47 tag extractor (strips `;q=`, drops `q=0` / `*` / malformed tags) | [JS Execution & Browser (ext/js, ext/rod)](browser-rod.md) |
 | `RedactURL` | Redact URL userinfo credentials (`user:pass@` -> `REDACTED:REDACTED@`, leaving query parameters untouched) before logging or inspection | [Ops, CLI & Testing](ops-testing.md) |
 | `ExponentialBackoff`, `SleepContext`, `WorkHoursWait` | Overflow-safe backoff, cancellable sleeps, and account work-hour waits | [Rate Limiting, Proxies & Accounts](rate-limit-egress.md) |
 | `Notifier` (`Webhook*`, `Feishu*`, `DingTalk*`, `WeCom*`, `RateLimited*`) | Alert delivery and rate-limited health notifications | [Ops, CLI & Testing](ops-testing.md) |

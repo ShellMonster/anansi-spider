@@ -10,9 +10,9 @@ High-performance distributed **Go 1.27** web crawler framework built on a zero-d
 - **High throughput & bounded memory**: `16,390.0 QPS` at `49.34 MiB` Peak RSS on 10k pages (`6.29 ms` cold start, `11.98 MiB` idle RSS).
 - **Mercator scheduling & two-phase rate limiting**: Bucket-readiness + priority `Frontier`, atomic GCRA `ReservePacing`, TTL-leased `AcquireSlot`, and decoupled `EgressPlanner`.
 - **Post-Ack dedup & columnar pipelines**: Ref-counted `CommitBarrier`, 64-shard Bloom dedup at `2.2 B/URL` running strictly post-Ack, and columnar `ItemBatch` at `32.00M items/s` (PostgreSQL, MySQL, MongoDB, Redis Streams, CSV, JSONL).
-- **Anti-bot & browser stack**: `ext/tls` (JA3 / Akamai HTTP/2 impersonation), `ext/rod` (interactive `RenderSpec`, XHR capture, incognito `StorageState`, localhost SSRF proxy), `SoftBlock` + `SessionPool`.
+- **Anti-bot & 3-tier JS stack**: `ext/tls` (Chrome 144–150 profiles, JA3/Akamai H2), `AntiBotClassifierMiddleware` / `WithSoftBlockDefer` + `SessionPool`, `ext/js` pure-Go `sobek` sandbox, and `ext/rod` (stealth Chromium, `WithLightweightCDP`, `RenderSpec`, XHR capture, localhost SSRF proxy).
 - **Multi-charset parsing & LLM Markdown**: `ext/selector` lazily decodes `gbk`/`gb18030`/`big5`/`shift_jis`/`utf-8` for CSS, XPath, JSON, Regex, zero-new-dep `JSONLD()`, `MetaMap()`, and bounded GFM `Markdown()`.
-- **Resumable & incremental crawling**: Single-node checkpoints (`WithCheckpointDir`) and distributed Redis/SQL backends, `WithCrawlBudget`, `WithMaxDepth`, `304` conditional fetch, and `DeltaPipeline`.
+- **Resumable & incremental crawling**: Single-node checkpoints (`WithCheckpointDir` + bucket cooldowns) and distributed Redis/SQL backends (`PostgresFrontier`/`MySQLFrontier` + `CooldownStore`), `WithCrawlBudget`, `WithMaxDepth`, `304` conditional fetch, and `DeltaPipeline`.
 - **Standalone client & Day-2 ops**: Standalone `anansi.Client`, `Engine.Pause`/`Resume`, read-only `/metrics` admin handler, streaming `FSBlobStore`, and SSOT-scrubbed `testkit` VCR cassettes.
 - **Crawl governance**: **`robots.txt` is strictly OFF by default** (opt in explicitly via `WithRobotsGuard`).
 
@@ -21,12 +21,13 @@ High-performance distributed **Go 1.27** web crawler framework built on a zero-d
 | Module | Import Path | Purpose |
 | :--- | :--- | :--- |
 | `.` ([`anansi/`](anansi/)) | `github.com/ShellMonster/anansi-spider/anansi` | Zero-dep core SPI, `Engine`, `AirSpider`, `Client`, `HTTPDownloader`, `SafeDialer`, `SessionPool`, checkpoints, CSV/JSONL, `FSBlobStore` |
-| [`ext/redis`](ext/redis/) | `.../ext/redis` | Sharded Mercator `Frontier`, dual `BloomFilter`, GCRA/Slot `RateLimiter`, `ProxyPool`, `AccountPool`, `Lock`, `Cache`, `StreamPipeline` |
-| [`ext/sql`](ext/sql/) | `.../ext/sql` | PostgreSQL `UNNEST` & MySQL chunked Upsert pipelines, `TaskStore`, `BatchStore`, `MySQLDistributedLock` |
-| [`ext/rod`](ext/rod/) | `.../ext/rod` | Pooled headless Chromium `RenderDownloader`, incognito `BrowserContext`, `RenderSpec`, XHR capture, localhost SSRF guard proxy |
-| [`ext/tls`](ext/tls/) | `.../ext/tls` | Single-engine `bogdanfinn/tls-client` browser TLS/H2/H3 impersonation (`ParseJA3` + `ParseAkamaiH2`), `SafeDialer` parity, `EvictSession` |
+| [`ext/redis`](ext/redis/) | `.../ext/redis` | Sharded Mercator `Frontier`, dual `BloomFilter`, GCRA/Slot `RateLimiter`, `ProxyPool`, `AccountPool`, `CooldownStore`, `Lock`, `Cache`, `StreamPipeline` |
+| [`ext/sql`](ext/sql/) | `.../ext/sql` | PostgreSQL `UNNEST` & MySQL Upsert pipelines, `PostgresFrontier`/`MySQLFrontier`, `CooldownStore`, `TaskStore`/`BatchStore`, `MySQLDistributedLock` |
+| [`ext/rod`](ext/rod/) | `.../ext/rod` | Pooled stealth headless Chromium `RenderDownloader`, `WithLightweightCDP`, incognito `BrowserContext`, `RenderSpec`, XHR capture, SSRF guard proxy |
+| [`ext/tls`](ext/tls/) | `.../ext/tls` | Single-engine `bogdanfinn/tls-client` TLS/H2/H3 impersonation (Chrome 144–150, `ParseJA3` + `ParseAkamaiH2`), `SafeDialer` parity, `EvictSession` |
 | [`ext/selector`](ext/selector/) | `.../ext/selector` | Multi-charset lazy CSS, XPath, JSON (`gjson`), Regex, `JSONLD()`, `MetaMap()`, bounded GFM `Markdown()` |
 | [`ext/mongo`](ext/mongo/) | `.../ext/mongo` | Columnar `ItemBatch` to chunked MongoDB v2 `BulkWrite` Upsert/Ignore pipeline |
+| [`ext/js`](ext/js/) | `.../ext/js` | Pure-Go zero-CGO sandboxed ECMAScript evaluator (`grafana/sobek`) for SSR state extraction & pure-JS token signers |
 
 Also included: [`cmd/anansi`](cmd/anansi/) (CLI), [`testkit/`](testkit/) (SPI conformance & VCR), [`examples/`](examples/) (runnable demos), [`e2e/`](e2e/) (cross-module suite), and [`benchmarks/`](benchmarks/) (reproducible harness).
 
@@ -45,6 +46,7 @@ go get github.com/ShellMonster/anansi-spider/ext/mongo
 go get github.com/ShellMonster/anansi-spider/ext/tls
 go get github.com/ShellMonster/anansi-spider/ext/rod
 go get github.com/ShellMonster/anansi-spider/ext/selector
+go get github.com/ShellMonster/anansi-spider/ext/js
 ```
 
 ## Quickstart

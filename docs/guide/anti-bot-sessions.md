@@ -9,8 +9,17 @@ In `Engine`, the concurrency slot is released immediately after `Downloader.Down
 Returning `*anansi.SoftBlockError` — either from `ResponseClassifierMiddleware` or a Spider's `Validator` — tells every downstream pool that the response was a soft-block:
 
 - **Retryable & fallback-eligible**: `*SoftBlockError` unwraps to `*RetryError` (never treated as a local policy error).
+- **Budget-preserving deferral (`WithSoftBlockDefer(true)`)**: When `Defer` is enabled on `*SoftBlockError`, `Engine` defers the lease via `NackDefer` (preserving `Lease.Failures`, Invariant 3) and cools down the bucket on direct requests, bounded by `anansi.WithMaxThrottleDefers(n)` (default `50`) before dead-lettering.
 - **Proxy & AIMD penalties**: `ObserveOutcome` sets `SoftBlock: true`, penalizing proxy EWMA/cooldown and triggering AIMD multiplicative rate backoff + TAT pushback in both `MemoryRateLimiter` and `ext/redis.RateLimiter`.
 - **Session retirement**: Retires the active logical session by default (`WithSoftBlockRetireSession(true)`).
+
+### Built-In `AntiBotClassifierMiddleware` (JSON-Safe Default)
+
+Instead of hand-coding WAF phrase matching, attach `anansi.AntiBotClassifierMiddleware(opts...)` (wrapping `anansi.NewAntiBotClassifier(opts...)` inside `ResponseClassifierMiddleware`):
+
+- **JSON-safe by default**: `WithAntiBotSkipJSON(true)` skips body keyword scanning on `200..399` JSON/JavaScript responses (detected via `Content-Type` or BOM/whitespace-trimmed `{`/`[` body prefix) and never reads or drains `resp.BodyStream`.
+- **Bounded UTF-8-safe sampling**: Inspects at most `WithAntiBotMaxSampleBytes` (`8192` bytes default, trimmed on UTF-8 rune boundaries) on `429`, `403`, `503`, and `200..399` HTML/text responses, with custom regex extensions via `WithAntiBotExtraRatePatterns` and `WithAntiBotExtraBlockPatterns`.
+- **Deferral & cooldown defaults**: Defaults to `WithAntiBotCooldown(30*time.Second)` (overridden by any longer `Retry-After` header), `WithAntiBotDefer(true)` (`WithSoftBlockDefer(true)`), and `WithAntiBotRetireSession(true)`.
 
 ## `SessionPool`, `SessionEvictor` & `IdentityMiddleware`
 
@@ -21,14 +30,16 @@ Logical sessions (`SessionIDMetaKey` / `CallSessionID`) bind together cookie jar
 - `anansi.ProfilePicker` (drops sticky `BrowserProfile` binding)
 - `ext/tls.Downloader` (purges pooled TLS client + session cookies)
 
-`IdentityMiddleware(picker)` stamps coherent browser headers (`User-Agent`, `ChromiumSecCHUA` GREASE headers, `Sec-Fetch-*`, `Accept-Language`) supporting `ModeDocument`, `ModeFetch`, and `ModeTransportOnly` (minimal `User-Agent` only for signed APIs).
+`IdentityMiddleware(picker)` stamps coherent browser headers (`User-Agent`, `ChromiumSecCHUA` GREASE headers, `Sec-Fetch-*`, `Accept-Language`, and RFC 9218 `Priority`) across built-in pools including **Chrome 144 / 146 / 150** desktop profiles (`CategoryChrome` across Windows/macOS/Linux):
+
+- **SSOT wire header ordering**: Root `BrowserProfile` and `ext/tls` share canonical orders via `anansi.ChromeHeaderOrder()`, `anansi.FirefoxHeaderOrder()`, and `anansi.SafariHeaderOrder()`.
+- **`ModeDocument` vs. `ModeFetch` vs. `ModeTransportOnly`**: `ModeDocument` stamps `Priority: u=0, i` and navigation Fetch Metadata; `ModeFetch` strips nav-only headers (`Upgrade-Insecure-Requests`, `Sec-Fetch-User`, `Cache-Control`) and stamps `Accept: */*`, `Priority: u=1, i`, `Sec-Fetch-Dest: empty`, `Sec-Fetch-Mode: cors`, and `Sec-Fetch-Site` (`same-origin` when `Referer` matches `CanonicalOrigin`, else `none`); `ModeTransportOnly` sets minimal `User-Agent` only for signed APIs.
 
 ```go
 package main
 
 import (
-	"context"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/ShellMonster/anansi-spider/anansi"
@@ -39,7 +50,7 @@ func buildAntiBotStack() (*anansi.Client, func(), error) {
 	tlsDL := exttls.NewDownloader(
 		exttls.WithSafeDialer(anansi.NewSafeDialer()),
 		exttls.WithCookies(true),
-		exttls.WithProfileName("chrome_133"),
+		exttls.WithProfileName("chrome_150"),
 	)
 	picker := anansi.NewProfilePicker(
 		anansi.WithBrowserCategories(anansi.CategoryChrome),
@@ -51,23 +62,19 @@ func buildAntiBotStack() (*anansi.Client, func(), error) {
 		anansi.WithSessionEvictors(tlsDL, picker),
 	)
 
-	classifyWAF := anansi.ResponseClassifierMiddleware(func(_ context.Context, _ *anansi.Request, resp *anansi.Response) error {
-		if resp.StatusCode == 200 && strings.Contains(resp.Text(), "cf-browser-verification") {
-			return anansi.SoftBlock(
-				"waf challenge",
-				anansi.WithSoftBlockStatus(resp.StatusCode),
-				anansi.WithSoftBlockCooldown(10*time.Second),
-			)
-		}
-		return nil
-	})
+	antiBot := anansi.AntiBotClassifierMiddleware(
+		anansi.WithAntiBotCooldown(15*time.Second),
+		anansi.WithAntiBotSkipJSON(true),
+		anansi.WithAntiBotDefer(true),
+		anansi.WithAntiBotExtraBlockPatterns(regexp.MustCompile(`(?i)captcha-verify`)),
+	)
 
 	client, err := anansi.NewClient(
 		anansi.WithClientDownloader(tlsDL),
 		anansi.WithClientSessionPool(sessions),
 		anansi.WithClientMiddlewares(
 			anansi.IdentityMiddleware(picker, anansi.WithRotateOnStatus(403, 429)),
-			classifyWAF,
+			antiBot,
 		),
 		anansi.WithClientMaxRetries(2),
 	)
@@ -87,9 +94,90 @@ func buildAntiBotStack() (*anansi.Client, func(), error) {
 
 Manual eviction is also available directly via `tlsDL.EvictSession(sessionID)`.
 
+## Distributed `CooldownStore` with `HostBreaker`
+
+To share exponential host cooldowns across worker replicas and process restarts, wire a distributed `anansi.CooldownStore` into `anansi.NewHostBreaker(anansi.WithBreakerCooldownStore(store))`:
+
+| Backend | Constructor | Schema / Mechanics |
+| :--- | :--- | :--- |
+| **Redis** (`ext/redis`) | `extredis.NewCooldownStore(rdb, spider, opts...)` | Cluster-safe `{anansi:<spider>:cooldown}:<sha256(host)>` with atomic monotonic Lua deadline & `PEXPIRE` |
+| **PostgreSQL** (`ext/sql`) | `extsql.NewPostgresCooldownStore(pgPool, spider, opts...)` | `EnsurePostgresCooldownSchema` (`anansi_host_cooldowns`), monotonic `GREATEST` upsert |
+| **MySQL 8+** (`ext/sql`) | `extsql.NewMySQLCooldownStore(mysqlDB, spider, opts...)` | `EnsureMySQLCooldownSchema` (`anansi_host_cooldowns`), monotonic `GREATEST` upsert + deadlock retry |
+
+```go
+package main
+
+import (
+	"context"
+	stdsql "database/sql"
+	"time"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+	extredis "github.com/ShellMonster/anansi-spider/ext/redis"
+	extsql "github.com/ShellMonster/anansi-spider/ext/sql"
+	goredis "github.com/redis/go-redis/v9"
+)
+
+func buildEngineWithDistributedAntiBot(
+	ctx context.Context,
+	spider anansi.Spider,
+	rdb goredis.UniversalClient,
+	mysqlDB *stdsql.DB,
+) (*anansi.Engine, func(), error) {
+	var (
+		store   anansi.CooldownStore
+		cleanup func()
+	)
+	if rdb != nil {
+		rs, err := extredis.NewCooldownStore(rdb, spider.Name())
+		if err != nil {
+			return nil, nil, err
+		}
+		store = rs
+		cleanup = func() { _ = rs.Close() }
+	} else {
+		if err := extsql.EnsureMySQLCooldownSchema(ctx, mysqlDB); err != nil {
+			return nil, nil, err
+		}
+		ms, err := extsql.NewMySQLCooldownStore(mysqlDB, spider.Name())
+		if err != nil {
+			return nil, nil, err
+		}
+		store = ms
+		cleanup = func() { _ = ms.Close() }
+	}
+
+	breaker := anansi.NewHostBreaker(
+		anansi.WithBreakerBase(10*time.Second),
+		anansi.WithBreakerMax(5*time.Minute),
+		anansi.WithBreakerCooldownStore(store),
+	)
+
+	eng, err := anansi.NewAirSpider(
+		spider,
+		anansi.WithMaxThrottleDefers(20),
+		anansi.WithMiddleware(
+			anansi.BreakerMiddleware(breaker),
+			anansi.AntiBotClassifierMiddleware(
+				anansi.WithAntiBotCooldown(20*time.Second),
+				anansi.WithAntiBotDefer(true),
+			),
+		),
+	)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return eng, func() {
+		_ = eng.Close()
+		cleanup()
+	}, nil
+}
+```
+
 ## Browser TLS/HTTP2 Impersonation (`ext/tls`)
 
-`ext/tls` wraps `bogdanfinn/tls-client` as a single-engine `anansi.Downloader` with full `SafeDialer` SSRF parity, pooled gzip/deflate/brotli/zstd decompression (with bounded zstd window/memory), redirect credential stripping, and `ChromiumSecCHUA` alignment.
+`ext/tls` wraps `bogdanfinn/tls-client` as a single-engine `anansi.Downloader` with verified desktop Chrome profiles (`ProfileChrome144`, `ProfileChrome146`, `ProfileChrome150`, `ProfileChrome152`, `ProfileChrome154`, plus `_PSK` variants; `"chrome"` defaults to `ProfileChrome150`), SSOT header ordering (`ChromeHeaderOrder`/`FirefoxHeaderOrder`/`SafariHeaderOrder`), full `SafeDialer` SSRF parity, pooled gzip/deflate/brotli/zstd decompression (with bounded zstd window/memory), redirect credential stripping, and `ChromiumSecCHUA` alignment.
 
 For custom JA3 + Akamai HTTP/2 fingerprints (comparable to `curl_cffi`), use `exttls.CustomFingerprint`:
 

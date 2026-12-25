@@ -63,6 +63,8 @@ Combine HTTP conditional validation with row-level content hashing using `Memory
 | :--- | :--- | :--- |
 | **`ext/sql` (PostgreSQL)** | `extsql.NewPostgresPipeline(pool, cfg)` | `pgx/v5` typed-array `UNNEST` Upsert (`ConflictUpsert` default, intra-chunk key dedup) |
 | **`ext/sql` (MySQL)** | `extsql.NewMySQLPipeline(db, cfg)` | Chunked multi-row `ON DUPLICATE KEY UPDATE` (respects `65535` binds & `max_allowed_packet`, InnoDB deadlock retry) |
+| **`ext/sql` (Frontier)** | `extsql.NewPostgresFrontier` / `NewMySQLFrontier` | Relational Mercator queue (`FOR UPDATE SKIP LOCKED`, fencing tokens, `NackDefer`, per-bucket cooldowns) |
+| **`ext/sql` (Cooldown)** | `extsql.NewPostgresCooldownStore` / `NewMySQLCooldownStore` | Persistent distributed `HostBreaker` cooldowns (`GREATEST` monotonic upsert) |
 | **`ext/sql` (Lock)** | `extsql.NewMySQLDistributedLock(db, opts...)` | Zero-Redis session-scoped `GET_LOCK` on pinned `*sql.Conn` with `driver.ErrBadConn` taint eviction |
 | **`ext/mongo`** | `extmongo.NewMongoPipeline(db, opts...)` | Chunked MongoDB v2 `BulkWrite` Upsert/Ignore (`WithAutoEnsureUniqueIndex`, cycle-safe `bson:",inline"`) |
 | **`ext/redis`** | `extredis.NewStreamPipeline(cfg, opts...)` | Pipelined chunked `XADD` with `MAXLEN ~ 100,000` trimming (`WireEnvelope`-encoded `StreamRecord`) |
@@ -135,6 +137,83 @@ func buildStorageBackends(
 		return err
 	}
 	return streamPipe.Close()
+}
+```
+
+## Relational Frontiers & Cooldown Stores (`ext/sql`)
+
+For Redis-free distributed crawling on PostgreSQL or MySQL 8+, `ext/sql` provides relational `anansi.Frontier` (+ `anansi.CountingFrontier`) and `anansi.CooldownStore` backends:
+
+- **Frontiers (`PostgresFrontier` / `MySQLFrontier`)**: Initialize tables (`anansi_frontier_requests`, `anansi_frontier_buckets`) idempotently via `extsql.EnsurePostgresFrontierSchema` / `extsql.EnsureMySQLFrontierSchema`. Uses transactional `FOR UPDATE SKIP LOCKED` claims, atomic fencing tokens (Invariant 2), failure-budget-preserving `NackDefer` (Invariant 3), per-bucket Mercator cooldowns, and PK-order sorting + InnoDB deadlock retries in MySQL.
+- **Frontier options (`FrontierOption`)**: `WithFrontierTable`, `WithFrontierBucketsTable`, `WithFrontierPolicy`, `WithFrontierClock`, and `WithFrontierDefaultLeaseTTL` (default `30s`).
+- **Cooldown stores (`PostgresCooldownStore` / `MySQLCooldownStore`)**: Initialize `anansi_host_cooldowns` via `extsql.EnsurePostgresCooldownSchema` / `extsql.EnsureMySQLCooldownSchema`; wire into `anansi.NewHostBreaker(anansi.WithBreakerCooldownStore(store))` (supports `WithCooldownTable`, `WithCooldownClock`).
+
+```go
+package main
+
+import (
+	"context"
+	stdsql "database/sql"
+	"time"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+	extsql "github.com/ShellMonster/anansi-spider/ext/sql"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func buildSQLFrontiersAndCooldowns(
+	ctx context.Context,
+	pgPool *pgxpool.Pool,
+	mysqlDB *stdsql.DB,
+) error {
+	// PostgreSQL relational Frontier + CooldownStore
+	if err := extsql.EnsurePostgresFrontierSchema(ctx, pgPool); err != nil {
+		return err
+	}
+	if err := extsql.EnsurePostgresCooldownSchema(ctx, pgPool); err != nil {
+		return err
+	}
+	pgFrontier, err := extsql.NewPostgresFrontier(
+		pgPool,
+		"catalog",
+		extsql.WithFrontierDefaultLeaseTTL(45*time.Second),
+	)
+	if err != nil {
+		return err
+	}
+	defer pgFrontier.Close()
+
+	pgCooldowns, err := extsql.NewPostgresCooldownStore(pgPool, "catalog")
+	if err != nil {
+		return err
+	}
+	defer pgCooldowns.Close()
+
+	// MySQL 8+ relational Frontier + CooldownStore
+	if err := extsql.EnsureMySQLFrontierSchema(ctx, mysqlDB); err != nil {
+		return err
+	}
+	if err := extsql.EnsureMySQLCooldownSchema(ctx, mysqlDB); err != nil {
+		return err
+	}
+	mysqlFrontier, err := extsql.NewMySQLFrontier(
+		mysqlDB,
+		"catalog",
+		extsql.WithFrontierDefaultLeaseTTL(45*time.Second),
+	)
+	if err != nil {
+		return err
+	}
+	defer mysqlFrontier.Close()
+
+	mysqlCooldowns, err := extsql.NewMySQLCooldownStore(mysqlDB, "catalog")
+	if err != nil {
+		return err
+	}
+	defer mysqlCooldowns.Close()
+
+	_ = anansi.NewHostBreaker(anansi.WithBreakerCooldownStore(pgCooldowns))
+	return nil
 }
 ```
 
