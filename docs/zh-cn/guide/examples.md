@@ -1,53 +1,57 @@
-# 实战示例总览
+# 示例与食谱
 
-Anansi Spider 内置 **12 个可直接运行的实战示例**，完整覆盖单机 `AirSpider`、独立 `anansi.Client`、控制面 `BatchCoordinator`、泛型多级翻页、断点续爬检查点、增量站点地图、反爬与可观测性，以及全部 6 个扩展子模块（`ext/selector`、`ext/tls`、`ext/rod`、`ext/redis`、`ext/sql`、`ext/mongo`）。
+**模块：** `examples/*`（零依赖）与 `examples/ext/*` · **参考：** [模块与 SPI 速查](../recipes.md)
 
-## 核心零依赖示例（`examples/*`，无需外部服务）
+Anansi Spider 内置 **12 个可直接运行的实战示例**，覆盖单机 `AirSpider`、独立 `anansi.Client`、控制面 `BatchCoordinator`、泛型多级翻页、断点续爬检查点、增量订阅源、反爬运维以及扩展子模块（`ext/selector`、`ext/tls`、`ext/rod`、`ext/redis`、`ext/sql`、`ext/mongo`）。
 
-所有核心示例**仅依赖 Go 1.27 标准库**，并在进程内自动拉起本地 `127.0.0.1` HTTP 测试服务，克隆仓库后即可离线直接运行：
+## 核心零依赖示例（`examples/*`）
 
-| # | 示例名称 | 场景与核心 API | 运行命令 | 源码链接 |
-| :--- | :--- | :--- | :--- | :--- |
-| 1 | **`air_spider`** | 最小单机 `AirSpider`、`SeedURLs`、`ExtractLinks`、`Response.JSON[T]`、`WithMemoryDedup`、`RateRule`、`JSONLPipeline` | `go run ./examples/air_spider` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/air_spider/main.go) |
-| 2 | **`standalone_client`** | Requests 风格 `anansi.Client`、`SafeDialer`、`IdentityMiddleware`、`BreakerMiddleware`、`SoftBlock` WAF 分类与 `SessionPool` 淘汰 | `go run ./examples/standalone_client` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go) |
-| 3 | **`control_plane_pipeline`** | 控制面 `BatchCoordinator` + `TaskCoordinator` 泵送 `SeedTask` 至数据面 `Engine`，双写 `CSVPipeline` + `JSONLPipeline` | `go run ./examples/control_plane_pipeline` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go) |
-| 4 | **`pagination_meta`** | 分类 → 分页列表 → 详情多级抓取，演示强类型 `MetaKey[T]`（`SetMeta[T]`/`Meta[T]`）、`BodyStream` + `FSBlobStore` 与 `ExceptionHandler`/`FailedHandler` | `go run ./examples/pagination_meta` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/pagination_meta/main.go) |
-| 5 | **`resumable_checkpoint`** | 两轮断点续爬：集成 `WithCheckpointDir`、`WithMemoryBloomDedup`、`WithMaxDepth`、`WithDepthPriority`、`WithCrawlBudget` 与按需 `WithRobotsGuard` | `go run ./examples/resumable_checkpoint` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/resumable_checkpoint/main.go) |
-| 6 | **`delta_sitemap`** | 增量抓取：组合 `SeedSitemap`/`SeedRSS`、`ConditionalFetchMiddleware`（`ETag`/`Last-Modified` → `304`）、`DeltaPipeline` 与 `MemoryFreshnessStore` | `go run ./examples/delta_sitemap` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/delta_sitemap/main.go) |
-| 7 | **`softblock_ops`** | 反爬与 Day-2 运维：`SoftBlock` + `SessionPool` + `HostBreaker`、`HealthMonitor` + `RateLimitedNotifier`、动态 `Engine.Pause`/`Resume` 与只读 `NewAdminHandler`（`/metrics`） | `go run ./examples/softblock_ops` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/softblock_ops/main.go) |
+所有核心示例**仅依赖 Go 1.27 标准库**，并在进程内自动启动本地 `127.0.0.1` HTTP 服务，克隆仓库后即可离线运行：
+
+| 示例 | 场景与核心 API | 运行命令 |
+| :--- | :--- | :--- |
+| [**`air_spider` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/air_spider/main.go) | 最小单机 `AirSpider`、`SeedURLs`、`ExtractLinks`、`Response.JSON[T]`、`WithMemoryDedup`、`RateRule`、`JSONLPipeline` | `go run ./examples/air_spider` |
+| [**`standalone_client` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go) | Requests 风格 `anansi.Client`、`SafeDialer`、`IdentityMiddleware`、`BreakerMiddleware`、`SoftBlock` 分类与 `SessionPool` 淘汰 | `go run ./examples/standalone_client` |
+| [**`control_plane_pipeline` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go) | 控制面 `BatchCoordinator` + `TaskCoordinator` 泵送 `SeedTask` 至数据面 `Engine`，双写 `CSVPipeline` + `JSONLPipeline` | `go run ./examples/control_plane_pipeline` |
+| [**`pagination_meta` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/pagination_meta/main.go) | 分类 → 分页列表 → 详情多级抓取，演示强类型 `MetaKey[T]`、`BodyStream` + `FSBlobStore` 与 `ExceptionHandler`/`FailedHandler` | `go run ./examples/pagination_meta` |
+| [**`resumable_checkpoint` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/resumable_checkpoint/main.go) | 两轮断点续爬：集成 `WithCheckpointDir`、`WithMemoryBloomDedup`、`WithMaxDepth`、`WithDepthPriority`、`WithCrawlBudget` 与按需 `WithRobotsGuard` | `go run ./examples/resumable_checkpoint` |
+| [**`delta_sitemap` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/delta_sitemap/main.go) | 增量抓取：组合 `SeedSitemap`/`SeedRSS`、`ConditionalFetchMiddleware`（`ETag`/`Last-Modified` → `304`）、`DeltaPipeline` 与 `MemoryFreshnessStore` | `go run ./examples/delta_sitemap` |
+| [**`softblock_ops` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/softblock_ops/main.go) | 反爬与 Day-2 运维：`SoftBlock` + `SessionPool` + `HostBreaker`、`HealthMonitor` + `RateLimitedNotifier`、`Engine.Pause`/`Resume` 与只读 `NewAdminHandler` | `go run ./examples/softblock_ops` |
 
 ## 扩展子模块示例（`examples/ext/*`）
 
-扩展模块示例位于独立的 Go 模块（`examples/ext/go.mod`，不纳入根目录 `go.work`），以严格保持根模块 `go.mod` 的零外部依赖约束（ADR-01）。请在 `examples/ext` 目录内配合 `GOWORK=off` 运行（或使用 `GOWORK=off go -C examples/ext run ./<name>`）：
+扩展模块示例位于独立模块（`examples/ext/go.mod`，不纳入根目录 `go.work`），以严格保持根模块零外部依赖（ADR-01）：
 
-| # | 示例名称 | 扩展模块与核心能力 | 前置条件 | 运行命令 | 源码链接 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 8 | **`ext/selector_markdown`** | `ext/selector`：多字符集（GBK/UTF-8）CSS、XPath、JSONPath、正则、JSON-LD、`MetaMap` 与面向 LLM 的 GFM `Markdown` 提取 | 无（内置本地服务） | `(cd examples/ext && GOWORK=off go run ./selector_markdown)` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/selector_markdown/main.go) |
-| 9 | **`ext/tls_fingerprint`** | `ext/tls`：Chrome/Firefox/Safari TLS 与 HTTP/2 指纹模拟、`FallbackDownloader`（`IsTLSHandshakeError`）、`SafeDialer` 与 `SessionEvictor` | 无（内置本地 TLS 服务） | `(cd examples/ext && GOWORK=off go run ./tls_fingerprint)` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/tls_fingerprint/main.go) |
-| 10 | **`ext/rod_spa`** | `ext/rod`：池化无头 Chromium、`RenderSpec` 滚动/点击动作、`StorageState` 登录态复用、XHR 捕获、PNG 截图与本地 `SafeDialer` SSRF 防护代理 | 本机已安装 Chromium / Chrome | `(cd examples/ext && GOWORK=off go run ./rod_spa)` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/rod_spa/main.go) |
-| 11 | **`ext/distributed_redis`** | `ext/redis`：分片 Mercator `Frontier`、双模式 `BloomFilter`（`BloomAuto`）、GCRA + TTL 槽 `RateLimiter`、`ProxyPool`、`AccountPool` 与 `StreamPipeline` | Redis（`-redis`，默认 `127.0.0.1:6379`） | `(cd examples/ext && GOWORK=off go run ./distributed_redis -redis 127.0.0.1:6379)` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/distributed_redis/main.go) |
-| 12 | **`ext/sql_mongo_pipelines`** | `ext/sql` 与 `ext/mongo`：PostgreSQL `UNNEST` Upsert、MySQL 分块 Upsert 与 MongoDB v2 `BulkWrite` Upsert 管线（不变量 5） | Postgres / MySQL / MongoDB（`-backend` 与 `-dsn`） | `(cd examples/ext && GOWORK=off go run ./sql_mongo_pipelines -backend postgres -dsn "...")` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/sql_mongo_pipelines/main.go) |
+| 示例 | 核心能力 | 前置条件 | 运行命令 |
+| :--- | :--- | :--- | :--- |
+| [**`selector_markdown` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/selector_markdown/main.go) | `ext/selector`：多字符集（GBK/UTF-8）CSS、XPath、JSONPath、正则、JSON-LD、`MetaMap` 与 GFM `Markdown` | 无（内置本地服务） | `(cd examples/ext && GOWORK=off go run ./selector_markdown)` |
+| [**`tls_fingerprint` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/tls_fingerprint/main.go) | `ext/tls`：Chrome/Firefox/Safari TLS 与 HTTP/2 画像、`FallbackDownloader`、`SafeDialer`、`SessionEvictor` | 无（内置本地 TLS 服务） | `(cd examples/ext && GOWORK=off go run ./tls_fingerprint)` |
+| [**`rod_spa` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/rod_spa/main.go) | `ext/rod`：池化无头 Chromium、`RenderSpec` 动作、`StorageState` 登录态复用、XHR 捕获、PNG 截图与 SSRF 代理 | 本机已安装 Chromium / Chrome | `(cd examples/ext && GOWORK=off go run ./rod_spa)` |
+| [**`distributed_redis` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/distributed_redis/main.go) | `ext/redis`：分片 Mercator `Frontier`、`BloomAuto`、GCRA + TTL 槽 `RateLimiter`、`ProxyPool`、`AccountPool`、`StreamPipeline` | Redis（`-redis`，默认 `127.0.0.1:6379`） | `(cd examples/ext && GOWORK=off go run ./distributed_redis -redis 127.0.0.1:6379)` |
+| [**`sql_mongo_pipelines` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/sql_mongo_pipelines/main.go) | `ext/sql` 与 `ext/mongo`：Postgres `UNNEST` Upsert、MySQL 分块 Upsert、MongoDB v2 `BulkWrite` Upsert（不变量 5） | Postgres / MySQL / Mongo（`-backend`、`-dsn`） | `(cd examples/ext && GOWORK=off go run ./sql_mongo_pipelines -backend postgres -dsn "...")` |
 
-> `examples/ext` 刻意不纳入根目录 `go.work`，以确保根模块始终保持零依赖。运行扩展示例时请始终在 `examples/ext` 目录内附加 `GOWORK=off`（或执行 `GOWORK=off go -C examples/ext run ./<name>`）；为 `sql_mongo_pipelines` 传入 `-help` 可查看 `postgres` / `mysql` / `mongo` 参数用法。
+> [!TIP]
+> 运行 `examples/ext/*` 时请在 `examples/ext` 目录内附加 `GOWORK=off`（或执行 `GOWORK=off go -C examples/ext run ./<name>`）。传入 `-help` 可查看 `sql_mongo_pipelines` 的 `postgres` / `mysql` / `mongo` 参数。
 
 ## 按场景速查指南
 
-根据你的业务目标，直达对应的实战示例与深度指南：
-
 | 业务需求 | 对应示例 | 深度指南 |
 | :--- | :--- | :--- |
-| 首个爬虫、POST JSON/表单提交、自定义请求头 | `air_spider`、`standalone_client` | [快速上手](quickstart.md) · [独立 HTTP 客户端](client.md) |
-| 多级翻页、`MetaKey[T]`、`BodyStream` 流式读取、错误钩子 | `pagination_meta` | [Request、Response 与路由](request-response.md) |
-| 断点续爬检查点、Bloom/Expire 去重、抓取预算、按需 `robots.txt` | `resumable_checkpoint` | [去重、检查点与抓取预算](dedup-checkpoint.md) |
-| 软封禁检测、会话池、代理池、账号池、TLS 指纹模拟 | `standalone_client`、`softblock_ops`、`ext/tls_fingerprint` | [软封禁、会话与 TLS 指纹](anti-bot-sessions.md) · [限速、代理池与账号池](rate-limit-egress.md) |
-| 无头 Chromium SPA 登录复用、XHR 捕获、截图与 SSRF 防护 | `ext/rod_spa` | [无头浏览器（`ext/rod`）](browser-rod.md) |
-| CSS/XPath/JSON-LD/Markdown 解析、Sitemap 与 `DeltaPipeline` 增量 | `delta_sitemap`、`ext/selector_markdown` | [解析、Selector 与订阅源](selector-parsing.md) · [管线、增量与 Blob 存储](pipelines-storage.md) |
-| 分布式 Redis 集群、SQL/Mongo 管线与控制面调度 | `control_plane_pipeline`、`ext/distributed_redis`、`ext/sql_mongo_pipelines` | [AirSpider、Engine 与协调器](spiders.md) · [生产级实践示例](../recipes.md) |
+| 首个爬虫、POST JSON/表单提交、自定义请求头 | `air_spider`、`standalone_client` | [快速上手](quickstart.md) · [独立客户端](client.md) |
+| 多级翻页、`MetaKey[T]`、`BodyStream` 流式读取、错误钩子 | `pagination_meta` | [请求与路由](request-response.md) |
+| 断点续爬检查点、Bloom/Expire 去重、抓取预算、按需 `robots.txt` | `resumable_checkpoint` | [去重与检查点](dedup-checkpoint.md) |
+| 软封禁检测、会话池、代理池、账号池、TLS 指纹模拟 | `standalone_client`、`softblock_ops`、`tls_fingerprint` | [反爬、会话与 TLS](anti-bot-sessions.md) · [限速与出口调度](rate-limit-egress.md) |
+| 纯 Go JS 沙箱与无头 Chromium SPA 渲染 | `rod_spa` | [JS 与无头浏览器](browser-rod.md) |
+| CSS/XPath/JSON-LD/Markdown、Sitemap 与增量 `DeltaPipeline` | `delta_sitemap`、`selector_markdown` | [选择器与 Feed](selector-parsing.md) · [管线、增量与 Blob](pipelines-storage.md) |
+| 分布式 Redis 集群、SQL/Mongo 管线与控制面调度 | `control_plane_pipeline`、`distributed_redis`、`sql_mongo_pipelines` | [爬虫与运行模式](spiders.md) · [模块与 SPI 速查](../recipes.md) |
 | 暂停/恢复、`/metrics` 运维端点、VCR 离线单测与 CLI 重放 | `softblock_ops` | [运维、CLI 与测试](ops-testing.md) |
 
-## 可直接复制运行的自包含模板
+## 自包含单文件模板（`main.go`）
 
-想把单文件保存为 `main.go` 后直接 `go run main.go` 体验？下面这个自包含示例会在进程内启动本地 HTTP 服务，使用 Ack 后去重与限速抓取 JSON 接口，并打印写入的 JSONL 结果：
+将下方单文件保存为 `main.go` 并执行 `go run main.go`，它会在进程内启动本地 HTTP 服务，使用 Ack 后去重与 GCRA 限速抓取 JSON 接口，并打印写入的 JSONL 记录：
+
+<details class="anansi-fold">
+<summary>展开完整自包含模板（<code>main.go</code>，111 行）</summary>
 
 ```go
 package main
@@ -163,8 +167,10 @@ func main() {
 }
 ```
 
+</details>
+
 ## 下一步
 
-- 了解安装、POST JSON/表单提交与自定义请求头：[快速上手](quickstart.md)
-- 查看生产级多模块配置与 CLI 命令：[生产级实践示例](../recipes.md)
-- 深入 SPI 契约与六大系统不变量：[架构设计 v5](../architecture.md)
+- [快速上手](quickstart.md) — 安装 Go 1.27+ 并运行你的第一个 `AirSpider`
+- [模块与 SPI 速查](../recipes.md) — 全部 8 个模块、SPI 后端矩阵、哨兵错误与测试命令
+- [架构设计 v5](../architecture.md) — 深入了解 ADR 与六大系统不变量

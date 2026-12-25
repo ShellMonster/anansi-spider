@@ -1,8 +1,10 @@
 # Ops, CLI & Testing
 
+**Modules:** `anansi`, `cmd/anansi`, `testkit` · **GoDoc:** [testkit](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/testkit)
+
 Anansi Spider ships built-in Day-2 runtime controls, lock-free latency observability, a read-only Admin HTTP server, a DLQ/checkpoint/VCR CLI, deterministic conformance/VCR test suites, and a chaos soak harness.
 
-## Pause/Resume, `HealthMonitor` & Read-Only Admin HTTP (`/metrics`)
+## Pause/Resume, Health & Admin HTTP
 
 - **Live flow control**: `eng.Pause()` suspends `Frontier.PopBatch` while in-flight downloads, parses, item flushes, and acks drain cleanly; `eng.Resume()` wakes workers and resets `HealthMonitor` stagnation tracking; `eng.Paused()` reports state.
 - **Lock-free latency histograms**: `eng.Stats()` returns a `StatsSnapshot` containing download/item/DLQ counters plus a zero-allocation 32-bucket logarithmic latency histogram (`DownloadLatencyP50`, `DownloadLatencyP95`, `DownloadLatencyP99`, `LatencyBuckets`).
@@ -92,7 +94,7 @@ curl -H "Authorization: Bearer $ANANSI_ADMIN_TOKEN" http://127.0.0.1:9090/metric
 curl -H "Authorization: Bearer $ANANSI_ADMIN_TOKEN" http://127.0.0.1:9090/stats
 ```
 
-## CLI (`cmd/anansi`) Operational Workflow
+## CLI (`cmd/anansi`) Workflow
 
 Use `cmd/anansi` to inspect dead-letter streams, disk checkpoints, or VCR cassettes (with automatic `RedactURL` scrubbing) and safely replay failed requests during incident recovery:
 
@@ -100,14 +102,14 @@ Use `cmd/anansi` to inspect dead-letter streams, disk checkpoints, or VCR casset
 # 0. Verify CLI version and Go runtime
 go run ./cmd/anansi version
 
-# 1. Inspect a DLQ file, disk checkpoint, or testkit VCR cassette (URL-redacted summary & samples)
+# 1. Inspect a DLQ file, disk checkpoint, or testkit VCR cassette
 go run ./cmd/anansi inspect -file ./deadletters.jsonl -kind dlq -limit 10
 go run ./cmd/anansi inspect -file ./checkpoints/checkpoint.json -kind checkpoint -limit 10
 
-# 2. Dry-run validate & deduplicate by canonical fp1: fingerprint before executing anything
+# 2. Dry-run validate & deduplicate by canonical fp1: fingerprint
 go run ./cmd/anansi replay -input ./deadletters.jsonl -validate-only
 
-# 3. Filter to one spider, assign fresh UUIDv7 IDs, and export a normalized WireEnvelope replay batch
+# 3. Filter to one spider, assign fresh UUIDv7 IDs, and export a WireEnvelope batch
 go run ./cmd/anansi replay \
   -input ./deadletters.jsonl \
   -spider catalog \
@@ -116,7 +118,7 @@ go run ./cmd/anansi replay \
   -wire \
   -output ./replay.wire.jsonl
 
-# 4. Execute validated replay requests through AirSpider with bounded concurrency and timeout
+# 4. Execute validated replay requests through AirSpider
 go run ./cmd/anansi replay \
   -input ./replay.wire.jsonl \
   -execute \
@@ -126,15 +128,14 @@ go run ./cmd/anansi replay \
   -log-level info
 ```
 
-## Deterministic Testing, VCR Cassettes & Chaos Soak
+## Testing, VCR & Chaos Soak
 
 - **Conformance suites (`testkit`)**: Validate custom SPI backends against `RunFrontierConformance`, `RunFilterConformance`, `RunRateLimiterConformance`, `RunProxyPoolConformance`, `RunAccountPoolConformance`, `RunDownloaderSecurityConformance`, `RunPipelineConformance`, `RunTaskStoreConformance`, and `RunBatchStoreConformance`.
 - **Chaos & fault injection (`testkit`)**: `NewChaosServer(t)`, `FaultyFrontier`, `FaultyDownloader`, `FaultyFilter`, `FaultyPipeline`, and `AssertNoGoroutineLeak`.
-- **SSOT-scrubbed VCR cassettes (`testkit.OpenCassette`)**: Record and replay deterministic offline tests keyed by `fp1:` fingerprint (`VCRReplayOnly`, `VCRRecord`, `VCRRecordMissing`), automatically redacting URL credentials and sensitive auth headers.
+- **SSOT-scrubbed VCR cassettes (`testkit.OpenCassette`)**: Record once with `VCRRecord` / `VCRRecordMissing`, then run CI strictly offline with `testkit.VCRReplayOnly` (any unexpected URL fails closed with `testkit.ErrVCRMiss`).
 
-### Complete `testkit` VCR Record/Replay Unit Test (`OpenCassette` + `VCRReplayOnly`)
-
-Record fixtures once (via `VCRRecord` / `VCRRecordMissing`), then run CI strictly offline with `testkit.VCRReplayOnly` so any unexpected URL fails closed with `testkit.ErrVCRMiss`, while `testkit.AssertNoGoroutineLeak` verifies zero leaked workers:
+<details class="anansi-fold">
+<summary>Expand full <code>testkit</code> VCR record/replay unit test (130 lines)</summary>
 
 ```go
 package main
@@ -269,24 +270,26 @@ func TestCatalogSpiderVCRRecordAndReplay(t *testing.T) {
 }
 ```
 
-### Running Unit, Soak & Integration Suites
+</details>
+
+### Running Unit & Soak Suites
 
 ```bash
-# Root + all 6 ext/* modules (includes AST arch_guard_test.go)
+# Root + all 7 ext/* modules (includes AST arch_guard_test.go)
 go vet ./... && go test -race -count=1 ./...
-for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
   (cd "$mod" && go vet ./... && go test -race -count=1 ./...)
 done
 
 # Chaos soak harness (429/WAF/slow-drip/reset/redirect/gzip + goroutine/heap/FD bounds)
 (cd benchmarks && GOWORK=off go run ./soak -duration 10s -concurrency 8)
-
-# Integration suites (//go:build integration)
-(cd ext/redis && go test -race -tags=integration -count=1 ./...)
-(cd ext/sql   && go test -race -tags=integration -count=1 ./...) # ANANSI_TEST_PG_DSN / ANANSI_TEST_MYSQL_DSN
-(cd ext/mongo && go test -race -tags=integration -count=1 ./...) # ANANSI_TEST_MONGO_URI
-(cd ext/rod   && go test -race -tags=integration -count=1 ./...) # local Chromium/Chrome
-(cd ext/tls   && go test -race -tags=integration -count=1 ./...) # live TLS fingerprint check
 ```
 
-See [Production Recipes](../recipes.md) for `GOWORK=off` and release tag verification commands.
+> [!TIP]
+> For standalone `GOWORK=off` checks, `./scripts/verify_release_tags.sh`, and the full `//go:build integration` command matrix, see [Modules & SPI Reference](../recipes.md).
+
+## Next Steps
+
+- [Modules & SPI Reference](../recipes.md) — Complete 8-module catalog, sentinel errors, and integration suites
+- [Architecture v5](../architecture.md) — Six System Invariants and AST architecture guard rules
+- [FAQ & Troubleshooting](faq.md) — Common runtime errors and local preview setup

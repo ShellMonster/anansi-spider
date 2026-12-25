@@ -1,28 +1,48 @@
 # 快速上手
 
-使用 <strong>Go 1.27+</strong>，两分钟内运行你的第一个 Anansi Spider 爬虫。
+**模块：** `github.com/ShellMonster/anansi-spider/anansi` · **GoDoc：** [pkg.go.dev](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
+
+使用 **Go 1.27+**，两分钟内运行你的第一个 Anansi Spider 爬虫。
+
+> [!IMPORTANT]
+> **需要 Go 1.27+**（使用标准库 `encoding/json/v2`、`uuid.NewV7()` 与泛型方法）。**`robots.txt` 默认严格关闭**——除非显式传入 `anansi.WithRobotsGuard(...)`，否则框架不会发送任何 `/robots.txt` 请求。
 
 ## 安装
 
-核心包 `package anansi`（`github.com/ShellMonster/anansi-spider/anansi`）保持**零外部依赖**，按需引入独立的 `ext/*` 扩展子模块即可：
+核心包 `package anansi` 保持**零外部依赖**，按需安装独立的 `ext/*` 扩展子模块即可：
 
 ```bash
 # 核心运行时（纯 Go 1.27 标准库）
 go get github.com/ShellMonster/anansi-spider
 
-# 可选扩展子模块
-go get github.com/ShellMonster/anansi-spider/ext/redis     # 分布式 Frontier、Bloom、限速器、代理/账号池
-go get github.com/ShellMonster/anansi-spider/ext/sql       # PostgreSQL (pgx/v5) 与 MySQL 管线 + 控制面存储
-go get github.com/ShellMonster/anansi-spider/ext/mongo     # MongoDB v2 分块 BulkWrite 管线
-go get github.com/ShellMonster/anansi-spider/ext/tls       # 浏览器 TLS/HTTP2/HTTP3 指纹模拟
-go get github.com/ShellMonster/anansi-spider/ext/rod       # 池化无头 Chromium 渲染下载器
-go get github.com/ShellMonster/anansi-spider/ext/selector  # 多字符集 CSS、XPath、JSON、正则、JSON-LD、Markdown
-go get github.com/ShellMonster/anansi-spider/ext/js        # 纯 Go 零 CGO 沙箱 JS 执行器（sobek）
+# 分布式 Frontier、Bloom、限速器与代理/账号池
+go get github.com/ShellMonster/anansi-spider/ext/redis
+
+# PostgreSQL (pgx/v5) 与 MySQL 管线及控制面存储
+go get github.com/ShellMonster/anansi-spider/ext/sql
+
+# MongoDB v2 分块 BulkWrite 管线
+go get github.com/ShellMonster/anansi-spider/ext/mongo
+
+# 浏览器 TLS / HTTP/2 / HTTP/3 指纹模拟
+go get github.com/ShellMonster/anansi-spider/ext/tls
+
+# 池化无头 Chromium 渲染下载器
+go get github.com/ShellMonster/anansi-spider/ext/rod
+
+# 多字符集 CSS、XPath、JSON、正则、JSON-LD 与 Markdown
+go get github.com/ShellMonster/anansi-spider/ext/selector
+
+# 纯 Go 零 CGO 沙箱 JS 执行器（sobek）
+go get github.com/ShellMonster/anansi-spider/ext/js
 ```
+
+> [!NOTE]
+> 所有 `ext/*` 子模块均与根模块保持同步版本打标（如 `v0.1.0` 与 `ext/<name>/v0.1.0`）。完整模块能力矩阵见 [模块与 SPI 速查](../recipes.md)。
 
 ## 最小 `AirSpider` 示例
 
-实现 `anansi.Spider` 接口（`Name`、`Seed`、`Register`），定义实现 `TableNamer` 的结构化数据模型，并通过 `anansi.NewAirSpider` 启动：
+实现 `anansi.Spider`（`Name`、`Seed`、`Register`），定义实现 `TableNamer` 的数据模型，并通过 `anansi.NewAirSpider` 启动：
 
 ```go
 package main
@@ -103,12 +123,11 @@ func main() {
 ### 需要了解的关键默认行为
 
 - **Ack 后去重**：历史去重按需启用（`WithMemoryDedup()`、`WithMemoryBloomDedup(...)` 或 `WithFilter(...)`），且严格在 `Frontier.AckBatch` **成功之后**才写入 `Filter`（不变量 4）。
-- **`robots.txt` 默认关闭**：除非显式传入 `anansi.WithRobotsGuard(...)`，否则框架不会发送任何 `/robots.txt` 请求。
-- **两阶段优雅关停**：取消 `ctx` 或调用 `eng.Stop()` 会立即停止拉取新请求，并在 `ShutdownTimeout` 窗口内等待在途解析、数据刷盘与 Ack 安全收尾。
+- **两阶段优雅关停**：取消 `ctx` 或调用 `eng.Stop()` 会立即停止拉取新请求，并在 `ShutdownTimeout` 窗口内安全排空在途解析、刷盘与 Ack（不变量 6）。
 
-## POST JSON / 表单提交与强类型 `Response.JSON[T]`
+## POST JSON 与 `Response.JSON[T]`
 
-真实业务接口通常需要 `POST` JSON 请求体、URL 编码表单、自定义请求头以及按请求配置的超时与重试预算。`anansi.NewRequest` 支持 `WithMethod`、`WithBody`、`WithHeader`/`WithHeaders`、`WithTimeout` 与 `WithMaxRetries`，并可通过 `resp.JSON[T]()` 借助 Go 1.27 `encoding/json/v2` 直接解码结构化响应：
+通过 `WithMethod`、`WithHeader`、`WithBody` 与 `WithTimeout` 构造 `POST` 请求，并用 `resp.JSON[T]()` 解码结构化响应（独立调用可直接使用 `client.PostJSON` / `client.PostForm`）：
 
 ```go
 package main
@@ -116,106 +135,41 @@ package main
 import (
 	"context"
 	json "encoding/json/v2"
-	"iter"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/ShellMonster/anansi-spider/anansi"
 )
 
-type SearchHit struct {
-	SKU   string  `anansi:"sku,unique"`
-	Title string  `anansi:"title,update"`
-	Price float64 `anansi:"price,update"`
+type apiResp struct {
+	OK    bool   `json:"ok"`
+	Token string `json:"token"`
 }
 
-func (SearchHit) TableName() string { return "search_hits" }
-
-type searchAPIResp struct {
-	Items []struct {
-		SKU   string  `json:"sku"`
-		Title string  `json:"title"`
-		Price float64 `json:"price"`
-	} `json:"items"`
-}
-
-type SearchSpider struct {
-	apiToken string
-}
-
-func (SearchSpider) Name() string { return "search-api" }
-
-func (s SearchSpider) Seed(_ context.Context) iter.Seq2[*anansi.Request, error] {
-	jsonBody, err := json.Marshal(map[string]any{
-		"query": "mechanical keyboard",
-		"page":  1,
-		"limit": 20,
-	}, anansi.JSONMarshalOptions())
+func newSearchPostRequest(apiToken string) (*anansi.Request, error) {
+	body, err := json.Marshal(map[string]any{"query": "anansi", "page": 1}, anansi.JSONMarshalOptions())
 	if err != nil {
-		return func(yield func(*anansi.Request, error) bool) {
-			yield(nil, err)
-		}
+		return nil, err
 	}
-
-	headers := http.Header{
-		"Content-Type":    []string{"application/json"},
-		"Accept":          []string{"application/json"},
-		"X-Client-Locale": []string{"en-US"},
-	}
-
-	jsonReq := anansi.NewRequest(
+	return anansi.NewRequest(
 		"https://api.example.com/v1/search",
 		anansi.WithMethod(http.MethodPost),
-		anansi.WithHeaders(headers),
-		anansi.WithHeader("Authorization", "Bearer "+s.apiToken),
-		anansi.WithBody(jsonBody),
+		anansi.WithHeader("Content-Type", "application/json"),
+		anansi.WithHeader("Authorization", "Bearer "+apiToken),
+		anansi.WithBody(body),
 		anansi.WithTimeout(12*time.Second),
-		anansi.WithMaxRetries(3),
 		anansi.WithHandler("search_json"),
-	)
-
-	form := url.Values{
-		"category": []string{"accessories"},
-		"sort":     []string{"newest"},
-	}
-	formReq := anansi.NewRequest(
-		"https://api.example.com/v1/filter",
-		anansi.WithMethod(http.MethodPost),
-		anansi.WithHeader("Content-Type", "application/x-www-form-urlencoded"),
-		anansi.WithBody([]byte(form.Encode())),
-		anansi.WithTimeout(10*time.Second),
-		anansi.WithMaxRetries(2),
-		anansi.WithHandler("search_json"),
-	)
-
-	return anansi.SeedRequests(jsonReq, formReq)
+	), nil
 }
 
-func (SearchSpider) Register(r *anansi.Router) {
-	r.Handle("search_json", func(_ context.Context, scope *anansi.Scope, resp *anansi.Response) error {
-		resp.SetMaxJSONBytes(4 << 20)
-		payload, err := resp.JSON[searchAPIResp]()
-		if err != nil {
-			return err
-		}
-		for _, item := range payload.Items {
-			if err := scope.EmitItem[SearchHit](SearchHit{
-				SKU:   item.SKU,
-				Title: item.Title,
-				Price: item.Price,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+func decodeAPIResp(_ context.Context, resp *anansi.Response) (apiResp, error) {
+	resp.SetMaxJSONBytes(4 << 20)
+	return resp.JSON[apiResp]()
 }
 ```
 
-### 使用 `anansi.Client` 快速发起 POST JSON 与表单请求
-
-在爬虫循环之外发起一次性接口调用时，`anansi.Client` 提供便捷方法（`PostJSON`、`PostForm`）以及按次生效的 `CallHeader`、`CallTimeout` 选项：
+<details class="anansi-fold">
+<summary>展开独立 <code>anansi.Client</code> 的 PostJSON 与 PostForm 完整示例</summary>
 
 ```go
 package main
@@ -229,7 +183,7 @@ import (
 	"github.com/ShellMonster/anansi-spider/anansi"
 )
 
-type apiResult struct {
+type sessionResult struct {
 	OK    bool   `json:"ok"`
 	Token string `json:"token"`
 }
@@ -244,7 +198,6 @@ func submitForms(ctx context.Context) error {
 	}
 	defer client.Close()
 
-	// 1. 提交 JSON 请求体并设置自定义请求头与单次超时
 	resp, err := client.PostJSON(
 		ctx,
 		"https://api.example.com/v1/session",
@@ -255,13 +208,12 @@ func submitForms(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	res, err := resp.JSON[apiResult]()
+	res, err := resp.JSON[sessionResult]()
 	_ = resp.Close()
 	if err != nil {
 		return err
 	}
 
-	// 2. 提交 application/x-www-form-urlencoded 表单请求体
 	form := url.Values{"token": []string{res.Token}, "action": []string{"refresh"}}
 	formResp, err := client.PostForm(ctx, "https://api.example.com/v1/refresh", form)
 	if err != nil {
@@ -274,26 +226,27 @@ func submitForms(ctx context.Context) error {
 }
 ```
 
+</details>
+
+更多泛型 `MetaKey[T]` 多级翻页见 [请求与路由](request-response.md)，完整独立客户端栈见 [独立客户端](client.md) 及 [`examples/standalone_client`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go)。
+
 ## 运行内置自包含示例
 
-仓库内置 **12 个可直接运行的实战示例**，涵盖 `examples/*`（7 个零外部依赖、自带本地测试服务的示例）与 `examples/ext/*`（5 个扩展模块示例）：
+仓库内置 **12 个可直接运行的实战示例**，涵盖零依赖 `examples/*`（7 个自带本地服务的示例）与 `examples/ext/*`（5 个扩展模块示例）：
 
 ```bash
-# 单机 AirSpider 并将列式结果写入 JSONL
+# 单机 AirSpider 并输出列式 JSONL
 go run ./examples/air_spider
 
-# 独立 anansi.Client（集成 SafeDialer、IdentityMiddleware、SoftBlock 与 SessionPool）
+# 独立 Client（SafeDialer、IdentityMiddleware 与 SoftBlock）
 go run ./examples/standalone_client
 
-# 控制面 BatchCoordinator + 数据面 Engine（同时输出 CSV 与 JSONL）
+# 控制面 BatchCoordinator + 数据面 Engine
 go run ./examples/control_plane_pipeline
 ```
 
-全部 12 个示例的运行命令与源码索引见 [实战示例总览](examples.md)，或直接浏览 [`examples/`](https://github.com/ShellMonster/anansi-spider/tree/main/examples)。
-
 ## 下一步
 
-- 浏览全部 12 个核心与扩展模块可运行示例：[实战示例总览](examples.md)
-- 从单机平滑扩展至分布式集群：[AirSpider、Engine 与协调器](spiders.md)
-- 掌握泛型元数据、流式响应体与 `Scope`：[Request、Response 与路由](request-response.md)
-- 在爬虫循环之外复用下载器栈：[独立 HTTP 客户端](client.md)
+- [示例与食谱](examples.md) — 浏览全部 12 个可运行示例与单文件自包含模板
+- [爬虫与运行模式](spiders.md) — 从 `AirSpider` 平滑扩展至分布式 Redis `Engine` 与 SQL 协调器
+- [请求与路由](request-response.md) — 掌握强类型 `MetaKey[T]`、`BodyStream`、`Scope` 与错误钩子

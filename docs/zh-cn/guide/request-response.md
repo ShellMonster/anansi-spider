@@ -1,14 +1,27 @@
-# Request、Response 与路由
+# 请求与路由
+
+**模块：** `github.com/ShellMonster/anansi-spider/anansi` · **GoDoc：** [pkg.go.dev](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
 Anansi Spider 采用 Go 1.27 泛型方法、拉取式 `iter.Seq2` 种子迭代器、标准 `net/http.Header`，以及显式传入 `ctx` 与 `*anansi.Scope` 参数（严禁在结构体中保存 `context.Context`——ADR-05）。
 
-## 构造请求与类型安全元数据
+## 构造请求与选项
 
-`anansi.NewRequest` 会为每条请求分配按时间有序的 RFC 9562 `uuid.NewV7()` ID，并支持函数式选项（`WithID`、`WithMethod`、`WithHandler`、`WithPriority`、`WithBucketKey`、`WithHeader`、`WithHeaders`、`WithBody`、`WithBodyMode`、`WithFilterRepeat`、`WithMaxRetries`、`WithTimeout`、`WithRender`）。
+`anansi.NewRequest` 分配按时间有序的 RFC 9562 `uuid.NewV7()` ID，并通过函数式 `RequestOption` 配置请求：
 
-- **优先级（Priority）**：数值越小越优先执行（例如 `0` 优先于 `10`）。
-- **类型安全 `MetaKey[T]`**：经由 `WireEnvelope` JSON 编解码往返于本地检查点与 Redis `Frontier`，全程保持强类型安全。
-- **规范化指纹（`fp1:`）**：`req.Fingerprint()` 计算 `"fp1:" + sha256(method + canonicalURL + sha256(body))`（规范化小写协议与主机名、剥离默认端口与 Fragment、排序 Query 参数），对干净的 HTTP(S) URL 走零分配快路径。
+| 选项 | 默认值 | 行为说明 |
+| :--- | :--- | :--- |
+| `WithMethod(m)` | `"GET"` | 设置 HTTP 请求方法（`GET`、`POST`、`HEAD` 等） |
+| `WithHandler(id)` | `""` | 指定响应分发的目标 `*anansi.Router` 处理器名称 |
+| `WithPriority(p)` | `0` | 调度优先级——数值越小越先执行（`-10` 优先于 `0`） |
+| `WithBucketKey(k)` | 派生主机名 | 覆盖 Mercator `Frontier` 与限速器的分桶键 |
+| `WithHeader` / `WithHeaders` | `nil` | 设置单个请求头，或使用防御性克隆替换整个 `http.Header` |
+| `WithBody(b)` | `nil` | 附加不可变请求体字节切片 |
+| `WithBodyMode(mode)` | `BodyBuffer` | 选择整包内存缓冲 `resp.Body` 或 O(1) 内存流式 `anansi.BodyStream` |
+| `WithFilterRepeat(bool)` | `true` | 控制该请求是否参与活跃队列与历史 `Filter` 去重 |
+| `WithMaxRetries(n)` | 引擎默认 | 覆盖单条请求的最大重试次数 |
+| `WithTimeout(d)` | 引擎默认 | 覆盖单次下载尝试的超时时间 |
+| `WithRender` / `WithRenderWait` | `false` / `0` | 路由至 `RenderDownloader` 渲染，可选配置导航后等待时长 |
+| `WithID` / `WithRootTaskID` | UUIDv7 / `""` | 指定确定性请求 ID，或关联控制面 `SeedTask` |
 
 ```go
 package main
@@ -39,9 +52,12 @@ func buildSeedRequests(_ context.Context) iter.Seq2[*anansi.Request, error] {
 
 如果只是普通 URL 列表，直接使用 `anansi.SeedURLs(urls, anansi.WithHandler("list"))` 即可。
 
-## 使用强类型 `SetMeta[T]` / `Meta[T]` 实现多级翻页
+## 多级翻页与 `MetaKey[T]`
 
-结合结构体类型与 `anansi.NewMetaKey[T]`，可在 `category -> list -> detail` 多级处理器之间无损传递分类上下文、翻页游标与父级元数据，并经由 `WireEnvelope` 安全往返于 Redis 与磁盘检查点：
+强类型 `anansi.NewMetaKey[T]` 可经由 `WireEnvelope` JSON 编解码无损往返于本地检查点与 Redis `Frontier`，让你在 `category -> list -> detail` 多级路由间安全传递分类上下文与翻页游标。
+
+<details class="anansi-fold">
+<summary>展开完整多级翻页爬虫示例（121 行）</summary>
 
 ```go
 package main
@@ -167,14 +183,12 @@ func (PaginatedSpider) Register(r *anansi.Router) {
 }
 ```
 
-## 规范化 `fp1:` 指纹、去重与分桶控制
+</details>
 
-`Request.Fingerprint()` 始终基于 `Method + canonicalURL + sha256(Body)` 确定性计算 `"fp1:"` SHA-256 指纹（排序 Query 参数、小写化协议与主机名、剥离默认端口与 Fragment），确保等价 URL 在多节点间一致去重。如需按请求细粒度控制去重、调度桶或请求标识：
+## 指纹（`fp1:`）与分桶控制
 
-- **`anansi.WithFilterRepeat(false)`**：让单条请求跳过活跃队列与历史 `Filter` 去重（例如实时轮询接口或显式重抓触发器）。
-- **`anansi.WithBucketKey(key)`**：覆盖默认按主机名派生的 Mercator `Frontier` 与限速分桶键，为不同接口或租户提供独立调度与限速桶。
-- **`anansi.WithID(id)`**：指定确定性请求 ID，替代自动生成的 UUIDv7。
-- **VCR 键覆盖**：离线测试使用 VCR 磁带时，可通过 `testkit.WithVCRKeyFunc(...)` 自定义检索键而不影响生产 `fp1:` 指纹。
+> [!NOTE]
+> `Request.Fingerprint()` 基于 `Method + canonicalURL + sha256(Body)` 确定性计算 `"fp1:"` SHA-256 指纹（小写化协议/主机、剥离默认端口与 `#fragment`、排序 Query 参数），对干净 HTTP(S) URL 走零分配快路径。
 
 ```go
 package main
@@ -187,7 +201,6 @@ import (
 )
 
 func buildCustomIdentityRequests() ([]*anansi.Request, error) {
-	// 规范化会把 Query 顺序差异与 Fragment 折叠为同一个 fp1: 指纹
 	a := anansi.NewRequest("https://Example.COM:443/items?b=2&a=1#top")
 	b := anansi.NewRequest("https://example.com/items?a=1&b=2")
 	fpA, err := a.Fingerprint()
@@ -213,12 +226,12 @@ func buildCustomIdentityRequests() ([]*anansi.Request, error) {
 }
 ```
 
-## 处理 `Response` 与 `BodyStream` 大文件流式读取
+## `Response` 与流式 `BodyStream`
 
 `Response` 携带 `StatusCode`、`URL`（重定向后的最终地址）、`Headers`、`Body`、`BodyStream`、`Elapsed`、`EgressIP`、`TargetIP` 与 `FromCache`。
 
-- **缓冲 JSON 解码**：`resp.JSON[T]()` 使用 Go 1.27 `encoding/json/v2` 与共享 `anansi.JSONUnmarshalOptions()` 解码。可通过 `resp.SetMaxJSONBytes(limit)` 限制单响应最大 JSON 字节数（默认 `16 MiB`）。
-- **流式响应体（`BodyStream`）**：抓取大文件或媒体资源时传入 `anansi.WithBodyMode(anansi.BodyStream)`，下载器将跳过内存整包缓冲并暴露 `resp.BodyStream`（务必 `defer resp.Close()`），可直接对接 `FSBlobStore.PutStream`。
+- **缓冲 JSON 解码**：`resp.JSON[T]()` 使用 Go 1.27 `encoding/json/v2`（`anansi.JSONUnmarshalOptions()`）解码；可通过 `resp.SetMaxJSONBytes(limit)` 限制最大 JSON 字节数（默认 `16 MiB`）。
+- **流式响应体**：抓取大文件/PDF 时传入 `anansi.WithBodyMode(anansi.BodyStream)`，以 O(1) 内存读取 `resp.BodyStream`（务必 `defer resp.Close()`）。
 - **零依赖辅助方法**：`resp.Text()`、`resp.Bytes()`、`anansi.ExtractLinks(resp)`、`anansi.ExtractAttrValues(resp, "img", "src")`、`anansi.ResolveURL(resp, href)`、`anansi.RegexFindFirst/All/Submatch`。
 
 ```go
@@ -247,8 +260,6 @@ func registerStreamDownload(r *anansi.Router, blobs *anansi.FSBlobStore) {
 		if resp.BodyStream == nil {
 			return errors.New("expected BodyStream; request must set anansi.WithBodyMode(anansi.BodyStream)")
 		}
-
-		// O(1) 内存流式落盘至内容寻址路径 <dir>/<sha256[:2]>/<sha256>.pdf
 		meta, err := blobs.PutStream(ctx, path.Base(resp.URL), resp.BodyStream)
 		if err != nil {
 			return err
@@ -261,19 +272,11 @@ func registerStreamDownload(r *anansi.Router, blobs *anansi.FSBlobStore) {
 		})
 	})
 }
-
-func newPDFStreamRequest(rawURL string) *anansi.Request {
-	return anansi.NewRequest(
-		rawURL,
-		anansi.WithHandler("pdf_stream"),
-		anansi.WithBodyMode(anansi.BodyStream),
-	)
-}
 ```
 
-## `Router`、`Scope` 与延迟提交语义
+## `Router`、`Scope` 与提交语义
 
-通过 `r.Handle("detail", fn)` 在 `*anansi.Router` 上注册命名处理器。在 `HandlerFunc(ctx, scope, resp)` 中，`*anansi.Scope` 依托 `CommitBarrier` 协调 M:N 延迟 Ack（ADR-06）：
+通过 `r.Handle("detail", fn)` 注册命名处理器。在 `HandlerFunc(ctx, scope, resp)` 中，`*anansi.Scope` 依托 `CommitBarrier` 协调 M:N 延迟 Ack（ADR-06）：
 
 | 方法 | 行为说明 |
 | :--- | :--- |
@@ -308,7 +311,7 @@ type apiResp struct {
 func registerRoutes(r *anansi.Router) {
 	pageKey := anansi.NewMetaKey[int]("page_num")
 
-	r.Handle("api", func(ctx context.Context, s *anansi.Scope, resp *anansi.Response) error {
+	r.Handle("api", func(_ context.Context, s *anansi.Scope, resp *anansi.Response) error {
 		resp.SetMaxJSONBytes(4 << 20)
 		data, err := resp.JSON[apiResp]()
 		if err != nil {
@@ -326,15 +329,20 @@ func registerRoutes(r *anansi.Router) {
 }
 ```
 
-## 可选 Spider 钩子与 `ExceptionHandler` / `FailedHandler`
+## Spider 钩子与内置中间件
 
-按需在 `Spider` 结构体上实现以下可选接口：
+按需在 `Spider` 结构体上实现可选接口（`LifecycleHooks`、`RequestModifier`、`Validator`、`ExceptionHandler`、`FailedHandler`），或通过 `anansi.WithMiddleware(...)` / `anansi.WithClientMiddlewares(...)` 挂载内置中间件（均作用于 `Request.CloneForAttempt()` 副本）：
 
-- **`LifecycleHooks`**：`OnStart(ctx)` 在播种和启动 Worker 前执行；`OnEnd(ctx)` 在阶段二排空完成后执行。
-- **`RequestModifier`**：`ModifyRequest(ctx, req)` 在并发槽**之外**修改本次尝试克隆出的请求副本（不变量 1）。返回错误时按正常错误处理路径流转（`ErrDrop`、`Fatal`、重试）。
-- **`Validator`**：`Validate(ctx, req, resp)` 在释放下载并发槽之后、调用 `EgressPlanner.ObserveOutcome` **之前**执行，因此返回 `anansi.SoftBlock(...)` 能及时惩罚受损代理与限速桶。
-- **`ExceptionHandler` / `FailedHandler`**：分别观测可重试异常与最终死信失败（不可变的请求 ID 与指纹会在回调前先做快照）。
-- **中间件（`anansi.WithMiddleware(...)`）**：按注册顺序包裹 `Downloader.Download`，作用于 `Request.CloneForAttempt()` 副本（内置 `AllowedHostsMiddleware`、`BreakerMiddleware`、`IdentityMiddleware`、`ConditionalFetchMiddleware`、`ResponseClassifierMiddleware`、`BeforeRequest`、`DefaultHeadersMiddleware`、`SetHeadersMiddleware`、`HeaderFuncMiddleware`、`MemoryResponseCacheMiddleware`）。
+| 中间件 | 分类 | 行为说明 |
+| :--- | :--- | :--- |
+| `AllowedHostsMiddleware(hosts...)` | 安全 | 校验精确/通配主机白名单；不匹配时返回 `ErrHostNotAllowed` |
+| `BreakerMiddleware(breaker, opts...)` | 韧性 | 触发主机指数退避冷却（本地 `ErrHostCoolingDown` 短路） |
+| `IdentityMiddleware(picker, opts...)` | 反爬 | 注入一致性浏览器头（`ModeDocument`/`ModeFetch`/`ModeTransportOnly`）并按状态码轮换画像 |
+| `AntiBotClassifierMiddleware(opts...)` | 反爬 | 默认 JSON 安全的软封禁分类器，针对 `429`/`403`/WAF 挑战返回 `*SoftBlockError` |
+| `ResponseClassifierMiddleware(fn)` | 反爬 | 自定义响应分类钩子，识别业务或站点专属风控响应 |
+| `ConditionalFetchMiddleware(store, opts...)` | 增量 | 自动附加 `If-None-Match`/`If-Modified-Since`，可选丢弃 `304 Not Modified` |
+| `MemoryResponseCacheMiddleware(ttl, opts...)` | 缓存 | 内存响应缓存，内置 SSOT 认证/`Set-Cookie`/`BodyStream` 隔离守卫 |
+| `BeforeRequest` / `DefaultHeadersMiddleware` / `SetHeadersMiddleware` / `HeaderFuncMiddleware` | 请求头 | 修改本次尝试请求副本或注入静态/动态 HTTP 请求头 |
 
 ```go
 package main
@@ -342,7 +350,6 @@ package main
 import (
 	"context"
 	"errors"
-	"iter"
 	"log/slog"
 	"net/http"
 	"time"
@@ -350,25 +357,11 @@ import (
 	"github.com/ShellMonster/anansi-spider/anansi"
 )
 
-type ResilientSpider struct {
+type HookHandlers struct {
 	logger *slog.Logger
 }
 
-func (ResilientSpider) Name() string { return "resilient-spider" }
-
-func (ResilientSpider) Seed(_ context.Context) iter.Seq2[*anansi.Request, error] {
-	return anansi.SeedURLs([]string{"https://api.example.com/v1/feed"}, anansi.WithHandler("feed"))
-}
-
-func (ResilientSpider) Register(r *anansi.Router) {
-	r.Handle("feed", func(_ context.Context, _ *anansi.Scope, _ *anansi.Response) error {
-		return nil
-	})
-}
-
-// OnException 在 NackRetry 调度前执行：可检查错误、修改或替换下一次重试请求，
-// 或返回 ErrDrop / Fatal / Retry 覆盖默认重试策略。
-func (s ResilientSpider) OnException(
+func (h HookHandlers) OnException(
 	_ context.Context,
 	req *anansi.Request,
 	resp *anansi.Response,
@@ -380,36 +373,13 @@ func (s ResilientSpider) OnException(
 	if resp != nil && resp.StatusCode == http.StatusGone {
 		return nil, anansi.ErrDrop
 	}
-
-	// 切换备用请求头，并显式指定 2 秒退避后重试
 	retryReq := req.CloneForAttempt()
 	if retryReq.Headers == nil {
 		retryReq.Headers = make(http.Header)
 	}
 	retryReq.Headers.Set("X-Retry-Fallback", "1")
-	s.logger.Warn("scheduling retry", slog.String("id", req.ID), slog.String("url", anansi.RedactURL(req.URL)), slog.Any("err", err))
+	h.logger.Warn("scheduling retry", slog.String("id", req.ID), slog.String("url", anansi.RedactURL(req.URL)))
 	return retryReq, anansi.Retry(err, anansi.WithRetryAfter(2*time.Second))
-}
-
-// OnFailed 在重试耗尽或遇到 Fatal 错误、持久化写入 DeadLetterSink 之前触发。
-func (s ResilientSpider) OnFailed(
-	_ context.Context,
-	req *anansi.Request,
-	resp *anansi.Response,
-	err error,
-) error {
-	status := 0
-	if resp != nil {
-		status = resp.StatusCode
-	}
-	s.logger.Error(
-		"request moved to dead-letter queue",
-		slog.String("id", req.ID),
-		slog.String("url", anansi.RedactURL(req.URL)),
-		slog.Int("status", status),
-		slog.Any("err", err),
-	)
-	return nil
 }
 ```
 
@@ -421,3 +391,9 @@ func (s ResilientSpider) OnFailed(
 | `anansi.Fatal(err)` | 不重试，立即转入死信队列 |
 | `anansi.Retry(err, anansi.WithRetryAfter(d))` | 按显式退避延迟 `d` 重试 |
 | `anansi.SoftBlock(reason, opts...)` | 触发重试，并联动 AIMD 降速、代理惩罚与会话淘汰 |
+
+## 下一步
+
+- [独立客户端](client.md) — 在爬虫循环之外复用下载器与中间件栈
+- [去重与检查点](dedup-checkpoint.md) — 配置 Ack 后去重、磁盘检查点与深度/抓取预算
+- [模块与 SPI 速查](../recipes.md) — 查看全部哨兵错误在 `Engine` 与 `Client` 中的处置策略

@@ -1,12 +1,15 @@
 # Utilities & Helpers
 
+**Module:** `github.com/ShellMonster/anansi-spider/anansi` · **GoDoc:** [pkg.go.dev](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
+
 The zero-dependency root package `github.com/ShellMonster/anansi-spider/anansi` ships practical crawler helpers for converting DevTools cURL commands, parsing cookies, normalizing URLs and scraped text/timestamps, and running context-aware retries.
 
 ## cURL to Request (`ParseCURL`)
 
 `anansi.ParseCURL` converts browser DevTools **Copy as cURL** commands into `*anansi.Request`. It supports POSIX `$'...'` ANSI-C quoting, line continuations (`\`), `-X`/`--request`, `-H`/`--header`, `-b`/`--cookie`, `-A`/`--user-agent`, `-e`/`--referer`, `-u`/`--user` (Basic Auth), `-d`/`--data*`/`--data-urlencode`, `-G`/`--get`, `-I`/`--head`, and `--url`. Caller `RequestOption`s apply last so you can override handler, headers, timeout, or metadata.
 
-Security hardening is enforced by default: commands are capped at 1 MiB, CR/LF and control-character injection in headers, cookies, auth values, and `-G` query data is rejected, HTTP method tokens, header names, and `Host` syntax are validated, proxy/TLS/file flags (`-x`/`--proxy`, `-U`/`--proxy-user`, `--proxy-header`, `--socks*`, etc.) are safely ignored without leaking proxy credentials to origin headers, and both parsed and final URLs are validated with `ValidateHTTPURL`.
+> [!NOTE]
+> `ParseCURL` enforces strict input hardening: commands are capped at `1 MiB`, CR/LF and control-character injection is rejected, proxy/TLS/file flags (`-x`, `-U`, `--proxy-header`, `--socks*`) are ignored safely without leaking proxy credentials to origin headers, and URLs are validated with `ValidateHTTPURL`.
 
 ```go
 package main
@@ -46,7 +49,7 @@ func replayDevToolsCURL(ctx context.Context, client *anansi.Client, scope *anans
 }
 ```
 
-## Browser Cookie Header Parsing (`ParseCookieHeader`)
+## Cookie Parsing (`ParseCookieHeader`)
 
 `anansi.ParseCookieHeader` parses a raw browser `Cookie` header string into `[]*http.Cookie`. An optional leading case-insensitive `Cookie:` prefix, leading/trailing semicolons, and empty segments are ignored; empty or whitespace-only inputs return `(nil, nil)`.
 
@@ -71,9 +74,9 @@ func parseBrowserCookies() error {
 }
 ```
 
-## Tracking Parameter Stripping (`StripTrackingParams`)
+## Tracking Params (`StripTrackingParams`)
 
-`anansi.StripTrackingParams` removes common analytics and campaign query parameters (`utm_*`, `fbclid`, `gclid`, `dclid`, `gbraid`, `wbraid`, `msclkid`, `mc_cid`, `mc_eid`, `spm`, `scm`, `igshid`, `yclid`, `_ga`, `_gl`, `_hsenc`, `_hsmi`, `ref_src`, `ref_url`, `si`, `vero_id`, `mkt_tok`) plus optional caller-supplied exact names or trailing-`*` wildcards (case-insensitive, e.g. `"trk_*"`). Remaining parameter order, path, and `#fragment` are preserved, and URLs with nothing removed are returned unchanged.
+`anansi.StripTrackingParams` removes common analytics and campaign query parameters (`utm_*`, `fbclid`, `gclid`, `dclid`, `gbraid`, `wbraid`, `msclkid`, `mc_cid`, `mc_eid`, `spm`, `scm`, `igshid`, `yclid`, `_ga`, `_gl`, `_hsenc`, `_hsmi`, `ref_src`, `ref_url`, `si`, `vero_id`, `mkt_tok`) plus optional caller-supplied exact names or trailing-`*` wildcards (case-insensitive, e.g. `"trk_*"`). Remaining parameter order, path, and `#fragment` are preserved.
 
 ```go
 package main
@@ -96,7 +99,7 @@ func canonicalizeArticleURL() error {
 }
 ```
 
-## Dirty Web Text Cleaning (`CleanText`)
+## Text Cleaning (`CleanText`)
 
 `anansi.CleanText` strips invisible Unicode format and control runes — zero-width spaces and bidi marks (`\u200B`–`\u200F`, `\u202A`–`\u202E`, `\u2060`–`\u2064`, `\u2066`–`\u2069`), BOM (`\uFEFF`), soft hyphens (`\u00AD`), and non-whitespace ASCII control bytes — while collapsing NBSP (`\u00A0`), full-width spaces (`\u3000`), `\f`/`\v`, and repeated whitespace into single trimmed ASCII spaces.
 
@@ -116,7 +119,7 @@ func normalizeScrapedTitle() {
 }
 ```
 
-## Web & Relative Date Parsing (`ParseWebTime`)
+## Web Date Parsing (`ParseWebTime`)
 
 `anansi.ParseWebTime` runs `CleanText` first, then parses Unix 10-digit seconds and 13-digit milliseconds, standard timezone-aware layouts (`RFC3339Nano`, `RFC1123Z`/`RFC1123`, `RFC822Z`/`RFC822`), HTML5 local ISO-8601 (`2006-01-02T15:04[:05]`) and `-`/`/`/`.` local date formats, Chinese dates (`2026年12月24日 14:30`, `12月24日 14:30`), and Chinese/English relative times (`刚刚`, `3分钟前`, `昨天 14:20`, `just now`, `2 hours ago`, `yesterday`).
 
@@ -148,11 +151,9 @@ func parseArticleTimestamps() error {
 }
 ```
 
-## Generic Context-Aware Retry (`RetryDo[T]`)
+## Context-Aware Retry (`RetryDo[T]`)
 
-`anansi.RetryDo[T]` retries arbitrary handler, API, or storage calls up to `attempts` times (minimum `1`) using the shared SSOT primitives `ExponentialBackoff`, `SleepContext`, and `RetryAfter`. When an error carries a positive `RetryAfter(err)` delay, that delay takes precedence over exponential backoff.
-
-Non-retryable errors where `!anansi.IsRetryable(err)` — including `Fatal`, `ErrDrop`, `ErrBlockedAddress`, `ErrClientClosed`, `context.Canceled`, `ErrLeaseLost`, `ErrHandlerNotFound`, and policy rejections — fail fast without sleeping or consuming remaining attempts.
+`anansi.RetryDo[T]` retries arbitrary handler, API, or storage calls up to `attempts` times (minimum `1`) using shared SSOT primitives `ExponentialBackoff`, `SleepContext`, and `RetryAfter`. Non-retryable errors (`!anansi.IsRetryable(err)` — `Fatal`, `ErrDrop`, `ErrBlockedAddress`, `ErrClientClosed`, `context.Canceled`, `ErrLeaseLost`, `ErrHandlerNotFound`, policy rejections) fail fast without sleeping.
 
 ```go
 package main
@@ -187,12 +188,12 @@ func fetchJSONWithRetry(ctx context.Context, client *anansi.Client, targetURL st
 }
 ```
 
-## Browser Header Orders & `Accept-Language` Parsing
+## Header Orders & `Accept-Language`
 
 Root `package anansi` exports canonical browser wire header orders and strict RFC 9110 `Accept-Language` tag parsing used across `IdentityMiddleware`, `ext/tls`, and `ext/rod`:
 
-- **`anansi.ChromeHeaderOrder()` / `anansi.FirefoxHeaderOrder()` / `anansi.SafariHeaderOrder()`**: Return defensive clones of the canonical lowercase HTTP/2 wire header order for each browser family (including Client Hints, Fetch Metadata, `Referer`, `Cookie`, and RFC 9218 `Priority` slots).
-- **`anansi.ParseAcceptLanguageTags(header string) []string`**: Parses an RFC 9110 `Accept-Language` header into an ordered, case-insensitively deduplicated slice of valid BCP-47 / RFC 4647 language tags, stripping `;q=` weights and rejecting `q=0`, malformed qvalues, wildcard `*`, and control characters.
+- **`anansi.ChromeHeaderOrder()` / `anansi.FirefoxHeaderOrder()` / `anansi.SafariHeaderOrder()`**: Defensive clones of canonical lowercase HTTP/2 wire header orders.
+- **`anansi.ParseAcceptLanguageTags(header string) []string`**: Ordered, deduplicated slice of valid BCP-47 tags (strips `;q=`, drops `q=0`, `*`, and malformed entries).
 
 ```go
 package main
@@ -213,19 +214,23 @@ func inspectBrowserHeaderHelpers() {
 }
 ```
 
-## Built-in Utility Quick Reference
-
-Other zero-dependency helpers available directly in `package anansi`:
+## Utility Quick Reference
 
 | Helper | Purpose | Guide |
-| --- | --- | --- |
-| `ExtractLinks`, `ResolveURL` | Extract anchor links and resolve relative references against `resp.URL` | [Request, Response & Routing](request-response.md) |
-| `RegexFindFirst`, `RegexFindAll`, `RegexFindSubmatch` | Cached regex extraction helpers on `*anansi.Response` | [Request, Response & Routing](request-response.md) |
-| `ParseSitemap`, `ParseFeed` | Streaming XML Sitemap / Sitemap Index and RSS/Atom feed iterators | [Parsing, Selector & Feeds](selector-parsing.md) |
-| `BuiltinUserAgents`, `ProfilePicker` | Curated browser User-Agent sets and coherent browser profile rotation | [Soft-Block, Sessions & TLS](anti-bot-sessions.md) |
-| `ChromeHeaderOrder`, `FirefoxHeaderOrder`, `SafariHeaderOrder` | Defensive clones of canonical browser HTTP/2 wire header orders (SSOT for root & `ext/tls`) | [Soft-Block, Sessions & TLS](anti-bot-sessions.md) |
-| `ParseAcceptLanguageTags` | Strict RFC 9110 `Accept-Language` BCP-47 tag extractor (strips `;q=`, drops `q=0` / `*` / malformed tags) | [JS Execution & Browser (ext/js, ext/rod)](browser-rod.md) |
-| `RedactURL` | Redact URL userinfo credentials (`user:pass@` -> `REDACTED:REDACTED@`, leaving query parameters untouched) before logging or inspection | [Ops, CLI & Testing](ops-testing.md) |
-| `ExponentialBackoff`, `SleepContext`, `WorkHoursWait` | Overflow-safe backoff, cancellable sleeps, and account work-hour waits | [Rate Limiting, Proxies & Accounts](rate-limit-egress.md) |
+| :--- | :--- | :--- |
+| `ExtractLinks`, `ResolveURL` | Extract anchor links and resolve relative references against `resp.URL` | [Requests & Routing](request-response.md) |
+| `RegexFindFirst`, `RegexFindAll`, `RegexFindSubmatch` | Cached regex extraction helpers on `*anansi.Response` | [Requests & Routing](request-response.md) |
+| `ParseSitemap`, `ParseFeed` | Streaming XML Sitemap / Sitemap Index and RSS/Atom feed iterators | [Selectors & Feeds](selector-parsing.md) |
+| `BuiltinUserAgents`, `ProfilePicker` | Curated browser User-Agent sets and coherent browser profile rotation | [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) |
+| `ChromeHeaderOrder`, `FirefoxHeaderOrder`, `SafariHeaderOrder` | Defensive clones of canonical browser HTTP/2 wire header orders (SSOT for root & `ext/tls`) | [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) |
+| `ParseAcceptLanguageTags` | Strict RFC 9110 `Accept-Language` BCP-47 tag extractor | [JS & Headless Browser](browser-rod.md) |
+| `RedactURL` | Redact URL userinfo credentials (`user:pass@` -> `REDACTED:REDACTED@`) before logging | [Ops, CLI & Testing](ops-testing.md) |
+| `ExponentialBackoff`, `SleepContext`, `WorkHoursWait` | Overflow-safe backoff, cancellable sleeps, and account work-hour waits | [Rate Limits & Egress](rate-limit-egress.md) |
 | `Notifier` (`Webhook*`, `Feishu*`, `DingTalk*`, `WeCom*`, `RateLimited*`) | Alert delivery and rate-limited health notifications | [Ops, CLI & Testing](ops-testing.md) |
 | `FSBlobStore` (`NewFSBlobStore`) | O(1)-RAM content-addressed streaming blob storage on disk | [Pipelines, Delta & Blobs](pipelines-storage.md) |
+
+## Next Steps
+
+- [Selectors & Feeds](selector-parsing.md) — Multi-charset HTML parsing, JSON-LD, and LLM-ready Markdown
+- [Ops, CLI & Testing](ops-testing.md) — Live monitoring, `cmd/anansi` replay, and offline VCR testing
+- [Modules & SPI Reference](../recipes.md) — Complete 8-module catalog and sentinel error reference

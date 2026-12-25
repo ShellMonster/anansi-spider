@@ -1,16 +1,18 @@
-# Rate Limiting, Proxies & Accounts
+# Rate Limits & Egress
+
+**Modules:** `anansi`, `ext/redis`, `ext/sql` · **GoDoc:** [pkg.go.dev/anansi](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
 Anansi Spider decouples rate limiting, proxy selection, and credentialed account leasing so each subsystem can be tuned or swapped between in-memory and Redis without cross-coupling (ADR-03 & ADR-04).
 
-## Two-Phase Rate Limiting (GCRA + TTL Slots)
+## Two-Phase Rate Limiting
 
 1. **Phase 1 — Atomic Dry-Run Batch GCRA (`PeekPacing` / `ReservePacing`)**: Evaluates all `RateConstraint`s across scopes (`ScopeGlobal`, `ScopeDomain`, `ScopeTargetIP`, `ScopeAccountDomain`, `ScopeEgressIP`, `ScopeEgressDomain`). TATs are committed only if every constraint fits within `MaxInlineWait`; otherwise the lease is deferred via `NackDefer` without incrementing `Lease.Failures` (Invariant 3).
-2. **Phase 2 — TTL-Leased Concurrency Slot (`AcquireSlot`)**: Wraps **only** `Downloader.Download` — never `Sleep`, `Parse`, or `ItemBuffer` (Invariant 1). In `ext/redis`, slots are stored in a ZSET keyed by UUIDv7 lease ID with automatic TTL expiry on worker crash.
+2. **Phase 2 — TTL-Leased Concurrency Slot (`AcquireSlot`)**: Wraps **only** `Downloader.Download` — never `Sleep`, `Parse`, or `ItemBuffer` (Invariant 1). In `ext/redis`, slots live in a ZSET keyed by UUIDv7 lease ID with automatic TTL expiry on worker crash.
 3. **Feedback — AIMD & `Retry-After` (`Observe`)**: Adjusts rate dynamically via `AdaptiveConfig` (`MinRate`, `MaxRate`, `AdditiveStep`, `Beta`, `CooldownWindow`), honors HTTP `Retry-After`, and enforces SoftBlock AIMD parity across both `MemoryRateLimiter` and `ext/redis.RateLimiter`.
 
 ### `RateRule` & Declarative Policies
 
-`RateRule` supports token-bucket-equivalent GCRA `Rate`/`Burst`, `MaxConcurrency`, optional `Jitter`, randomized per-bucket spacing (`MinInterval`/`MaxInterval`), and AIMD `Adaptive`. Combine rules declaratively via `anansi.WithRateLimit(...)` or a hot-swappable `PolicyRegistry` / `ext/redis.RedisPolicyProvider`:
+`RateRule` supports token-bucket-equivalent GCRA `Rate`/`Burst`, `MaxConcurrency`, optional `Jitter`, randomized per-bucket spacing (`MinInterval`/`MaxInterval`), and AIMD `Adaptive`. Combine rules via `anansi.WithRateLimit(...)` or a hot-swappable `PolicyRegistry` / `ext/redis.RedisPolicyProvider`:
 
 ```go
 package main
@@ -52,13 +54,14 @@ func buildRatePolicy() []anansi.PolicyRule {
 }
 ```
 
+> [!NOTE]
 > `StricterRateRule` merges overlapping rules conservatively, and `ValidateRateRule` / `EffectiveAdaptiveBounds` ensure shared SSOT bounds across memory and Redis limiters.
 
-## Decoupled Egress Planning (`EgressPlanner` + `ProxyPool`)
+## Decoupled Egress & `ProxyPool`
 
 `ProxyPool` and `RateLimiter` have **zero references to each other**. `EgressPlanner` orchestrates them unidirectionally via **Power-of-K-Choices**:
 
-1. Samples `K` healthy proxy candidates from `ProxyPool` (in-memory `MemoryProxyPool` or `ext/redis.ProxyPool` backed by a zero-RTT local atomic snapshot cache and optional leader-locked HTTP API refresher).
+1. Samples `K` healthy proxy candidates from `ProxyPool` (`MemoryProxyPool` or `ext/redis.ProxyPool` backed by a zero-RTT local atomic snapshot cache and optional leader-locked HTTP API refresher).
 2. Ranks candidates non-mutatingly with `PacingPeeker.PeekPacing`.
 3. Commits `RateLimiter.ReservePacing` on the best candidate and returns an `EgressPlan`.
 
@@ -115,13 +118,7 @@ func buildRedisEgress(ctx context.Context, rdb goredis.UniversalClient) (*anansi
 
 ## Credentialed Accounts (`AccountPool`)
 
-Use `MemoryAccountPool` (single-node) or Lua-fenced `ext/redis.AccountPool` (distributed) when targets require logged-in sessions. Each `Account` enforces:
-
-- **Exclusive TTL leases** (`ExclusiveTTL` / `DefaultExclusiveTTL`) with monotonic fencing tokens so concurrent workers never collide on one account.
-- **Daily quotas** (`MaxDailyUses`) with timezone-aware calendar-day rollover.
-- **Pacing & work hours**: `UseInterval` + `UseJitter` and DST-aware `WorkHours` (`[startHour, endHour)`).
-- **Lock-free re-login**: `ReloginFunc` runs outside the pool mutex / Redis lock when an account reports `NeedRelogin`.
-- **Proxy affinity**: Setting `Account.ProxyID` pins the account's preferred egress proxy ahead of `SessionPool` affinity.
+Use `MemoryAccountPool` (single-node) or Lua-fenced `ext/redis.AccountPool` (distributed) when targets require logged-in sessions. Each `Account` enforces exclusive TTL leases (`ExclusiveTTL`), daily quotas (`MaxDailyUses`), spacing (`UseInterval` + `UseJitter`), DST-aware `WorkHours` (`[startHour, endHour)`), lock-free `ReloginFunc`, and optional `Account.ProxyID` affinity:
 
 ```go
 package main
@@ -151,8 +148,15 @@ func buildMemoryAccountPool() *anansi.MemoryAccountPool {
 }
 ```
 
-## Circuit Breaking (`HostBreaker` + `CooldownStore`)
+## Circuit Breaking (`HostBreaker`)
 
-Attach `anansi.BreakerMiddleware(breaker)` to trip exponential host cooldowns (`WithBreakerBase`, `WithBreakerMax`, bounded host map via `WithBreakerMaxHosts`). Optionally attach a distributed `CooldownStore` (`WithBreakerCooldownStore`) backed by `ext/redis.NewCooldownStore`, `ext/sql.NewPostgresCooldownStore`, or `ext/sql.NewMySQLCooldownStore` to share monotonic cooldown deadlines across restarts and replicas (see [Soft-Block, Sessions & TLS](anti-bot-sessions.md) and [Pipelines, Delta & Blobs](pipelines-storage.md)).
+Attach `anansi.BreakerMiddleware(breaker)` to trip exponential host cooldowns (`WithBreakerBase`, `WithBreakerMax`, bounded host map via `WithBreakerMaxHosts`). Optionally attach a distributed `CooldownStore` (`WithBreakerCooldownStore`) backed by `ext/redis.NewCooldownStore`, `ext/sql.NewPostgresCooldownStore`, or `ext/sql.NewMySQLCooldownStore` to share monotonic cooldown deadlines across restarts and replicas.
 
-Local `ErrHostCoolingDown` short-circuits never poison `EgressPlanner`, `ProxyPool`, or `AccountPool`; in `Engine`, they defer cleanly via `NackDefer` + `CooldownBucket` (Invariant 3).
+> [!TIP]
+> Local `ErrHostCoolingDown` short-circuits never hit the network and never poison `EgressPlanner`, `ProxyPool`, or `AccountPool`; in `Engine`, they defer cleanly via `NackDefer` + `CooldownBucket` (Invariant 3).
+
+## Next Steps
+
+- [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) — Feed `SoftBlockError` signals into AIMD backoff, `SessionPool`, and distributed `CooldownStore`
+- [Pipelines, Delta & Blobs](pipelines-storage.md) — Wire PostgreSQL/MySQL relational frontiers & cooldown stores
+- [Architecture v5](../architecture.md) — Review ADR-03, ADR-04, and Redis Lua rate-limit layouts

@@ -126,7 +126,7 @@ Spider namespaces escape `%`, `{`, `}` via `normalizeSpider` so Redis Cluster ha
 | **`FreshnessStore` / `RobotsStore`** | `{anansi:<spider>:freshness}:<sha256>`, `{anansi:<spider>:robots}:<sha256(origin)>` | Conditional/delta freshness (`ETag`/`ContentHash`) & RFC 9309 robots cache (`<= 512 KiB`) |
 | **`StreamPipeline` / DLQ / Policy** | `{anansi:<spider>:items}:<tableName>`, `{anansi:<spider>:dlq}:stream`, `{anansi:<spider>:policy}:{rules,reload}` | Columnar `XADD` (`MAXLEN ~`), `WireEnvelope` DLQ stream (field `w`), Pub/Sub `PolicyRegistry` reload |
 
-## 4. SQL & MongoDB Persistence (`ext/sql`, `ext/mongo`)
+## 4. SQL & MongoDB Persistence
 
 - **PostgreSQL (`pgx/v5`)**: Compiled per-type `internal/schema` extractor feeds columnar `ItemBatch` into generic `encodePGNullableSlice` + `UNNEST($1::...)` with intra-chunk unique-key dedup and `ON CONFLICT (...) DO UPDATE` / `DO NOTHING` (**Invariant 5**).
 - **MySQL & `MySQLDistributedLock`**: Chunked multi-row `ON DUPLICATE KEY UPDATE` / `INSERT IGNORE` (bounded by `max_allowed_packet` and `65535` placeholders, with deadlock retry); zero-Redis `MySQLDistributedLock` pins one `*sql.Conn` per `GET_LOCK`, evicts tainted connections via `driver.ErrBadConn`, and fails closed (`ErrLeaseLost`) on canceled `Renew`.
@@ -134,7 +134,7 @@ Spider namespaces escape `%`, `{`, `}` via `normalizeSpider` so Redis Cluster ha
 - **SQL Control Plane Stores**: `PostgresTaskStore` / `MySQLTaskStore` (`lease_until` reclaim, `TaskLeaseExtender`, 1:N `TaskChildTracker`), `PostgresBatchStore` / `MySQLBatchStore` (`batch_version` CAS fencing), and schema helpers (`migrations.go`).
 - **MongoDB (`ext/mongo`)**: MongoDB v2 chunked `BulkWrite` columnar `MongoPipeline` defaulting to idempotent `ConflictUpsert` / `ConflictIgnore` with cycle-safe `bson:",inline"` traversal.
 
-## 5. Control Plane / Data Plane & Two-Phase Shutdown (ADR-09, Invariant 6)
+## 5. Control Plane & Two-Phase Shutdown
 
 ```mermaid
 stateDiagram-v2
@@ -151,7 +151,7 @@ stateDiagram-v2
 - **Batch Fencing & Gating**: `BatchCoordinator` combines `DistributedLock`, CAS-fenced `AdvanceBatch(spider, prevVersion)`, optional `DependencyChecker`, and rolling `Progress()` / `ETA`.
 - **Two-Phase Shutdown (Invariant 6)**: **Phase 1** cancels `fetchCtx` (`SIGINT`/`SIGTERM`, `Engine.Stop`, or `CrawlBudget`) to halt popping, seeding, and new downloads; **Phase 2** derives `drainCtx := context.WithTimeout(context.WithoutCancel(ctx), ShutdownTimeout)` to finish active parses, flush `ItemBuffer`, settle `CommitBarrier` (`AckBatch` -> post-Ack `Filter.AddBatch`), and `NackDefer` unstarted leases.
 
-## 6. Wire Format, SSOT Boundaries & Hot-Path Budget (ADR-08, ADR-12)
+## 6. Wire Format, SSOT & Hot-Path Budget
 
 - **Wire & Identity**: Versioned `WireEnvelope{Version: 1}` + shared `anansi.JSONMarshalOptions()`/`JSONUnmarshalOptions()` (`encoding/json/v2`), `uuid.NewV7()`, `net/http.Header`, zero-alloc clean-URL `fp1:` SHA-256 fingerprint (`fpCache`), `ChromiumSecCHUA` GREASE parity, and `SessionIDMetaKey` isolation.
 - **SSOT Security & Protocol Ownership**: Canonical zero-dep owners in `anansi` (`RedactURL`, `DeriveProxyID`, `SanitizeURLError`, `SameOrigin`, `CanonicalOrigin`, `IsSensitiveAuthHeader`, `AccountHeaderKeys`, `StripSensitiveRedirectHeaders`, `CheckResponseContentType`, `CheckAllowedHost`, `ValidateHTTPURL`, `ResolveSafeDialer`, `IsCacheableRequest`/`IsCacheableResponse`/`ResponseCacheKey`, `StricterRateRule`/`EffectiveAdaptiveBounds`, shared closed/policy sentinels) with zero copy-paste across siblings.
@@ -166,7 +166,7 @@ stateDiagram-v2
 | Strings & Maps | `unique.Make` interning + 64-shard `sync.RWMutex` maps | Minimal heap retention; linear scaling |
 | Redis & DB writes | `EVALSHA` batching + local `ProxyPool` snapshot; PG `UNNEST` / MySQL / Mongo chunked upsert | < 1 RTT/batch; 10k+ rows/sec per worker |
 
-## 7. ADRs, System Invariants & AST Architecture Guard
+## 7. ADRs, Invariants & AST Guard
 
 ### 12 Architecture Decision Records
 - **ADR-01**: `go.work` multi-module workspace; zero heavy external deps in root `anansi`.
@@ -202,11 +202,12 @@ stateDiagram-v2
 
 ## 8. Deep-Dive Guides
 
-- [AirSpider, Engine & Coordinators](guide/spiders.md) — Spider modes, lifecycle hooks, `Pause`/`Resume`, and Control Plane coordinators.
-- [Rate Limiting, Proxies & Accounts](guide/rate-limit-egress.md) — `RateRule`, `EgressPlanner`, `ProxyPool`, `AccountPool`, and `HostBreaker`.
-- [Dedup, Checkpoints & Budgets](guide/dedup-checkpoint.md) — Active vs. historical dedup, `BloomAuto`, disk checkpoints, depth, robots, and `CrawlBudget`.
-- [Soft-Block, Sessions & TLS](guide/anti-bot-sessions.md) — `*SoftBlockError`, `SessionPool`, `IdentityMiddleware`, `SafeDialer`, and `ext/tls`.
-- [JS Execution & Browser (ext/js, ext/rod)](guide/browser-rod.md) — 3-tier JS stack (`ext/js` `sobek` sandbox, `WithLightweightCDP`, stealth Chromium `RenderDownloader`, `RenderSpec`, XHR, `StorageState`, `ssrfGuardProxy`).
-- [Parsing, Selector & Feeds](guide/selector-parsing.md) — `ext/selector` CSS/XPath/JSON/Regex, `JSONLD`, `MetaMap`, `Markdown`, Sitemap/RSS/Atom.
+- [Spiders & Modes](guide/spiders.md) — Spider modes, lifecycle hooks, `Pause`/`Resume`, and Control Plane coordinators.
+- [Rate Limits & Egress](guide/rate-limit-egress.md) — `RateRule`, `EgressPlanner`, `ProxyPool`, `AccountPool`, and `HostBreaker`.
+- [Dedup & Checkpoints](guide/dedup-checkpoint.md) — Active vs. historical dedup, `BloomAuto`, disk checkpoints, depth, robots, and `CrawlBudget`.
+- [Anti-Bot, Sessions & TLS](guide/anti-bot-sessions.md) — `*SoftBlockError`, `SessionPool`, `IdentityMiddleware`, `SafeDialer`, and `ext/tls`.
+- [JS & Headless Browser](guide/browser-rod.md) — 3-tier JS stack (`ext/js` `sobek` sandbox, `WithLightweightCDP`, stealth Chromium `RenderDownloader`, `RenderSpec`, XHR, `StorageState`, `ssrfGuardProxy`).
+- [Selectors & Feeds](guide/selector-parsing.md) — `ext/selector` CSS/XPath/JSON/Regex, `JSONLD`, `MetaMap`, `Markdown`, Sitemap/RSS/Atom.
 - [Pipelines, Delta & Blobs](guide/pipelines-storage.md) — `ext/sql`, `ext/mongo`, `StreamPipeline`, `DeltaPipeline`, CSV/JSONL rotation, `BlobStore`.
 - [Ops, CLI & Testing](guide/ops-testing.md) — `NewAdminHandler`, latency histograms, `cmd/anansi`, `testkit` VCR, `e2e/`, and `benchmarks/soak`.
+- [Modules & SPI Reference](recipes.md) — All 8 modules, SPI backend matrix, sentinel errors, and workspace commands.

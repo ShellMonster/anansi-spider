@@ -1,26 +1,30 @@
-# JS Execution & Headless Browser (`ext/js`, `ext/rod`)
+# JS & Headless Browser
+
+**Modules:** `ext/js`, `ext/rod` · **GoDoc:** [ext/js](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/js) · [ext/rod](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/rod)
 
 Anansi Spider uses a **3-tier JavaScript execution model** so you only pay the memory and latency cost a target actually requires — while keeping strict security, isolation, and distributed `WireEnvelope` guarantees across every tier.
 
 | Tier | Module / Mode | Best For | Footprint & Tradeoffs |
 | :--- | :--- | :--- | :--- |
-| **Tier 1** | [`ext/js`](https://github.com/ShellMonster/anansi-spider/tree/main/ext/js) (pure-Go `grafana/sobek`) | SSR `window.__INITIAL_STATE__` / `__NUXT__` extraction, inline script decoding, pure-JS token/signature functions | Zero CGO, `< 10 MiB` RAM, sub-ms startup; no DOM/network/CSS layout |
-| **Tier 2** | `ext/rod` + `WithControlURL` + `WithLightweightCDP(true)` | Lightweight CDP engines (e.g. Lightpanda CDP) for fast JS rendering without full Chromium weight | Fast remote CDP; optional Chromium-only domains degrade gracefully (`-32601`), security boundaries stay fail-closed |
-| **Tier 3** | `ext/rod` Stealth Chromium & Sidecar Pattern | Full DOM/WebGL/SPA interaction, `RenderSpec` actions, XHR capture, screenshots, or external patched-browser sidecars | Full headless Chromium process pool (`RenderDownloader`), native C++ stealth, isolated-world DOM queries, split Worker stealth |
+| **Tier 1** | [`ext/js`](https://github.com/ShellMonster/anansi-spider/tree/main/ext/js) (pure-Go `grafana/sobek`) | SSR `window.__INITIAL_STATE__` / `__NUXT__`, inline scripts, pure-JS signers | Zero CGO, `< 10 MiB` RAM, sub-ms startup; no DOM/network/CSS layout |
+| **Tier 2** | `ext/rod` + `WithControlURL` + `WithLightweightCDP(true)` | Lightweight CDP engines (e.g. Lightpanda CDP) for fast JS rendering | Fast remote CDP; optional Chromium-only domains degrade (`-32601`), security stays fail-closed |
+| **Tier 3** | `ext/rod` Stealth Chromium & Sidecar Pattern | Full DOM/WebGL/SPA interaction, `RenderSpec`, XHR capture, screenshots | Full headless Chromium pool (`RenderDownloader`), native C++ stealth, isolated-world DOM queries |
 
-## Tier 1 — Pure-Go Sandboxed JS (`ext/js`)
+## Tier 1: Pure-Go JS Sandbox (`ext/js`)
 
-`github.com/ShellMonster/anansi-spider/ext/js` wraps `github.com/grafana/sobek` in a pure-Go, zero-CGO sandbox (`*js.Sandbox`):
+`github.com/ShellMonster/anansi-spider/ext/js` wraps `github.com/grafana/sobek` in a concurrency-safe `*js.Sandbox` with typed helpers (`js.EvalJSON[T]`, `js.ExtractGlobal[T]`, `js.ExtractFirstGlobal[T]`, `Sandbox.Call`).
 
-- **Fresh isolated VM per call**: Every `Eval`, `EvalJSONBytes`, `Call`, or `ExtractGlobalJSON` executes in a brand-new `sobek.Runtime` with zero cross-page state or prototype-pollution leakage and no OS, filesystem, network, or DOM APIs.
-- **Hard resource & security bounds**: Configure via `js.New(opts...)`:
-  - `js.WithTimeout(d)` — hard wall-clock interrupt watchdog (default `500ms`), also honoring `ctx.Done()`.
-  - `js.WithMaxCallStack(depth)` — max JS call stack depth (default `256`).
-  - `js.WithMaxScriptBytes(n)` — max input script length (default `1 MiB`).
-  - `js.WithMaxOutputBytes(n)` — max exported/serialized output bytes (default `2 MiB`).
-  - `js.WithGlobals(map[string]any)` — defensively cloned read-only globals injected per execution.
-  - `js.WithSafeBrowserStubs(bool)` — exposes only `window = self = globalThis` (default `true`) so SSR scripts assigning `window.__INITIAL_STATE__` run without `ReferenceError`.
-- **Typed helpers**: `js.EvalJSON[T]`, `js.ExtractGlobal[T]`, `js.ExtractFirstGlobal[T]` (scans inline `<script>` slices skipping unrelated scripts), `Sandbox.ExtractGlobalJSON`, `Sandbox.ExtractFirstGlobalJSON`, and `Sandbox.Call(ctx, script, fnName, args...)` (supports dotted paths like `"signer.sign"`).
+> [!NOTE]
+> `ext/js` is **pure Go with zero CGO** and spins up a brand-new `sobek.Runtime` per call — zero cross-page state or prototype-pollution leakage, and no OS, filesystem, network, or DOM APIs.
+
+| Option | Default | Behavior |
+| :--- | :--- | :--- |
+| `js.WithTimeout(d)` | `500ms` | Hard wall-clock interrupt watchdog per call (also honors `ctx.Done()`) |
+| `js.WithMaxCallStack(depth)` | `256` | Caps maximum JS call stack depth against infinite recursion |
+| `js.WithMaxScriptBytes(n)` | `1 MiB` | Rejects oversized input scripts (`ErrScriptTooLarge`) |
+| `js.WithMaxOutputBytes(n)` | `2 MiB` | Bounds exported/serialized return payloads (`ErrOutputTooLarge`) |
+| `js.WithGlobals(map[string]any)` | `nil` | Injects defensively cloned read-only globals into every execution |
+| `js.WithSafeBrowserStubs(bool)` | `true` | Exposes `window = self = globalThis` so SSR scripts assigning `window.__INITIAL_STATE__` run cleanly |
 
 ```go
 package main
@@ -50,17 +54,10 @@ func evaluatePureJS(ctx context.Context, inlineScript string) error {
 	}
 	defer sb.Close()
 
-	// 1. Extract SSR state (e.g. window.__INITIAL_STATE__) safely as JSON
-	raw, err := sb.ExtractGlobalJSON(ctx, inlineScript, "window.__INITIAL_STATE__")
-	if err != nil {
-		return err
-	}
 	state, err := extjs.ExtractGlobal[initialState](ctx, sb, inlineScript, "window.__INITIAL_STATE__")
 	if err != nil {
 		return err
 	}
-
-	// 2. Evaluate a pure-JS token signer via Call and decode structured output via EvalJSON
 	signerScript := `var signer = { sign(id, ts) { return id + ":" + (ts ^ 0x5a5a); } };`
 	token, err := sb.Call(ctx, signerScript, "signer.sign", state.UserID, int64(1700000000))
 	if err != nil {
@@ -70,18 +67,17 @@ func evaluatePureJS(ctx context.Context, inlineScript string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("raw=%dB user=%s token=%v count=%d\n", len(raw), state.UserID, token, meta["count"])
+	fmt.Printf("user=%s token=%v count=%d\n", state.UserID, token, meta["count"])
 	return nil
 }
 ```
 
-## Tier 2 — Lightweight CDP Endpoints (`ext/rod` `WithLightweightCDP`)
+## Tier 2: Lightweight CDP (`ext/rod`)
 
-Connect `ext/rod` to lightweight CDP servers (such as Lightpanda CDP) via `extrod.WithControlURL(wsURL)` + `extrod.WithLightweightCDP(true)`:
+Connect `ext/rod` to lightweight CDP endpoints (such as Lightpanda CDP) via `extrod.WithControlURL(wsURL)` + `extrod.WithLightweightCDP(true)`. Optional Chromium-only domains degrade cleanly on `-32601`, and sibling-tab popup cleanup checks `OpenerID == s.targetID`.
 
-- **Graceful `-32601` degradation**: Optional Chromium-only enhancement domains (`Browser.setDownloadBehavior`, `Inspector.enable`, `Emulation.*`, `Page.addScriptToEvaluateOnNewDocument`, `Page.setLifecycleEventsEnabled`, `Page.createIsolatedWorld`, `Target.setAutoAttach`) degrade cleanly when the backend returns method-not-found (`-32601`).
-- **Sibling-tab safety**: If `Target.createBrowserContext` is unsupported and falls back to the shared default context (`contextID == ""`), unexpected-popup closure is strictly gated on `OpenerID == s.targetID` so concurrent sibling tabs never terminate one another.
-- **Auth, cookie & security fail-closed semantics**: Core security boundaries (`SafeDialer`, `AllowedHosts`, `Fetch` interception) **never** weaken under `WithLightweightCDP(true)`. Moreover, falling back from `Target.createBrowserContext` to the shared default context is **refused (fail-closed)** whenever `SafeDialer`, `Proxy`, `Cookies`, `StorageState`, or `SameOriginHeaders` are active — ensuring credentials, cookies, and proxy settings never leak across tabs.
+> [!WARNING]
+> **Fail-Closed Auth & SSRF Boundaries:** Under `WithLightweightCDP(true)`, `SafeDialer`, `AllowedHosts`, and `Fetch` interception never weaken. Falling back from `Target.createBrowserContext` to the shared default context is **refused (fail-closed)** whenever `SafeDialer`, `Proxy`, `Cookies`, `StorageState`, or `SameOriginHeaders` are active so credentials and cookies never leak across tabs.
 
 ```go
 package main
@@ -103,22 +99,31 @@ func buildLightweightCDPDownloader() *extrod.RenderDownloader {
 }
 ```
 
-## Tier 3 — Stealth Chromium Architecture & Isolation (`ext/rod`)
+## Tier 3: Stealth Chromium (`ext/rod`)
 
-When full Chromium rendering, DOM interaction, or anti-bot stealth is required, `ext/rod` provides a pooled headless Chromium `RenderDownloader`:
+`ext/rod` manages a bounded headless Chromium pool (`RenderDownloader`) with native C++ `--disable-blink-features=AutomationControlled`, isolated-world stealth DOM queries (`Page.createIsolatedWorld`), split browser/page Worker stealth (`Target.setAutoAttach`), per-attempt incognito `BrowserContext` isolation, WebRTC non-proxied UDP blocking, download denial, and same-origin-only sensitive header injection.
 
-- **Bounded Chromium process pool & macOS discovery priority**: Reuses a bounded pool (`WithPoolSize`, `WithMaxBrowsers`, `WithMaxUsesPerBrowser`) and tears down the entire OS process group on `Close()`. Auto-discovery prefers official desktop Chrome (`google-chrome`, `google-chrome-stable`, `chrome`, and on macOS `/Applications/Google Chrome.app` and `~/Applications/Google Chrome.app`) ahead of stripped `chromium`/`chromium-browser` binaries for real-world codec/PDF/brand parity (override with `WithExecutablePath`).
-- **Native C++ stealth & coherent `Emulation.setUserAgentOverride`**: Uses Chromium's `--disable-blink-features=AutomationControlled` flag (native `navigator.webdriver === false` with `[native code]` in Window and Workers, avoiding fragile JS prototype over-patching), strips `HeadlessChrome/` -> `Chrome/`, enriches reduced UA versions from `Browser.getVersion`, computes coherent `UserAgentMetadata` + `Platform`, and formats `AcceptLanguage` via `anansi.ParseAcceptLanguageTags` (bare comma-separated BCP-47 tags without `;q=` weights). Synchronizes `Emulation.setLocaleOverride` (from `WithLocale` or the first valid `Accept-Language` tag) plus process `--lang` / `--accept-lang` / `--user-agent` flags.
-- **Isolated-world stealth DOM queries (`Page.createIsolatedWorld`)**: Internal DOM extraction (`HTML`, `WaitSelector`, and `ActionClick`/`ActionFill`/`ActionScroll` geometry lookups) runs inside a lazily cached isolated world (`"anansi_isolated"`) invisible to page-world monkey-patches; `ActionEval` runs in the page main world so user scripts can inspect application globals. Stealth clicks also apply small coordinate jitter and press-hold timing.
-- **Split browser + page Worker stealth**: Enables `Target.setAutoAttach(WaitForDebuggerOnStart: true)` at the browser level for `shared_worker` / `service_worker` and at the page level for `worker` (`DedicatedWorker`) — applying `Emulation.setUserAgentOverride` and `Emulation.setLocaleOverride` before resuming via `Runtime.runIfWaitingForDebugger` without double-pausing.
-- **Fresh per-attempt incognito `BrowserContext` & WebRTC UDP blocking**: Every `Download` creates and disposes a fresh incognito `BrowserContext` + `Page` (zero cross-request leakage) and automatically passes `--force-webrtc-ip-handling-policy=disable_non_proxied_udp` + `--enforce-webrtc-ip-permission-check` whenever `SafeDialer`, `BlockPrivateIPs`, `Stealth`, or `Proxy` is set.
-- **Localhost SSRF guard proxy (`ProxyBypassList: "<-loopback>"`)**: When `WithSafeDialer(...)` or `WithBlockPrivateIPs(true)` is configured, each `BrowserContext` routes **all** browser traffic through an in-process localhost guard proxy backed by `anansi.SafeDialer` so popups, iframes, Workers, WebSockets, and DNS rebinding cannot bypass SSRF rules.
-- **Same-origin sensitive header isolation, download denial & crash fast-fail**: Auth/session headers (including `Account.Headers` via `anansi.AccountHeaderKeys` + `anansi.IsSensitiveAuthHeader`) are injected strictly same-origin (`anansi.CanonicalOrigin`) and never via page-wide `Network.setExtraHTTPHeaders`. File downloads are denied (`Browser.setDownloadBehavior(deny)`), and CDP crash/detach events cancel navigation immediately with `extrod.ErrPageCrashed`.
-- **Optional External Sidecar Pattern (Camoufox / Patched Browsers)**: Connect any remote CDP-compatible browser server via `extrod.WithControlURL("ws://...")`, or wrap a non-CDP patched browser (such as a Firefox/Camoufox HTTP service) in a small custom `anansi.Downloader` and mount it via `anansi.WithRenderDownloader(...)` or `anansi.NewFallbackDownloader(...)`.
+> [!WARNING]
+> **Localhost SSRF Guard Proxy:** When `WithSafeDialer(...)` or `WithBlockPrivateIPs(true)` is configured, every `BrowserContext` routes all traffic through an in-process localhost guard proxy (`ProxyBypassList: "<-loopback>"`) backed by `anansi.SafeDialer`, preventing popups, iframes, Workers, WebSockets, and DNS rebinding from bypassing SSRF rules.
 
-## Declarative `RenderSpec` & Ephemeral `StorageState`
+| Option | Default | Behavior |
+| :--- | :--- | :--- |
+| `WithPoolSize(n)` | `4` | Max concurrent incognito `BrowserContext` render slots across the pool |
+| `WithMaxBrowsers(n)` | `1` | Max Chromium OS processes managed concurrently (capped by `PoolSize`) |
+| `WithMaxUsesPerBrowser(n)` | `500` | Recycles each Chromium process after `n` renders (`0` disables recycling) |
+| `WithControlURL` / `WithLightweightCDP` | `""` / `false` | Connects to remote CDP or lightweight CDP endpoints (e.g. Lightpanda / sidecar) |
+| `WithSafeDialer` / `WithBlockPrivateIPs` | `nil` / `false` | Routes all browser traffic through the in-process localhost SSRF guard proxy |
+| `WithAllowedHosts(hosts...)` | none | Restricts browser navigations and subresources to exact/wildcard allowed hosts |
+| `WithWaitUntil(w)` | `WaitLoad` | Lifecycle event awaited after navigation (`WaitDOMContentLoaded`, `WaitLoad`, `WaitNetworkIdle`) |
+| `WithRequestTimeout(d)` | `30s` | Per-attempt render timeout; CDP crash/detach cancels immediately with `ErrPageCrashed` |
+| `WithDisableImages(bool)` | `false` | Blocks image subresources to reduce bandwidth and speed up SPA renders |
+| `WithStealth(bool)` | `false` | Enables native C++ stealth, isolated-world DOM queries, and Worker stealth |
+| `WithLocale` / `WithTimezone` | system / UA | Overrides `Emulation.setLocaleOverride`, `--lang`/`--accept-lang`, and timezone |
+| `WithExecutablePath(path)` | auto-discover | Overrides Chromium binary discovery (prefers official desktop Chrome ahead of `chromium`) |
 
-Attach `extrod.WithRenderSpec(...)` and `extrod.WithStorageState(...)` directly to any `*anansi.Request`. Both live in `Request.RawMeta` (`RenderSpecMetaKey` / `StorageStateMetaKey`) and serialize cleanly through `WireEnvelope` — working identically across local and distributed Redis Frontiers.
+## `RenderSpec` & Ephemeral `StorageState`
+
+Attach `extrod.WithRenderSpec(...)` and `extrod.WithStorageState(...)` to any `*anansi.Request` — both serialize cleanly through `WireEnvelope` across local and Redis Frontiers:
 
 | `RenderSpec` Feature | Supported Options & Limits |
 | :--- | :--- |
@@ -126,13 +131,12 @@ Attach `extrod.WithRenderSpec(...)` and `extrod.WithStorageState(...)` directly 
 | **Sequential actions** | Up to `DefaultMaxRenderActions` (`32`): `ActionClick`, `ActionFill`, `ActionScroll`, `ActionWait`, `ActionEval` |
 | **Bounded XHR/Fetch capture** | `CaptureXHRPatterns` (default `32` captures / `1 MiB` per body; hard cap `256` / `16 MiB`); read via `extrod.CapturedXHRs(resp)` |
 | **Screenshots** | `CaptureScreenshot`, `ScreenshotFormat` (`"png"`/`"jpeg"`), `ScreenshotQuality`, `ScreenshotFullPage`; read via `extrod.Screenshot(resp)` |
-| **Ephemeral `StorageState`** | Import up to `512` cookies & `1,024` exact same-origin `LocalStorage` entries (`ErrStorageStateOriginMismatch` on mismatch); export via `CaptureStorageState: true` + `extrod.ExportedStorageState(resp)` |
+| **Ephemeral `StorageState`** | Up to `512` cookies & `1,024` exact same-origin `LocalStorage` entries (`ErrStorageStateOriginMismatch` on mismatch); export via `extrod.ExportedStorageState(resp)` |
 
-> **Automatic cache isolation**: Whenever `WithStorageState` carries cookies or `LocalStorage` and no explicit `SessionIDMetaKey` is set, it stamps a deterministic `"rod-storage:<sha256[:32]>"` session ID so response caches never serve authenticated browser output to other callers.
+> [!NOTE]
+> Whenever `WithStorageState` carries cookies or `LocalStorage` without an explicit `SessionIDMetaKey`, `ext/rod` stamps a deterministic `"rod-storage:<sha256[:32]>"` session ID so response caches never leak authenticated browser output across callers.
 
-## Example: Standalone Interactive Rendering
-
-Call `renderDL.Download` directly when you only need a single rendered page with actions, XHR capture, screenshots, and exported `StorageState`:
+## Standalone Interactive Rendering
 
 ```go
 package main
@@ -165,8 +169,6 @@ func renderInteractivePage(ctx context.Context) ([]extrod.CapturedXHR, []byte, *
 				{Type: extrod.ActionFill, Selector: "input[name=q]", Value: "anansi"},
 				{Type: extrod.ActionClick, Selector: "button[type=submit]"},
 				{Type: extrod.ActionScroll, ScrollY: 1200},
-				{Type: extrod.ActionWait, Delay: 300 * time.Millisecond},
-				{Type: extrod.ActionEval, Script: "window.__ready = true"},
 			},
 			CaptureXHRPatterns:  []string{"/api/v1/items"},
 			MaxXHRCaptures:      8,
@@ -185,21 +187,21 @@ func renderInteractivePage(ctx context.Context) ([]extrod.CapturedXHR, []byte, *
 		return nil, nil, nil, err
 	}
 	defer resp.Close()
-
-	xhrs := extrod.CapturedXHRs(resp)
-	png := extrod.Screenshot(resp)
 	state, _ := extrod.ExportedStorageState(resp)
-	return xhrs, png, state, nil
+	return extrod.CapturedXHRs(resp), extrod.Screenshot(resp), state, nil
 }
 ```
 
-## Complete SPA Walkthrough: Login `StorageState` Reuse, Infinite Scroll, XHR Capture & SSRF Guard
+## Complete SPA Walkthrough
 
-In production `Engine` crawls, mount `RenderDownloader` with `anansi.WithRenderDownloader(renderDL)` and mark only JS-heavy requests with `anansi.WithRender(true)` (static HTML/JSON routes continue using your fast HTTP/TLS downloader). This end-to-end spider:
+Mount `RenderDownloader` via `anansi.WithRenderDownloader(renderDL)` and set `anansi.WithRender(true)` only on JS-heavy requests (static routes keep using your fast HTTP/TLS downloader). This end-to-end spider:
 
-1. Protects every browser navigation, popup, WebSocket, and subresource via `anansi.NewSafeDialer(anansi.WithBlockPrivateHostSuffixes(true))` through `ext/rod`'s localhost SSRF guard proxy.
-2. Logs in once on the `login` route and exports ephemeral `StorageState` (cookies + same-origin `localStorage`).
-3. Emits an authenticated `feed` child request carrying `extrod.WithStorageState(*state)` (WireEnvelope-serializable across workers), scrolls an infinite feed, intercepts paginated XHR JSON via `extrod.CapturedXHRs(resp)`, saves a full-page PNG screenshot via `extrod.Screenshot(resp)`, and emits columnar items:
+1. Enforces `SafeDialer` SSRF rules across all Chromium navigations, popups, Workers, and WebSockets.
+2. Logs in once on `login` and exports ephemeral `StorageState` (cookies + same-origin `localStorage`).
+3. Forwards `extrod.WithStorageState(*state)` to the `feed` route, scrolls an infinite list, captures XHR JSON via `extrod.CapturedXHRs(resp)`, saves a full-page PNG via `extrod.Screenshot(resp)`, and emits columnar items.
+
+<details class="anansi-fold">
+<summary>Expand full runnable SPA spider (158 lines)</summary>
 
 ```go
 package main
@@ -362,4 +364,10 @@ func runSPASpider(ctx context.Context, outDir, screenshotDir string) error {
 }
 ```
 
-Concurrency slots (`RateLimiter.AcquireSlot`) wrap `RenderDownloader.Download` cleanly (Invariant 1). For static HTML/JSON pages, leave `Render: false` so `Engine` routes them to your fast HTTP/TLS downloader while reserving Chromium strictly for JS-heavy routes.
+</details>
+
+## Next Steps
+
+- [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) — Handle WAF soft-blocks, sessions, and JA3/HTTP2 TLS impersonation
+- [Selectors & Feeds](selector-parsing.md) — Parse rendered HTML with multi-charset CSS, XPath, JSON-LD, and Markdown
+- [Examples & Cookbook](examples.md) — Run `examples/ext/rod_spa` against a local Chromium/Chrome binary

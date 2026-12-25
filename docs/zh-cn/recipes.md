@@ -1,367 +1,95 @@
-# 生产级实践、CLI 与开发测试指南
+# 模块与 SPI 速查
 
-[English](../recipes.md) | 简体中文 · [返回 README](https://github.com/ShellMonster/anansi-spider/blob/main/README.zh-CN.md)
+**模块范围：** 根包 `anansi` + 7 个 `ext/*` 子模块 · **GoDoc：** [pkg.go.dev/github.com/ShellMonster/anansi-spider](https://pkg.go.dev/github.com/ShellMonster/anansi-spider)
 
-本文档汇总覆盖根模块 `anansi` 与全部 `ext/*` 扩展模块的 7 组可编译生产级实践、`cmd/anansi` 命令行工具参考，以及全量单元测试、发布校验与集成测试命令。
+本页汇总全部 8 个 Go 模块、SPI 契约与内置后端矩阵、哨兵错误处置策略以及工作区验证命令。可运行的端到端代码与专项详解请查阅 [示例与食谱](guide/examples.md) 及下方各主题指南。
 
----
+## 全部 8 个模块与 GoDoc 索引
 
-## 生产级实践示例
+| 模块 | 导入路径与 GoDoc | 核心能力 |
+| :--- | :--- | :--- |
+| **根模块 `anansi`** | [`github.com/ShellMonster/anansi-spider/anansi`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi) | 零依赖 Go 1.27 SPI、`Engine`、`AirSpider`、`Client`、`SafeDialer`、`HTTPDownloader`、`FallbackDownloader`、`EgressPlanner`、`SessionPool`、`HostBreaker`、`AntiBotClassifier`、`DeltaPipeline`、`FSBlobStore`、`CSVPipeline`、`JSONLPipeline`、`AdminHandler`、`RobotsGuard`、`ParseCURL`、`ParseSitemap`/`ParseFeed`、`testkit` |
+| **`ext/redis`** | [`github.com/ShellMonster/anansi-spider/ext/redis`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/redis) | 分片 Mercator `Frontier`、双模式 `BloomFilter`（`BloomAuto`/`BloomNative`/`BloomRedisStack`）、`ExpireFilter`、GCRA + TTL 槽 `RateLimiter`、`ProxyPool`、`AccountPool`、`CooldownStore`、`DistributedLock`、`DeadLetterSink`、`ResponseCache`、`FreshnessStore`、`RobotsStore`、`StreamPipeline`、`RedisPolicyProvider` |
+| **`ext/sql`** | [`github.com/ShellMonster/anansi-spider/ext/sql`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/sql) | PostgreSQL（`pgx/v5` `UNNEST` Upsert）与 MySQL 分块 Upsert `Pipeline`、关系型 `PostgresFrontier`/`MySQLFrontier`、`PostgresCooldownStore`/`MySQLCooldownStore`、控制面 `TaskStore`/`BatchStore` 及会话级 `MySQLDistributedLock` |
+| **`ext/mongo`** | [`github.com/ShellMonster/anansi-spider/ext/mongo`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/mongo) | MongoDB v2 分块 `BulkWrite` 列式 `Pipeline`，默认幂等 Upsert/Ignore，支持 `WithAutoEnsureUniqueIndex` 与防循环 `bson:",inline"` 展开 |
+| **`ext/tls`** | [`github.com/ShellMonster/anansi-spider/ext/tls`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/tls) | 单引擎 `bogdanfinn/tls-client` `Downloader`，内置 Chrome 144–154 / Firefox / Safari 画像、自定义 JA3 + Akamai HTTP/2 指纹、SSOT 请求头顺序、`SafeDialer` 对齐与 `SessionEvictor` |
+| **`ext/rod`** | [`github.com/ShellMonster/anansi-spider/ext/rod`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/rod) | 池化无头 Chromium `RenderDownloader`、单次独立隐身 `BrowserContext`、本地 `SafeDialer` SSRF 防护代理、`RenderSpec`、`StorageState`、隔离世界隐身与 `WithLightweightCDP` |
+| **`ext/selector`** | [`github.com/ShellMonster/anansi-spider/ext/selector`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/selector) | 惰性多字符集 HTML 解码（`utf-8`/`gbk`/`gb18030`/`big5`/`shift_jis`）、共享 DOM CSS/XPath、`gjson`、缓存正则、`JSONLD()`、`MetaMap()` 与有界 GFM `Markdown()` |
+| **`ext/js`** | [`github.com/ShellMonster/anansi-spider/ext/js`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/js) | 纯 Go 零 CGO `grafana/sobek` JS `Sandbox`，每次调用全新隔离 VM，提供超时看门狗、栈深/脚本/输出上限、`ExtractGlobal[T]`、`EvalJSON[T]` 与 `Call` |
 
-### 1. 独立 `anansi.Client`（浏览器 TLS 模拟 + 降级 + SSRF 防护）
+> [!NOTE]
+> 根模块 `github.com/ShellMonster/anansi-spider` 严格保持**零外部依赖**（ADR-01）。全部 7 个 `ext/*` 均为独立 `go.mod` 子模块，按统一版本同步打标（如 `v0.1.0` 与 `ext/<name>/v0.1.0`），并单向依赖根包 `anansi`。
 
-无需启动完整爬虫引擎，即可将 `anansi.Client` 作为生产级浏览器 HTTP 客户端使用（也可通过 `client.HTTPClient()` 或 `client.RoundTripper()` 适配标准库生态）：
+## SPI 契约与内置后端矩阵
 
-```go
-safeDialer := anansi.NewSafeDialer(
-	anansi.WithBlockPrivateHostSuffixes(true),
-)
+| SPI 契约 | 内存 / 标准库实现（`anansi`） | 分布式 / 扩展模块后端 |
+| :--- | :--- | :--- |
+| **`Frontier`** | `MemoryFrontier`（支持 `WithCheckpointDir`） | `ext/redis.Frontier`（分片 Mercator）、`ext/sql.PostgresFrontier`、`ext/sql.MySQLFrontier` |
+| **`Filter`** | `MemorySetFilter`、`MemoryBloomFilter` | `ext/redis.BloomFilter`（`BloomAuto`/`Native`/`RedisStack`）、`ext/redis.ExpireFilter` |
+| **`RateLimiter`** | `MemoryRateLimiter`（GCRA + AIMD） | `ext/redis.RateLimiter`（Lua 批量 GCRA + ZSET TTL 槽 + AIMD） |
+| **`ProxyPool`** | `MemoryProxyPool` | `ext/redis.ProxyPool`（本地原子快照缓存 + 可选 HTTP 刷新器） |
+| **`AccountPool`** | `MemoryAccountPool` | `ext/redis.AccountPool`（Lua 围栏独占租约、日配额、工作时段） |
+| **`CooldownStore`** | 进程内 `HostBreaker` 冷却表 | `ext/redis.CooldownStore`、`ext/sql.PostgresCooldownStore`、`ext/sql.MySQLCooldownStore` |
+| **`DistributedLock`** | 单进程协调器 | `ext/redis.DistributedLock`、`ext/sql.MySQLDistributedLock` |
+| **`Downloader`** | `HTTPDownloader`、`FallbackDownloader` | `ext/tls.Downloader`、`ext/rod.RenderDownloader` |
+| **`Pipeline`** | `ConsolePipeline`、`CSVPipeline`、`JSONLPipeline`、`DeltaPipeline` | `ext/sql.PostgresPipeline`、`ext/sql.MySQLPipeline`、`ext/mongo.MongoPipeline`、`ext/redis.StreamPipeline` |
+| **`BlobStore`** | `FSBlobStore`（O(1) 内存内容寻址） | 可自定义对象存储实现 `anansi.BlobStore` |
 
-tlsDL := exttls.NewDownloader(
-	exttls.WithSafeDialer(safeDialer),
-	exttls.WithCookies(true),
-)
-defer tlsDL.Close()
+## 哨兵错误与引擎处置策略
 
-httpDL := anansi.NewHTTPDownloader(
-	anansi.WithSafeDialer(safeDialer),
-	anansi.WithCookies(true),
-)
-defer httpDL.Close()
+| 哨兵 / 错误类型 | 触发条件 | Engine 与 Client 行为 |
+| :--- | :--- | :--- |
+| **`anansi.ErrDrop`** | Handler、`ModifyRequest` 或中间件主动丢弃请求 | 静默丢弃；不重试、不入 DLQ、不惩罚出口池 |
+| **`anansi.Fatal(err)`** | 不可恢复的业务或校验错误 | 不可重试、不降级；直接转入 `DeadLetterSink` |
+| **`anansi.Retry(err, ...)`** | 显式请求重试（可选 `WithRetryAfter(d)`） | 在重试预算内重试；优先遵循 `RetryAfter`，再走指数退避 |
+| **`*anansi.SoftBlockError`** | `AntiBotClassifierMiddleware`、`ResponseClassifierMiddleware` 或 `Validator` | 解包为 `*RetryError`；联动 AIMD 降速、代理惩罚、会话淘汰；`Defer=true` 时走 `NackDefer`（不变量 3） |
+| **`anansi.ErrHostCoolingDown`** | 本地 `BreakerMiddleware` 短路（无网络 I/O） | 不降级，`Client` 快速失败；`Engine` 走 `NackDefer` + `CooldownBucket`，绝不污染出口池 |
+| **`anansi.ErrBlockedAddress`** | `SafeDialer` 拦截私网/回环/元数据 IP 或内网后缀 | 策略拒绝：不重试、不降级（`IsTLSHandshakeError` 返回 `false`）、不惩罚出口池 |
+| **`anansi.ErrHostNotAllowed`** | `AllowedHostsMiddleware` / `CheckAllowedHost` 域名不匹配 | 策略拒绝：不重试、不降级、不惩罚出口池 |
+| **`anansi.ErrDisallowedContentType`** | `CheckResponseContentType` 拒绝非允许 MIME 类型 | 策略拒绝：不重试、不降级、不惩罚出口池 |
+| **`anansi.ErrRobotsDisallowed`** | 按需开启的 `RobotsGuard` 禁止访问（或 fail-closed 拉取失败） | 策略拒绝：不重试、不降级、不惩罚出口池 |
+| **`anansi.ErrLeaseLost`** | `AckBatch`/`NackBatch`/`ExtendBatch` 围栏 Token 过期（不变量 2） | 不可重试；Worker 安全中止过期租约结算 |
+| **已关闭哨兵**（`ErrEngineClosed`、`ErrDownloaderClosed`、`ErrClientClosed`、`ErrPipelineClosed`、`ErrDeadLetterSinkClosed`） | 组件调用 `Close()` 后继续发起操作 | 不重试、不降级；快速失败且不污染出口池 |
 
-// 仅在确认为 TLS 握手错误时降级至标准库 HTTPDownloader
-// （IsTLSHandshakeError 对 ErrBlockedAddress 返回 false，避免绕过 SSRF 防护）。
-downloader, err := anansi.NewFallbackDownloader(
-	[]anansi.Downloader{tlsDL, httpDL},
-	anansi.WithFallbackWhen(func(_ *anansi.Request, _ *anansi.Response, err error) bool {
-		return exttls.IsTLSHandshakeError(err)
-	}),
-)
-if err != nil {
-	panic(err)
-}
+## 工作区、发布与集成测试命令
 
-breaker := anansi.NewHostBreaker(
-	anansi.WithBreakerBase(5*time.Minute),
-	anansi.WithBreakerMax(2*time.Hour),
-)
-picker := anansi.NewProfilePicker(anansi.WithBrowserCategories(anansi.CategoryChrome))
+在根模块与全部 7 个 `ext/*` 子模块上同时运行 `go vet` 与 `go test -race`（覆盖 `go.work` 与独立 `GOWORK=off` 两种模式），以及发布校验与混沌压测：
 
-client, err := anansi.NewClient(
-	anansi.WithClientDownloader(downloader),
-	anansi.WithClientMiddlewares(
-		anansi.BreakerMiddleware(breaker),
-		anansi.IdentityMiddleware(picker),
-		anansi.BeforeRequest(func(_ context.Context, req *anansi.Request) error {
-			if req.Headers == nil {
-				req.Headers = make(http.Header)
-			}
-			req.Headers.Set("X-App-Trace", "anansi-client")
-			return nil
-		}),
-	),
-	anansi.WithClientTimeout(15*time.Second),
-	anansi.WithClientMaxRetries(2),
-)
-if err != nil {
-	panic(err)
-}
-defer client.Close()
-
-resp, err := client.Get(ctx, "https://example.com")
-if err != nil {
-	panic(err)
-}
-defer resp.Close()
-```
-
-### 2. 反爬软封禁与粘性会话
-
-使用 `ResponseClassifierMiddleware` 将 HTTP 200 WAF 挑战页或验证码拦截识别为可重试的 `*anansi.SoftBlockError`，并通过 `SessionPool` 联动 `SessionEvictor`（`ext/tls.Downloader.EvictSession`、`HTTPDownloader`、`ProfilePicker`）自动淘汰受损会话并轮换代理、Cookie 与 TLS 连接池：
-
-```go
-sessionPool := anansi.NewSessionPool(
-	anansi.WithSessionMaxErrors(2),
-	anansi.WithSessionPoolTTL(15*time.Minute),
-	anansi.WithSessionEvictors(tlsDL, picker), // tlsDL 通过 EvictSession(id) 实现 SessionEvictor
-)
-defer sessionPool.Close()
-
-classifyWAF := anansi.ResponseClassifierMiddleware(func(_ context.Context, _ *anansi.Request, resp *anansi.Response) error {
-	if strings.Contains(string(resp.Body), "Access Denied") {
-		return anansi.SoftBlock(
-			"waf interstitial",
-			anansi.WithSoftBlockStatus(resp.StatusCode),
-			anansi.WithSoftBlockCooldown(5*time.Second),
-		)
-	}
-	return nil
-})
-
-// 挂载到 anansi.NewClient(..., anansi.WithClientSessionPool(sessionPool), anansi.WithClientMiddlewares(classifyWAF))
-// 或 anansi.NewEngine(..., anansi.WithSessionPool(sessionPool), anansi.WithMiddleware(classifyWAF))
-// 也可直接在 exttls.Downloader 上按会话 ID 手动驱逐：
-tlsDL.EvictSession("sess-burned-1")
-```
-
-### 3. 交互式无头 Chromium 渲染（`ext/rod`）
-
-为单条请求附加可经 `WireEnvelope` 序列化的 `RenderSpec`（DOM 等待、点击/输入/滚动、有界 XHR 捕获、截图）以及单次隐身隔离的临时 `StorageState`，同时借助进程内本地防护代理强制执行 `SafeDialer` SSRF 规则：
-
-```go
-renderDL := extrod.NewRenderDownloader(
-	extrod.WithSafeDialer(anansi.NewSafeDialer()),
-	extrod.WithPoolSize(4),
-	extrod.WithDisableImages(true),
-)
-defer renderDL.Close()
-
-req := anansi.NewRequest(
-	"https://example.com/app",
-	extrod.WithRenderSpec(extrod.RenderSpec{
-		WaitSelector:        "#product-list",
-		WaitSelectorTimeout: 10 * time.Second,
-		Actions: []extrod.RenderAction{
-			{Type: extrod.ActionScroll, ScrollY: 1200},
-			{Type: extrod.ActionClick, Selector: "button.load-more"},
-		},
-		CaptureXHRPatterns:  []string{"/api/v1/items"},
-		MaxXHRCaptures:      8,
-		CaptureStorageState: true,
-	}),
-	extrod.WithStorageState(extrod.StorageState{
-		Origin:       "https://example.com",
-		LocalStorage: map[string]string{"locale": "en-US"},
-	}),
-)
-
-resp, err := renderDL.Download(ctx, &anansi.Attempt{Request: req})
-if err != nil {
-	panic(err)
-}
-defer resp.Close()
-
-xhrs := extrod.CapturedXHRs(resp)
-exportedState, _ := extrod.ExportedStorageState(resp)
-```
-
-### 4. 多字符集解析、JSON-LD 与 LLM 友好 Markdown（`ext/selector`）
-
-`ext/selector` 对每个文档仅执行一次惰性字符集探测与解码（支持 `gbk`/`gb18030`/`big5`/`shift_jis`/`utf-8`），统一提供 CSS、XPath、JSONPath（`gjson`）、正则、结构化元数据及有界 GFM Markdown 提取：
-
-```go
-doc := selector.New(resp, selector.WithMakeAbsoluteLinks(true))
-title := doc.CSS("h1.title").First()
-links := doc.CSS("article a").Links()
-authors, err := doc.XPath("//meta[@name='author']/@content")
-price := doc.JSONString("data.items.0.price")
-emails, err := doc.Re(`[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`)
-jsonLD := doc.JSONLD()
-meta := doc.MetaMap()
-markdown := doc.Markdown(selector.WithMarkdownMainContentOnly(true))
-```
-
-### 5. 断点续爬、抓取预算与增量变更检测
-
-组合原子 `WireEnvelope` 磁盘检查点、阶段一抓取预算（不变量 6）、深度控制及条件请求/增量过滤管线：
-
-> **`robots.txt` 策略说明**：`RobotsGuard` **默认严格关闭**。仅在需要遵守目标站点 RFC 9309 规则时，通过 `anansi.WithRobotsGuard(...)` 显式开启。
-
-```go
-freshness := anansi.NewMemoryFreshnessStore() // 分布式环境可替换为 extredis.NewFreshnessStore(...)
-defer freshness.Close()
-
-basePipe := anansi.NewJSONLPipeline("./out")
-defer basePipe.Close()
-
-deltaPipe := anansi.NewDeltaPipeline(basePipe, freshness, anansi.WithDeltaTTL(7*24*time.Hour))
-defer deltaPipe.Close()
-
-eng, err := anansi.NewAirSpider(
-	MySpider{},
-	anansi.WithCheckpointDir("./checkpoints"),
-	anansi.WithCheckpointInterval(30*time.Second),
-	anansi.WithCrawlBudget(anansi.CrawlBudget{
-		MaxRequests: 10_000,
-		MaxItems:    5_000,
-		MaxDuration: 30 * time.Minute,
-	}),
-	anansi.WithMaxDepth(3),
-	anansi.WithDepthPriority(-10),
-	anansi.WithMiddleware(anansi.ConditionalFetchMiddleware(freshness)),
-	anansi.WithPipeline(deltaPipe),
-	// 默认严格关闭，按需显式启用：
-	// anansi.WithRobotsGuard(anansi.NewRobotsGuard(anansi.WithRobotsUserAgent("AnansiBot/1.0"))),
-)
-```
-
-### 6. 分布式后端与自定义指纹（`ext/redis`、`ext/sql`、`ext/mongo`、`ext/tls`）
-
-```go
-// Redis Lua 围栏账号池（支持工作时段、日配额、独占租约与自动重登）
-acctPool, err := extredis.NewAccountPool(extredis.AccountPoolConfig{
-	Client:              rdb,
-	Spider:              "articles",
-	DefaultExclusiveTTL: 30 * time.Second,
-})
-defer acctPool.Close()
-
-// Redis Streams 列式 ItemBatch 管线
-streamPipe, err := extredis.NewStreamPipeline(extredis.StreamPipelineConfig{
-	Client: rdb,
-	Spider: "articles",
-	MaxLen: 100_000,
-})
-defer streamPipe.Close()
-
-// PostgreSQL UNNEST Upsert 与 MySQL 分块 Upsert 管线（遵循不变量 5 默认幂等）
-pgPipe, err := extsql.NewPostgresPipeline(pgPool, extsql.PostgresPipelineConfig{
-	ConflictPolicy: extsql.ConflictUpsert,
-})
-mysqlPipe, err := extsql.NewMySQLPipeline(mysqlDB, extsql.MySQLPipelineConfig{
-	ConflictPolicy: extsql.ConflictUpsert,
-})
-
-// MongoDB v2 分块 BulkWrite Upsert 管线
-mongoPipe, err := extmongo.NewMongoPipeline(
-	mongoClient.Database("crawl"),
-	extmongo.WithConflictPolicy(extmongo.ConflictUpsert),
-	extmongo.WithAutoEnsureUniqueIndex(true),
-	extmongo.WithMaxModelsPerBulk(1000),
-)
-
-// ext/tls 自定义 JA3 + Akamai HTTP/2 指纹
-customTLS := exttls.NewDownloader(
-	exttls.WithCustomFingerprint(exttls.CustomFingerprint{
-		Name:                 "chrome-custom",
-		JA3:                  "771,4865-4866-4867-49195-49199,0-23-65281-10-11-35-16-5-13-18-51-45-43-27-17513,29-23-24,0",
-		AkamaiH2:             "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
-		GREASE:               true,
-		PermuteExtensions:    true,
-		CertCompressionAlgos: []string{"brotli"},
-	}),
-	exttls.WithBlockPrivateIPs(true),
-)
-if err := customTLS.Err(); err != nil {
-	panic(err)
-}
-defer customTLS.Close()
-```
-
-### 7. 运维与测试工具：暂停恢复、管理端点、分片压缩输出、流式 Blob 与 VCR
-
-```go
-// 运行时流控（暂停拉取新租约，同时让在途解析与刷盘安全完成）
-eng.Pause()
-eng.Resume()
-
-// 只读运维观测 HTTP 端点：/healthz、/stats、/batch、/metrics
-admin := anansi.NewAdminHandler(
-	anansi.WithAdminEngine(eng),
-	anansi.WithAdminBearerToken(os.Getenv("ANANSI_ADMIN_TOKEN")),
-)
-_ = http.ListenAndServe("127.0.0.1:9090", admin)
-
-// 按大小自动切分并开启 Gzip 压缩的 CSV 与 JSONL 管线
-csvPipe := anansi.NewCSVPipeline("./out", anansi.WithCSVMaxFileBytes(64<<20), anansi.WithCSVGzip(true))
-jsonlPipe := anansi.NewJSONLPipeline("./out", anansi.WithJSONLMaxFileBytes(64<<20), anansi.WithJSONLGzip(true))
-
-// O(1) 内存内容寻址流式 Blob 存储（搭配 anansi.WithBodyMode(anansi.BodyStream) 使用）
-blobs, err := anansi.NewFSBlobStore("./blobs", anansi.WithBlobMaxBytes(50<<20))
-defer blobs.Close()
-meta, err := blobs.PutStream(ctx, "report.pdf", resp.BodyStream)
-
-// 基于 WireEnvelope 且经过 SSOT 脱敏的确定性 VCR 离线测试磁带
-cassette, err := testkit.OpenCassette("testdata/catalog.vcr.jsonl", testkit.VCRRecordMissing)
-defer cassette.Close()
-recordedDL := cassette.Downloader(anansi.NewHTTPDownloader())
-```
-
----
-
-## 命令行工具（`cmd/anansi`）
-
-```sh
-# 打印 CLI 版本与 Go 运行时信息
-go run ./cmd/anansi version
-
-# 校验并去重 JSONL 死信（DLQ）或请求文件
-go run ./cmd/anansi replay -input deadletters.jsonl -validate-only
-
-# 规范化并去重输出新的重放文件（添加 -wire 可封装为 WireEnvelope JSON）
-go run ./cmd/anansi replay -input deadletters.jsonl -output replay.jsonl
-
-# 直接通过 AirSpider 重放已校验请求并将结果写入 JSONL 目录
-go run ./cmd/anansi replay -input deadletters.jsonl -execute -out-dir ./replay-out -concurrency 4
-
-# 检查 DLQ、磁盘检查点或 testkit VCR 磁带文件（输出 URL 脱敏后的摘要与样本）
-go run ./cmd/anansi inspect -file ./checkpoints/checkpoint.json -kind auto -limit 10
-```
-
----
-
-## 开发、测试与集成测试套件
-
-### 启用 Git Hooks（每次克隆执行一次）
-
-```sh
-git config core.hooksPath .githooks
-```
-
-### 全量单元测试、静态检查与发布校验（全部 8 个模块）
-
-```sh
-# 根模块（包含 AST 架构守卫、CLI 与示例构建）
-go vet ./...
-go test -race -count=1 ./...
+```bash
+# 1. 根模块（含 AST 架构守卫、CLI 与核心示例构建）
+go vet ./... && go test -race -count=1 ./...
 go build ./cmd/anansi ./examples/...
 
-# 全部 7 个扩展子模块（workspace 模式）
+# 2. 全部 7 个 ext/* 子模块（workspace 模式 + 独立 GOWORK=off 模式）
 for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
   (cd "$mod" && go vet ./... && go test -race -count=1 ./...)
-done
-
-# 独立 GOWORK=off 校验（根模块及所有 ext/* 子模块）
-GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...
-for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
   (cd "$mod" && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
 done
 
-# 校验 ADR-01 零依赖根模块、ext/* 版本对齐及 GOWORK=off 测试
+# 3. 发布门禁（ADR-01 零依赖根模块、ext/* 版本同步、GOWORK=off 测试）
 ./scripts/verify_release_tags.sh --check-current
 
-# 运行混沌长稳压测（覆盖 429/WAF/慢速响应/连接重置/重定向/gzip 及 Goroutine/堆内存/FD 上限）
+# 4. 混沌长稳压测（429/WAF/慢速响应/连接重置/重定向/gzip + 资源上限）
 (cd benchmarks && GOWORK=off go run ./soak -duration 10s -concurrency 8)
 ```
 
+> [!TIP]
+> 修改任意 `ext/*` 子模块时，除 `go.work` 模式外务必额外执行 `GOWORK=off` 校验，确保独立安装该子模块的下游用户不会遇到 `go.mod` 依赖缺失或意外跨模块引用。
+
 ### 集成测试套件（`//go:build integration`）
 
-- **Redis（`ext/redis`）**：若 `PATH` 中存在 `redis-server` 会自动拉起临时实例，也可通过 `ANANSI_TEST_REDIS_ADDR` 指定外部地址：
-  ```sh
-  (cd ext/redis && go vet -tags=integration ./... && go test -race -tags=integration -count=1 -v ./...)
-  ```
-- **SQL（`ext/sql`）**：配置 `ANANSI_TEST_PG_DSN` 和/或 `ANANSI_TEST_MYSQL_DSN`：
-  ```sh
-  (cd ext/sql && go vet -tags=integration ./... && go test -race -tags=integration -count=1 -v ./...)
-  ```
-- **无头浏览器（`ext/rod`）**：使用本机安装的 Chromium/Chrome：
-  ```sh
-  (cd ext/rod && go vet -tags=integration ./... && go test -race -tags=integration -count=1 -v ./...)
-  ```
-- **TLS 指纹模拟（`ext/tls`）**：实网 TLS 指纹验证：
-  ```sh
-  (cd ext/tls && go vet -tags=integration ./... && go test -race -tags=integration -count=1 -v ./...)
-  ```
-- **MongoDB（`ext/mongo`）**：配置 `ANANSI_TEST_MONGO_URI`：
-  ```sh
-  (cd ext/mongo && go vet -tags=integration ./... && go test -race -tags=integration -count=1 -v ./...)
-  ```
+| 模块 | 前置条件 / 环境变量 | 运行命令 |
+| :--- | :--- | :--- |
+| **`ext/redis`** | `PATH` 中的本地 `redis-server` 或 `ANANSI_TEST_REDIS_ADDR` | `(cd ext/redis && go test -race -tags=integration -count=1 -v ./...)` |
+| **`ext/sql`** | `ANANSI_TEST_PG_DSN` 与/或 `ANANSI_TEST_MYSQL_DSN` | `(cd ext/sql && go test -race -tags=integration -count=1 -v ./...)` |
+| **`ext/mongo`** | `ANANSI_TEST_MONGO_URI` | `(cd ext/mongo && go test -race -tags=integration -count=1 -v ./...)` |
+| **`ext/rod`** | 本机已安装 Chrome / Chromium 可执行文件 | `(cd ext/rod && go test -race -tags=integration -count=1 -v ./...)` |
+| **`ext/tls`** | 可出网的实时 TLS 连接环境 | `(cd ext/tls && go test -race -tags=integration -count=1 -v ./...)` |
 
----
+## 指南总索引
 
-## 相关文档
-
-- [README](https://github.com/ShellMonster/anansi-spider/blob/main/README.zh-CN.md) — 概览、安装、快速开始与核心基准测试摘要。
-- [架构设计 v5](architecture.md) — SPI 契约、Redis 键/Lua 布局与六大系统不变量。
-- [性能基准报告](https://github.com/ShellMonster/anansi-spider/blob/main/benchmarks/RESULTS.md) — 完整多规模与微基准测试报告。
-- [工程规范手册](https://github.com/ShellMonster/anansi-spider/blob/main/AGENTS.md) — ADR-01..ADR-12、Go 禁令、SSOT 原则与 PR 流程。
+- **快速开始**：[快速上手](guide/quickstart.md) · [示例与食谱](guide/examples.md)
+- **核心抓取**：[爬虫与运行模式](guide/spiders.md) · [请求与路由](guide/request-response.md) · [独立客户端](guide/client.md) · [去重与检查点](guide/dedup-checkpoint.md)
+- **流控、反爬与 JS**：[限速与出口调度](guide/rate-limit-egress.md) · [反爬、会话与 TLS](guide/anti-bot-sessions.md) · [JS 与无头浏览器](guide/browser-rod.md)
+- **解析与存储**：[选择器与 Feed](guide/selector-parsing.md) · [管线、增量与 Blob](guide/pipelines-storage.md) · [常用工具](guide/utilities.md)
+- **运维与参考**：[运维、CLI 与测试](guide/ops-testing.md) · [架构设计 v5](architecture.md) · [常见问题](guide/faq.md)

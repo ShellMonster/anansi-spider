@@ -1,4 +1,6 @@
-# 去重、检查点与抓取预算
+# 去重与检查点
+
+**模块：** `anansi`、`ext/redis`、`ext/sql` · **GoDoc：** [pkg.go.dev/anansi](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
 Anansi Spider 面向崩溃安全、可断点续爬与有界抓取而设计——将 Ack 后去重与原子 `WireEnvelope` 检查点、深度控制、抓取预算以及严格按需开启的 `robots.txt` 治理组合在一起。
 
@@ -18,9 +20,10 @@ Anansi Spider 面向崩溃安全、可断点续爬与有界抓取而设计——
 | `ext/redis.BloomFilter`（`anansi.BloomRedisStack`） | 分布式 | 独立 `:bf:stack` 键上的原生 RedisBloom `BF.*` 指令 |
 | `ext/redis.ExpireFilter` | 分布式 | 基于滑动窗口 TTL ZSET 的周期性重抓去重 |
 
-> **数据库行级去重（`ext/sql` 与 `ext/mongo`）**：由于 Ack 后去重在故障恢复或高并发多路扇入下提供至少一次（at-least-once）投递保证，所有内置 SQL/Mongo 管线默认采用幂等 Upsert/Ignore（不变量 5），并在写入前执行批内唯一键去重（`ext/sql` 可避免 PostgreSQL `SQLSTATE 21000` 与 MySQL 单批重复键错误）。如需跨轮次内容变更去重，可叠加 [`DeltaPipeline`](pipelines-storage.md)。
+> [!NOTE]
+> 由于 Ack 后去重在故障恢复或高并发多路扇入下提供至少一次（at-least-once）投递保证，所有内置 `ext/sql` 与 `ext/mongo` 管线默认采用幂等 Upsert/Ignore（不变量 5）并附带批内唯一键去重。如需跨轮次内容变更去重，可叠加 [`DeltaPipeline`](pipelines-storage.md)。
 
-### 选择自定义去重 `Filter`（Set、Bloom、Redis BloomAuto 与 ExpireFilter）
+### 选择自定义去重 `Filter`
 
 通过 `anansi.WithFilter(...)` 挂载任意 `anansi.Filter`（后传入选项覆盖前面的 `WithMemoryDedup` / `WithMemoryBloomDedup`）：
 
@@ -40,15 +43,10 @@ import (
 func selectDedupFilter(ctx context.Context, mode string, rdb goredis.UniversalClient) (anansi.Filter, error) {
 	switch mode {
 	case "memory-set":
-		// 64 分片精确内存集合（适合 <= 50 万 URL）
 		return anansi.NewMemorySetFilter(), nil
-
 	case "memory-bloom":
-		// 紧凑 64 分片纯 Go Bloom 过滤器（100 万 URL、fp=0.001 仅占约 2.09 MiB）
 		return anansi.NewMemoryBloomFilter(1_000_000, 0.001)
-
 	case "redis-bloom":
-		// 分布式双模式 Bloom：首次探测 RedisBloom 并在 :dedup:meta 固化（ADR-11）
 		return extredis.NewBloomFilter(ctx, extredis.BloomConfig{
 			Client:        rdb,
 			Spider:        "catalog",
@@ -56,40 +54,36 @@ func selectDedupFilter(ctx context.Context, mode string, rdb goredis.UniversalCl
 			ExpectedItems: 5_000_000,
 			FPRate:        0.001,
 		})
-
 	case "redis-expire":
-		// 滑动窗口 TTL ZSET 去重，URL 在 24 小时后自动恢复可重抓状态
 		return extredis.NewExpireFilter(extredis.ExpireFilterConfig{
 			Client: rdb,
 			Spider: "catalog",
 			TTL:    24 * time.Hour,
 		})
-
 	default:
 		return nil, fmt.Errorf("unknown dedup filter mode %q", mode)
 	}
 }
 ```
 
-## 单机断点续爬检查点（`WithCheckpointDir`）
+## 断点续爬检查点
 
-将 `MemoryFrontier` 中的待抓 URL、活跃分桶冷却截止时间与 `MemorySetFilter` / `MemoryBloomFilter` 状态以原子 `WireEnvelope` 文件持久化到 `<dir>/checkpoint.json`（`0700`/`0600` 权限，临时文件 + `fsync` + 原子重命名）：
+`anansi.WithCheckpointDir(dir)` 将 `MemoryFrontier` 待抓 URL、活跃分桶冷却截止时间与 `MemorySetFilter` / `MemoryBloomFilter` 状态原子持久化至 `<dir>/checkpoint.json`（`0700`/`0600` 权限，临时文件 + `fsync` + 原子重命名）：
 
-- 按周期自动保存（`WithCheckpointInterval`，默认 `30s`），并在优雅关停时自动落盘一次。
-- 严格**先导出** `CheckpointFrontier.ExportPending()` 与可选的 `CheckpointCooldownFrontier.ExportBucketCooldowns(now)`（持久化至 `CheckpointSnapshot.BucketCooldowns`），**再导出** `CheckpointFilter.ExportCheckpoints()`，避免并发的 `InFlight -> Ack -> Filter.AddBatch` 切换产生状态空洞。
-- 使用同一 `WithCheckpointDir` 重启后，`Engine` 自动恢复待抓队列、历史去重状态以及尚未过期的 `CheckpointSnapshot.BucketCooldowns`（经 `Frontier.CooldownBucket` 写回），确保暂停/重启后不会立即重新冲击仍在冷却中的域名。
+- 按周期自动保存（`WithCheckpointInterval`，默认 `30s`），并在优雅关停时自动落盘。
+- 严格**先导出** `CheckpointFrontier.ExportPending()` 与 `CheckpointCooldownFrontier.ExportBucketCooldowns(now)`，**再导出** `CheckpointFilter.ExportCheckpoints()`，避免并发 `InFlight -> Ack -> Filter.AddBatch` 切换产生状态空洞。
+- 使用同一 `WithCheckpointDir` 重启后，`Engine` 自动恢复待抓队列、历史去重状态以及未过期的 `BucketCooldowns`（经 `Frontier.CooldownBucket` 写回）。
 
-在**分布式环境**下，`ext/redis.Frontier` + `ext/redis.BloomFilter` 以及关系型 `ext/sql` 队列（`PostgresFrontier` / `MySQLFrontier`）本身即持久化待抓请求与分桶冷却状态，重启 Worker 后会自动回收过期租约继续抓取。
+在**分布式环境**下，`ext/redis.Frontier` + `ext/redis.BloomFilter` 与关系型 `ext/sql` 队列（`PostgresFrontier` / `MySQLFrontier`）本身即持久化待抓请求与分桶冷却状态，重启 Worker 后自动回收过期租约。
 
-## 深度边界、优先级与 `CrawlBudget`
+## 深度边界与 `CrawlBudget`
 
 - **`WithMaxDepth(n)`**：在 `Frontier.PushBatch` 与 `Filter` **之前**的发射边界，拒绝 `RequestDepth(req) > n` 的种子与子请求。
-- **`WithDepthPriority(delta)`**：按 `childDepth * delta` 调整子请求 `Priority`（由于较小 `Priority` 先执行，正 `delta` 为广度优先 BFS，负 `delta` 为深度优先 DFS）。
-- **`WithCrawlBudget(CrawlBudget{MaxRequests, MaxItems, MaxDuration})`**：在高并发下实时执行生产级止损阈值。任一正阈值触发后，`Engine` 立即进入**阶段一优雅关停**（`Engine.Stop()`，不变量 6），在途任务安全排空，未弹出队列的 URL 完整保留在 `Frontier` 中以备续爬。
+- **`WithDepthPriority(delta)`**：按 `childDepth * delta` 调整子请求 `Priority`（正值为 BFS，负值为 DFS，因为较小 `Priority` 先执行）。
+- **`WithCrawlBudget(CrawlBudget{MaxRequests, MaxItems, MaxDuration})`**：在高并发下实时执行止损阈值。任一正阈值触发后，`Engine` 立即进入**阶段一优雅关停**（`Engine.Stop()`，不变量 6），在途任务安全排空，未弹出 URL 完整保留在 `Frontier` 中以备续爬。
 
-### 完整两轮断点续爬示例（`WithCheckpointDir` + `WithCrawlBudget` + `WithMaxDepth`）
-
-在下面这个两轮运行流程中，第一轮触发 `CrawlBudget{MaxRequests: 2}` 后安全关停，将剩余待抓 URL 与 Ack 后 Bloom 去重状态原子落盘到 `<checkpointDir>/checkpoint.json`；第二轮打开同一 `WithCheckpointDir`，自动跳过已 Ack 的 URL 并续爬完成剩余任务：
+<details class="anansi-fold">
+<summary>展开完整两轮断点续爬示例（102 行）</summary>
 
 ```go
 package main
@@ -196,15 +190,18 @@ func runTwoPhaseResumableCrawl(ctx context.Context, checkpointDir, outDir string
 }
 ```
 
-## 按需开启的 `robots.txt` 治理（默认关闭）
+</details>
 
+## 按需开启 `robots.txt`（默认关闭）
+
+> [!IMPORTANT]
 > **`RobotsGuard` 默认严格关闭。** 除非显式传入 `anansi.WithRobotsGuard(...)`，否则 Anansi Spider 不会发送任何 `/robots.txt` 请求。
 
 显式开启后，`RobotsGuard` 会在 `AccountPool.Acquire`、`SessionPool.Acquire`、`EgressPlanner.Plan` 与 `AcquireSlot` **之前**执行 RFC 9309 规则评估：
 
 - 通过 `singleflight` 合并 `/robots.txt` 拉取，响应体上限 `500 KiB`（RFC 9309 §2.5），缓存于 `MemoryRobotsStore`（默认上限 4,096 个 Origin）或 `ext/redis.RobotsStore`。
 - 瞬时网络拉取错误默认放行（`WithRobotsFailOpen(true)`），而 SSRF `ErrBlockedAddress` 始终严格拦截（fail-closed）。
-- 可通过 `WithRobotsRespectCrawlDelay(true)` 在获取并发槽前遵守 `Crawl-delay`。被规则禁止的 URL 直接返回 `ErrRobotsDisallowed`，不会消耗重试预算或污染出口池。
+- 可通过 `WithRobotsRespectCrawlDelay(true)` 在获取并发槽前遵守 `Crawl-delay`。被禁止的 URL 直接返回 `ErrRobotsDisallowed`，不会消耗重试预算或污染出口池。
 
 ```go
 package main
@@ -216,8 +213,6 @@ import (
 )
 
 func buildSpiderWithOptInRobots(spider anansi.Spider, pipe anansi.Pipeline) (*anansi.Engine, error) {
-	// RobotsGuard 默认严格关闭；仅当需要启用 RFC 9309 /robots.txt 校验时，
-	// 显式构造并传入 WithRobotsGuard。
 	robots := anansi.NewRobotsGuard(
 		anansi.WithRobotsUserAgent("AnansiBot/1.0"),
 		anansi.WithRobotsTTL(time.Hour),
@@ -241,3 +236,9 @@ func buildSpiderWithOptInRobots(spider anansi.Spider, pipe anansi.Pipeline) (*an
 	)
 }
 ```
+
+## 下一步
+
+- [管线、增量与 Blob](pipelines-storage.md) — 搭配幂等 SQL/Mongo Upsert 与 `DeltaPipeline`
+- [限速与出口调度](rate-limit-egress.md) — 配置 GCRA 限速、代理池与登录态账号租约
+- [运维、CLI 与测试](ops-testing.md) — 使用 `cmd/anansi inspect` 检查磁盘检查点并验证离线续爬
