@@ -163,6 +163,34 @@ func (f *MemoryFrontier) CooldownBucket(ctx context.Context, bucketKey string, u
 	return nil
 }
 
+// ExportBucketCooldowns implements CheckpointCooldownFrontier, returning a
+// fresh copy of all active bucket cooldown deadlines strictly after now.
+// When now is zero, the frontier clock is used.
+func (f *MemoryFrontier) ExportBucketCooldowns(now time.Time) (map[string]time.Time, error) {
+	if now.IsZero() {
+		now = f.now()
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.closed {
+		return nil, ErrFrontierClosed
+	}
+
+	var out map[string]time.Time
+	for _, b := range f.buckets {
+		if b == nil || b.cooldownUntil.IsZero() || !b.cooldownUntil.After(now) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]time.Time)
+		}
+		out[b.key.Value()] = b.cooldownUntil
+	}
+	return out, nil
+}
+
 // Stats returns point-in-time queue depth metrics.
 func (f *MemoryFrontier) Stats(ctx context.Context) (FrontierStats, error) {
 	if err := ctx.Err(); err != nil {

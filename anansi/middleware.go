@@ -222,6 +222,7 @@ type SoftBlockError struct {
 	StatusCode    int
 	Cooldown      time.Duration
 	RetireSession bool
+	Defer         bool
 	Err           error
 }
 
@@ -295,6 +296,15 @@ func WithSoftBlockCooldown(d time.Duration) SoftBlockOption {
 func WithSoftBlockRetireSession(retire bool) SoftBlockOption {
 	return func(e *SoftBlockError) {
 		e.RetireSession = retire
+	}
+}
+
+// WithSoftBlockDefer controls whether Engine defers the lease via NackDefer
+// (preserving Lease.Failures per Invariant 3, bounded by MaxThrottleDefers)
+// instead of consuming retry budget via NackRetry. Defaults to false.
+func WithSoftBlockDefer(deferBudget bool) SoftBlockOption {
+	return func(e *SoftBlockError) {
+		e.Defer = deferBudget
 	}
 }
 

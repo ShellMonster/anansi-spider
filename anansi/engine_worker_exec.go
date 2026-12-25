@@ -249,6 +249,10 @@ func (r *engineRun) processLease(fetchCtx, workCtx context.Context, lease Lease)
 			recordSession(statusCode, dlErr)
 		}
 		releaseAccount()
+		if sb, ok := IsSoftBlock(dlErr); ok && sb.Defer {
+			r.deferSoftBlock(workCtx, lease, plan, bucketKey, hookResp, sb, dlErr, retryAfter)
+			return
+		}
 		r.handleTerminalOrRetry(workCtx, lease, hookResp, dlErr)
 		return
 	}
@@ -313,6 +317,10 @@ func (r *engineRun) processLease(fetchCtx, workCtx context.Context, lease Lease)
 				}
 			}
 			releaseAccount()
+			if sb, ok := IsSoftBlock(valErr); ok && sb.Defer {
+				r.deferSoftBlock(workCtx, lease, plan, bucketKey, resp, sb, valErr, valRetryAfter)
+				return
+			}
 			r.handleTerminalOrRetry(workCtx, lease, resp, valErr)
 			return
 		}
