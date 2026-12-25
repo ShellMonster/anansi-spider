@@ -1544,3 +1544,363 @@ func TestStandaloneStealthLocaleSyncAndBarePrimarySubtag(t *testing.T) {
 		}
 	})
 }
+
+func TestStealthProfileChimeraGuard(t *testing.T) {
+	const (
+		mac156HeadlessUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
+		mac156CleanUA    = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+		linux150UA       = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+		custom142WinUA   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
+	)
+
+	findBuiltin := func(name string) anansi.BrowserProfile {
+		t.Helper()
+		for _, p := range anansi.BuiltinProfiles(anansi.CategoryChrome, anansi.CategoryMobileChrome) {
+			if p.Name == name {
+				return p.Clone()
+			}
+		}
+		t.Fatalf("builtin profile %q not found", name)
+		return anansi.BrowserProfile{}
+	}
+
+	chrome150Mac := findBuiltin("chrome_150_macos")
+	chrome150Linux := findBuiltin("chrome_150_linux")
+	chrome156Mac := chrome150Mac.Clone()
+	chrome156Mac.Name = "chrome_156_macos"
+	chrome156Mac.Version = "156.0.7999.10"
+	chrome156Mac.UA = mac156CleanUA
+	sec156, full156 := anansi.ChromiumSecCHUA("Google Chrome", "156", "156.0.7999.10")
+	chrome156Mac.Headers["Sec-Ch-Ua"] = sec156
+	chrome156Mac.Headers["Accept-Language"] = "ja-JP,ja;q=0.9"
+	chrome156Mac.HighEntropyHints["Sec-Ch-Ua-Full-Version"] = `"156.0.7999.10"`
+	chrome156Mac.HighEntropyHints["Sec-Ch-Ua-Full-Version-List"] = full156
+	chrome156Mac.HighEntropyHints["Sec-Ch-Ua-Platform-Version"] = `"15.2.0"`
+
+	chrome156Win := findBuiltin("chrome_150_windows")
+	chrome156Win.Name = "chrome_156_windows"
+	chrome156Win.Version = "156.0.7999.10"
+	chrome156Win.UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+	chrome156Win.Headers["Sec-Ch-Ua"] = sec156
+	chrome156Win.Headers["Accept-Language"] = "de-DE,de;q=0.9"
+	chrome156Win.HighEntropyHints["Sec-Ch-Ua-Full-Version"] = `"156.0.7999.10"`
+	chrome156Win.HighEntropyHints["Sec-Ch-Ua-Full-Version-List"] = full156
+
+	// 1. Direct helper checks.
+	if !isProfileStampedUserAgent("", chrome150Mac.UA, &chrome150Mac) {
+		t.Fatal("expected profile UA with empty defaultUA to be classified as profile-stamped")
+	}
+	if isProfileStampedUserAgent(custom142WinUA, chrome150Mac.UA, &chrome150Mac) {
+		t.Fatal("expected non-empty defaultUA to bypass profile-stamped guard")
+	}
+	if isProfileStampedUserAgent("", custom142WinUA, &chrome150Mac) {
+		t.Fatal("expected custom request UA != profile.UA to bypass profile-stamped guard")
+	}
+	if !profileMatchesNativeBrowser(&chrome156Mac, mac156HeadlessUA, "HeadlessChrome/156.0.7680.153", "linux") {
+		t.Fatal("expected matching macOS Chrome 156 profile to match native macOS Chrome 156")
+	}
+	if profileMatchesNativeBrowser(&chrome150Mac, mac156HeadlessUA, "HeadlessChrome/156.0.7680.153", "darwin") {
+		t.Fatal("expected Chrome 150 macOS profile to mismatch native Chrome 156 macOS")
+	}
+	if profileMatchesNativeBrowser(&chrome156Win, mac156HeadlessUA, "HeadlessChrome/156.0.7680.153", "darwin") {
+		t.Fatal("expected Chrome 156 Windows profile to mismatch native Chrome 156 macOS")
+	}
+	if !profileMatchesNativeBrowser(&chrome150Linux, linux150UA, "Chrome/150.0.7918.65", "darwin") {
+		t.Fatal("expected Linux profile to match remote Linux Chrome 150 regardless of host GOOS")
+	}
+	if profileMatchesNativeBrowser(&chrome150Mac, linux150UA, "Chrome/150.0.7918.65", "darwin") {
+		t.Fatal("expected macOS profile to mismatch remote Linux Chrome 150 regardless of host GOOS")
+	}
+	if !profileMatchesNativeBrowser(&chrome156Mac, "HeadlessChrome/156.0.0.0", "", "darwin") {
+		t.Fatal("expected hostGOOS fallback when nativeUA omits OS token")
+	}
+	if profileMatchesNativeBrowser(&chrome156Win, "HeadlessChrome/156.0.0.0", "", "darwin") {
+		t.Fatal("expected hostGOOS fallback to reject Windows profile on darwin")
+	}
+	if !profileMatchesNativeBrowser(&chrome150Mac, "", "", "darwin") {
+		t.Fatal("expected empty Browser.getVersion to degrade cleanly without dropping profile")
+	}
+
+	runSession := func(
+		t *testing.T,
+		versionRes *proto.BrowserGetVersionResult,
+		versionErr *cdp.Error,
+		opts []Option,
+		attempt *anansi.Attempt,
+		emitWorkers bool,
+	) (
+		pageLocales []proto.EmulationSetLocaleOverride,
+		pageUAs []proto.EmulationSetUserAgentOverride,
+		workerLocales map[string]proto.EmulationSetLocaleOverride,
+		workerUAs map[string]proto.EmulationSetUserAgentOverride,
+	) {
+		t.Helper()
+		var (
+			mu       sync.Mutex
+			emitted  bool
+			resumed  = make(chan string, 4)
+			wLocales = make(map[string]proto.EmulationSetLocaleOverride)
+			wUAs     = make(map[string]proto.EmulationSetUserAgentOverride)
+		)
+		drv, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+			func(r mockCDPRequest, emit func(mockCDPEvent)) (bool, any, *cdp.Error) {
+				switch r.Method {
+				case "Browser.getVersion":
+					if versionErr != nil {
+						return true, nil, versionErr
+					}
+					if versionRes != nil {
+						return true, *versionRes, nil
+					}
+					return true, proto.BrowserGetVersionResult{}, nil
+				case "Emulation.setLocaleOverride":
+					var p proto.EmulationSetLocaleOverride
+					_ = json.Unmarshal(r.Params, &p)
+					mu.Lock()
+					if r.SessionID == "sess-1" {
+						pageLocales = append(pageLocales, p)
+					} else {
+						wLocales[r.SessionID] = p
+					}
+					mu.Unlock()
+					return true, map[string]any{}, nil
+				case "Emulation.setUserAgentOverride":
+					var p proto.EmulationSetUserAgentOverride
+					_ = json.Unmarshal(r.Params, &p)
+					mu.Lock()
+					if r.SessionID == "sess-1" {
+						pageUAs = append(pageUAs, p)
+					} else {
+						wUAs[r.SessionID] = p
+					}
+					mu.Unlock()
+					return true, map[string]any{}, nil
+				case "Runtime.runIfWaitingForDebugger":
+					resumed <- r.SessionID
+					return true, map[string]any{}, nil
+				case "Page.navigate":
+					if emitWorkers {
+						mu.Lock()
+						shouldEmit := !emitted
+						emitted = true
+						mu.Unlock()
+						if shouldEmit {
+							emit(mockCDPEvent{
+								SessionID: "sess-1",
+								Method:    "Target.attachedToTarget",
+								Params: proto.TargetAttachedToTarget{
+									SessionID:          "chimera-dw",
+									WaitingForDebugger: true,
+									TargetInfo: &proto.TargetTargetInfo{
+										TargetID:         "t-dw",
+										Type:             "worker",
+										BrowserContextID: "ctx-1",
+									},
+								},
+							})
+							emit(mockCDPEvent{
+								SessionID: "",
+								Method:    "Target.attachedToTarget",
+								Params: proto.TargetAttachedToTarget{
+									SessionID:          "chimera-sw",
+									WaitingForDebugger: true,
+									TargetInfo: &proto.TargetTargetInfo{
+										TargetID:         "t-sw",
+										Type:             "shared_worker",
+										BrowserContextID: "ctx-1",
+									},
+								},
+							})
+							for i := 0; i < 2; i++ {
+								select {
+								case <-resumed:
+								case <-time.After(2 * time.Second):
+									t.Errorf("timed out waiting for worker resume %d", i)
+								}
+							}
+						}
+					}
+					return false, nil, nil
+				}
+				return false, nil, nil
+			},
+		))
+		allOpts := append([]Option{withBrowserFactory(&staticDriverFactory{driver: drv})}, opts...)
+		dl := NewRenderDownloader(allOpts...)
+		defer dl.Close()
+
+		if _, err := dl.Download(context.Background(), attempt); err != nil {
+			t.Fatalf("Download failed: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		return pageLocales, pageUAs, wLocales, wUAs
+	}
+
+	mac156Ver := &proto.BrowserGetVersionResult{
+		Product:   "HeadlessChrome/156.0.7680.153",
+		UserAgent: mac156HeadlessUA,
+	}
+
+	t.Run("mismatched_major_falls_back_to_native_and_preserves_accept_language", func(t *testing.T) {
+		prof := chrome150Mac.Clone()
+		prof.Headers["Accept-Language"] = "fr-FR,fr;q=0.9"
+		req := anansi.NewRequest("https://example.com/",
+			anansi.WithHeader("User-Agent", prof.UA),
+			anansi.WithHeader("Accept-Language", "fr-FR,fr;q=0.9"),
+		)
+		pLoc, pUA, wLoc, wUA := runSession(t, mac156Ver, nil, []Option{WithStealth(true)}, &anansi.Attempt{
+			Request: req,
+			Profile: &prof,
+		}, true)
+
+		if len(pLoc) != 1 || pLoc[0].Locale != "fr_FR" {
+			t.Fatalf("page locale = %+v, want fr_FR", pLoc)
+		}
+		if len(pUA) != 1 {
+			t.Fatalf("page UA overrides = %d, want 1", len(pUA))
+		}
+		ov := pUA[0]
+		if ov.UserAgent != mac156CleanUA {
+			t.Fatalf("page UserAgent = %q, want native %q", ov.UserAgent, mac156CleanUA)
+		}
+		if ov.AcceptLanguage != "fr-FR,fr" {
+			t.Fatalf("page AcceptLanguage = %q, want fr-FR,fr", ov.AcceptLanguage)
+		}
+		if ov.Platform != "MacIntel" {
+			t.Fatalf("page Platform = %q, want MacIntel", ov.Platform)
+		}
+		if ov.UserAgentMetadata == nil || !hasBrandVersion(ov.UserAgentMetadata.Brands, "Google Chrome", "156") {
+			t.Fatalf("page UserAgentMetadata missing Google Chrome 156: %+v", ov.UserAgentMetadata)
+		}
+		if ov.UserAgentMetadata.FullVersion != "156.0.7680.153" {
+			t.Fatalf("page FullVersion = %q, want 156.0.7680.153", ov.UserAgentMetadata.FullVersion)
+		}
+		for _, ws := range []string{"chimera-dw", "chimera-sw"} {
+			if got, ok := wLoc[ws]; !ok || got.Locale != "fr_FR" {
+				t.Fatalf("worker %q locale = (%+v, %v), want fr_FR", ws, got, ok)
+			}
+			if got, ok := wUA[ws]; !ok || got.UserAgent != mac156CleanUA || got.AcceptLanguage != "fr-FR,fr" {
+				t.Fatalf("worker %q UA = (%+v, %v), want %q + fr-FR,fr", ws, got, ok, mac156CleanUA)
+			}
+		}
+	})
+
+	t.Run("mismatched_os_same_major_falls_back_to_native_and_preserves_accept_language", func(t *testing.T) {
+		prof := chrome156Win.Clone()
+		req := anansi.NewRequest("https://example.com/")
+		pLoc, pUA, _, _ := runSession(t, mac156Ver, nil, []Option{WithStealth(true)}, &anansi.Attempt{
+			Request: req,
+			Profile: &prof,
+		}, false)
+
+		if len(pLoc) != 1 || pLoc[0].Locale != "de_DE" {
+			t.Fatalf("page locale = %+v, want de_DE", pLoc)
+		}
+		if len(pUA) != 1 {
+			t.Fatalf("page UA overrides = %d, want 1", len(pUA))
+		}
+		if pUA[0].UserAgent != mac156CleanUA {
+			t.Fatalf("UserAgent = %q, want native macOS %q", pUA[0].UserAgent, mac156CleanUA)
+		}
+		if pUA[0].Platform != "MacIntel" {
+			t.Fatalf("Platform = %q, want MacIntel", pUA[0].Platform)
+		}
+		if pUA[0].AcceptLanguage != "de-DE,de" {
+			t.Fatalf("AcceptLanguage = %q, want de-DE,de", pUA[0].AcceptLanguage)
+		}
+	})
+
+	t.Run("matching_version_and_os_adopts_profile", func(t *testing.T) {
+		prof := chrome156Mac.Clone()
+		req := anansi.NewRequest("https://example.com/",
+			anansi.WithHeader("User-Agent", prof.UA),
+			anansi.WithHeader("Accept-Language", prof.Headers["Accept-Language"]),
+		)
+		pLoc, pUA, _, _ := runSession(t, mac156Ver, nil, []Option{WithStealth(true)}, &anansi.Attempt{
+			Request: req,
+			Profile: &prof,
+		}, false)
+
+		if len(pLoc) != 1 || pLoc[0].Locale != "ja_JP" {
+			t.Fatalf("page locale = %+v, want ja_JP", pLoc)
+		}
+		if len(pUA) != 1 {
+			t.Fatalf("page UA overrides = %d, want 1", len(pUA))
+		}
+		if pUA[0].UserAgent != prof.UA {
+			t.Fatalf("UserAgent = %q, want %q", pUA[0].UserAgent, prof.UA)
+		}
+		if pUA[0].AcceptLanguage != "ja-JP,ja" {
+			t.Fatalf("AcceptLanguage = %q, want ja-JP,ja", pUA[0].AcceptLanguage)
+		}
+		if pUA[0].UserAgentMetadata == nil || pUA[0].UserAgentMetadata.FullVersion != "156.0.7999.10" || pUA[0].UserAgentMetadata.PlatformVersion != "15.2.0" {
+			t.Fatalf("expected matching profile metadata to be preserved, got %+v", pUA[0].UserAgentMetadata)
+		}
+	})
+
+	t.Run("explicit_request_header_override_honored_unchanged", func(t *testing.T) {
+		prof := chrome150Mac.Clone()
+		req := anansi.NewRequest("https://example.com/",
+			anansi.WithHeader("User-Agent", custom142WinUA),
+		)
+		_, pUA, _, _ := runSession(t, mac156Ver, nil, []Option{WithStealth(true)}, &anansi.Attempt{
+			Request: req,
+			Profile: &prof,
+		}, false)
+
+		if len(pUA) != 1 || pUA[0].UserAgent != custom142WinUA {
+			t.Fatalf("explicit header UserAgent = %+v, want %q", pUA, custom142WinUA)
+		}
+		if pUA[0].Platform != "Win32" {
+			t.Fatalf("explicit header Platform = %q, want Win32", pUA[0].Platform)
+		}
+	})
+
+	t.Run("explicit_with_user_agent_honored_unchanged", func(t *testing.T) {
+		_, pUA, _, _ := runSession(t, mac156Ver, nil, []Option{WithStealth(true), WithUserAgent(custom142WinUA)}, &anansi.Attempt{
+			Request: anansi.NewRequest("https://example.com/"),
+		}, false)
+
+		if len(pUA) != 1 || pUA[0].UserAgent != custom142WinUA {
+			t.Fatalf("WithUserAgent = %+v, want %q", pUA, custom142WinUA)
+		}
+	})
+
+	t.Run("empty_or_unsupported_browser_get_version_degrades_cleanly", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  *cdp.Error
+		}{
+			{name: "empty"},
+			{name: "unsupported", err: &cdp.Error{Code: -32601, Message: "'Browser.getVersion' wasn't found"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prof := chrome150Mac.Clone()
+				req := anansi.NewRequest("https://example.com/", anansi.WithHeader("User-Agent", prof.UA))
+				_, pUA, _, _ := runSession(t, nil, tc.err, []Option{WithStealth(true)}, &anansi.Attempt{
+					Request: req,
+					Profile: &prof,
+				}, false)
+
+				if len(pUA) != 1 || pUA[0].UserAgent != prof.UA {
+					t.Fatalf("empty/unsupported Browser.getVersion UserAgent = %+v, want %q", pUA, prof.UA)
+				}
+			})
+		}
+	})
+
+	t.Run("non_stealth_preserves_mismatched_profile_behavior", func(t *testing.T) {
+		prof := chrome156Win.Clone()
+		req := anansi.NewRequest("https://example.com/", anansi.WithHeader("User-Agent", prof.UA))
+		_, pUA, _, _ := runSession(t, mac156Ver, nil, nil, &anansi.Attempt{
+			Request: req,
+			Profile: &prof,
+		}, false)
+
+		if len(pUA) != 1 || pUA[0].UserAgent != prof.UA || pUA[0].Platform != "Win32" {
+			t.Fatalf("non-stealth UserAgent = %+v, want %q / Win32", pUA, prof.UA)
+		}
+	})
+}

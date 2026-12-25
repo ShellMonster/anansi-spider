@@ -391,6 +391,127 @@ self.addEventListener('message', (e) => {
 		mu.Unlock()
 		t.Fatalf("standalone wire Accept-Language = %q, want prefix en-US,en", al)
 	}
+	reqHdrs = make(map[string]http.Header)
+	mu.Unlock()
+
+	// Subtest 4: Cross-version / cross-OS IdentityMiddleware profile chimera
+	// guard. Stamping chrome_150_macos (or a guaranteed-mismatched built-in
+	// profile if the local browser is Chrome 150) with custom Accept-Language
+	// onto stealth RenderDownloader must fall back to the running Chromium's
+	// native major version coherently across Window, DedicatedWorker,
+	// SharedWorker, and ServiceWorker while preserving Accept-Language.
+	nativeMajor := extractNativeChromiumMajor("", gotStandalone.WindowUA)
+	if nativeMajor == "" {
+		t.Fatalf("failed to extract native Chromium major from standalone UA %q", gotStandalone.WindowUA)
+	}
+	var mismatchedProf anansi.BrowserProfile
+	wantProfName := "chrome_150_macos"
+	if nativeMajor == "150" {
+		wantProfName = "chrome_131_windows"
+	}
+	for _, p := range anansi.BuiltinProfiles(anansi.CategoryChrome) {
+		if p.Name == wantProfName {
+			mismatchedProf = p.Clone()
+			break
+		}
+	}
+	if mismatchedProf.Name == "" {
+		t.Fatalf("builtin profile %q not found", wantProfName)
+	}
+	mismatchedProf.Headers["Accept-Language"] = "es-ES,es;q=0.9"
+	picker := anansi.NewProfilePicker(anansi.WithProfiles(mismatchedProf))
+	wrappedDL := anansi.IdentityMiddleware(picker)(dlDefault.Download)
+
+	reqChimera := anansi.NewRequest(srv.URL + "/")
+	if err := reqChimera.SetMeta(RenderSpecMetaKey, RenderSpec{
+		WaitSelector:        `#out[data-done="1"]`,
+		WaitSelectorTimeout: 10 * time.Second,
+	}); err != nil {
+		t.Fatalf("SetMeta(RenderSpecMetaKey) chimera: %v", err)
+	}
+	respChimera, err := wrappedDL(context.Background(), &anansi.Attempt{Request: reqChimera})
+	if err != nil {
+		t.Fatalf("Download chimera guard failed: %v", err)
+	}
+	htmlChimera := string(respChimera.Body)
+	startChimera := strings.Index(htmlChimera, `data-done="1">`)
+	if startChimera < 0 {
+		t.Fatalf("missing chimera output marker in HTML: %s", htmlChimera)
+	}
+	rawChimera := htmlChimera[startChimera+len(`data-done="1">`):]
+	endChimera := strings.Index(rawChimera, `</div>`)
+	if endChimera < 0 {
+		t.Fatalf("missing chimera closing div in HTML: %s", htmlChimera)
+	}
+	rawChimera = rawChimera[:endChimera]
+	var gotChimera struct {
+		WindowUA    string      `json:"windowUA"`
+		WindowLangs []string    `json:"windowLangs"`
+		WindowIntl  string      `json:"windowIntl"`
+		Dedicated   *workerSnap `json:"dedicated"`
+		Shared      *workerSnap `json:"shared"`
+		Service     *workerSnap `json:"service"`
+		Errors      []string    `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(rawChimera), &gotChimera); err != nil {
+		t.Fatalf("unmarshal chimera worker result %q: %v", rawChimera, err)
+	}
+	t.Logf("live chromium chimera-guard snapshot (profile=%s, nativeMajor=%s): %s", mismatchedProf.Name, nativeMajor, rawChimera)
+	if len(gotChimera.Errors) > 0 {
+		t.Fatalf("chimera worker errors: %v", gotChimera.Errors)
+	}
+	wantChromeToken := "Chrome/" + nativeMajor + "."
+	if !strings.Contains(gotChimera.WindowUA, wantChromeToken) || strings.Contains(gotChimera.WindowUA, "HeadlessChrome/") {
+		t.Fatalf("chimera window UA = %q, want coherent %q without HeadlessChrome/", gotChimera.WindowUA, wantChromeToken)
+	}
+	if len(gotChimera.WindowLangs) == 0 || !strings.HasPrefix(strings.ToLower(gotChimera.WindowLangs[0]), "es") {
+		t.Fatalf("chimera window navigator.languages = %v, want es-* preserved from profile", gotChimera.WindowLangs)
+	}
+	if !strings.HasPrefix(strings.ToLower(gotChimera.WindowIntl), "es") {
+		t.Fatalf("chimera window Intl locale = %q, want es-*", gotChimera.WindowIntl)
+	}
+	for name, snap := range map[string]*workerSnap{
+		"dedicated": gotChimera.Dedicated,
+		"shared":    gotChimera.Shared,
+		"service":   gotChimera.Service,
+	} {
+		if snap == nil {
+			t.Fatalf("chimera %s snapshot is nil", name)
+		}
+		if snap.UA != gotChimera.WindowUA {
+			t.Fatalf("chimera %s UA = %q, want exact match with window UA %q", name, snap.UA, gotChimera.WindowUA)
+		}
+		if !hasLiveBrandVersion(snap.Brands, "Google Chrome", nativeMajor) {
+			t.Fatalf("chimera %s brands = %+v, want Google Chrome %s", name, snap.Brands, nativeMajor)
+		}
+		if len(snap.Langs) == 0 || !strings.HasPrefix(strings.ToLower(snap.Langs[0]), "es") {
+			t.Fatalf("chimera %s navigator.languages = %v, want es-*", name, snap.Langs)
+		}
+		if !strings.HasPrefix(strings.ToLower(snap.Intl), "es") {
+			t.Fatalf("chimera %s Intl locale = %q, want es-*", name, snap.Intl)
+		}
+	}
+	mu.Lock()
+	for _, path := range []string{"/", "/worker.js", "/shared.js", "/sw.js"} {
+		h := reqHdrs[path]
+		if h == nil {
+			mu.Unlock()
+			t.Fatalf("missing chimera recorded request for %s", path)
+		}
+		if ua := h.Get("User-Agent"); !strings.Contains(ua, wantChromeToken) || strings.Contains(ua, "HeadlessChrome/") {
+			mu.Unlock()
+			t.Fatalf("chimera wire %s User-Agent = %q, want %q", path, ua, wantChromeToken)
+		}
+		// ServiceWorker script registration (/sw.js) is fetched by Chromium's
+		// browser process before the SW target attaches; document and worker
+		// script fetches carry the per-session Accept-Language override.
+		if path != "/sw.js" {
+			if al := h.Get("Accept-Language"); !strings.HasPrefix(strings.ToLower(al), "es") {
+				mu.Unlock()
+				t.Fatalf("chimera wire %s Accept-Language = %q, want es-*", path, al)
+			}
+		}
+	}
 	mu.Unlock()
 }
 
@@ -398,8 +519,15 @@ func hasLiveBrand(brands []struct {
 	Brand   string `json:"brand"`
 	Version string `json:"version"`
 }, want string) bool {
+	return hasLiveBrandVersion(brands, want, "")
+}
+
+func hasLiveBrandVersion(brands []struct {
+	Brand   string `json:"brand"`
+	Version string `json:"version"`
+}, want, version string) bool {
 	for _, b := range brands {
-		if b.Brand == want {
+		if b.Brand == want && (version == "" || b.Version == version) {
 			return true
 		}
 	}

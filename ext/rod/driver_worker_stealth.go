@@ -3,6 +3,7 @@ package rod
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -33,14 +34,33 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 	effectiveLocale string,
 ) (*proto.EmulationSetUserAgentOverride, error) {
 	stealth := opts.Stealth || d.stealth
-	if opts.UserAgentOverride != nil {
-		needSanitize := stealth && strings.Contains(opts.UserAgentOverride.UserAgent, "HeadlessChrome/")
+	uaOverride := opts.UserAgentOverride
+	ua := strings.TrimSpace(opts.UserAgent)
+	var nativeProduct string
+
+	if stealth && opts.ProfileUA != nil {
+		nativeUA, product, err := d.resolveNativeUserAgent(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("rod: resolve native user-agent: %w", err)
+		}
+		if !profileMatchesNativeBrowser(opts.ProfileUA, nativeUA, product, runtime.GOOS) {
+			// Drop mismatched cross-version or cross-OS profile UA overrides so
+			// Window, Workers, JS APIs, and TLS JA4 stay coherent with the
+			// running Chromium while preserving opts.AcceptLanguage.
+			uaOverride = nil
+			ua = nativeUA
+			nativeProduct = product
+		}
+	}
+
+	if uaOverride != nil {
+		needSanitize := stealth && strings.Contains(uaOverride.UserAgent, "HeadlessChrome/")
 		wantLang := ""
-		if strings.TrimSpace(opts.UserAgentOverride.AcceptLanguage) == "" && effectiveLocale != "" {
+		if strings.TrimSpace(uaOverride.AcceptLanguage) == "" && effectiveLocale != "" {
 			wantLang = cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale)
 		}
 		if needSanitize || wantLang != "" {
-			cp := *opts.UserAgentOverride
+			cp := *uaOverride
 			if needSanitize {
 				cp.UserAgent = sanitizeHeadlessUserAgent(cp.UserAgent)
 			}
@@ -49,11 +69,9 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 			}
 			return &cp, nil
 		}
-		return opts.UserAgentOverride, nil
+		return uaOverride, nil
 	}
 
-	ua := strings.TrimSpace(opts.UserAgent)
-	var nativeProduct string
 	needNative := stealth || cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale) != ""
 	if ua == "" && needNative {
 		nativeUA, product, err := d.resolveNativeUserAgent(ctx)
