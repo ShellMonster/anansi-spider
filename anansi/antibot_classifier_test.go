@@ -243,6 +243,73 @@ func TestAntiBotClassifierStatusAndBodyRules(t *testing.T) {
 		}
 	})
 
+	t.Run("UTF8BoundarySafeTruncation", func(t *testing.T) {
+		// "中文字体" is 4 valid 3-byte CJK runes (12 bytes total).
+		// Truncating at 4 or 5 bytes slices through the middle of '文';
+		// truncating at 1 or 2 bytes slices through '中'.
+		cjkBody := []byte("中文字体")
+		for _, maxBytes := range []int{1, 2, 4, 5, 6} {
+			clsNoFFFD := anansi.NewAntiBotClassifier(
+				anansi.WithAntiBotMaxSampleBytes(maxBytes),
+				anansi.WithAntiBotExtraBlockPatterns(regexp.MustCompile("\uFFFD")),
+				anansi.WithAntiBotExtraRatePatterns(regexp.MustCompile("\uFFFD")),
+			)
+			if err := clsNoFFFD(ctx, nil, &anansi.Response{StatusCode: http.StatusOK, Body: cjkBody}); err != nil {
+				t.Fatalf("maxBytes=%d: truncated valid UTF-8 body synthesized U+FFFD: %v", maxBytes, err)
+			}
+		}
+
+		// Both 1-byte (maxBytes=4) and 2-byte (maxBytes=5) mid-rune cuts trim
+		// cleanly back to "中", so '$'-anchored patterns match the last full rune.
+		for _, maxBytes := range []int{4, 5} {
+			clsBlock := anansi.NewAntiBotClassifier(
+				anansi.WithAntiBotMaxSampleBytes(maxBytes),
+				anansi.WithAntiBotExtraBlockPatterns(regexp.MustCompile("中$")),
+			)
+			err := clsBlock(ctx, nil, &anansi.Response{StatusCode: http.StatusOK, Body: cjkBody})
+			if sb, ok := anansi.IsSoftBlock(err); !ok || sb.Reason != "blocked" {
+				t.Fatalf("maxBytes=%d: expected $-anchored block match on trimmed CJK rune, got (%+v, %v)", maxBytes, sb, ok)
+			}
+
+			clsRate := anansi.NewAntiBotClassifier(
+				anansi.WithAntiBotMaxSampleBytes(maxBytes),
+				anansi.WithAntiBotExtraRatePatterns(regexp.MustCompile("中$")),
+			)
+			err = clsRate(ctx, nil, &anansi.Response{StatusCode: http.StatusOK, Body: cjkBody})
+			if sb, ok := anansi.IsSoftBlock(err); !ok || sb.Reason != "rate limited" {
+				t.Fatalf("maxBytes=%d: expected $-anchored rate match on trimmed CJK rune, got (%+v, %v)", maxBytes, sb, ok)
+			}
+		}
+
+		// Exact 3-byte rune boundary (maxBytes=6 -> "中文") stays intact.
+		clsExact := anansi.NewAntiBotClassifier(
+			anansi.WithAntiBotMaxSampleBytes(6),
+			anansi.WithAntiBotExtraBlockPatterns(regexp.MustCompile("文$")),
+		)
+		if sb, ok := anansi.IsSoftBlock(clsExact(ctx, nil, &anansi.Response{StatusCode: http.StatusOK, Body: cjkBody})); !ok || sb.Reason != "blocked" {
+			t.Fatalf("maxBytes=6: expected exact rune boundary match, got (%+v, %v)", sb, ok)
+		}
+
+		// 4-byte UTF-8 rune truncation ("正常😀结束": '正'=0..2, '常'=3..5, '😀'=6..9).
+		emojiBody := []byte("正常😀结束")
+		for _, maxBytes := range []int{7, 8, 9} {
+			clsNoFFFD := anansi.NewAntiBotClassifier(
+				anansi.WithAntiBotMaxSampleBytes(maxBytes),
+				anansi.WithAntiBotExtraBlockPatterns(regexp.MustCompile("\uFFFD")),
+			)
+			if err := clsNoFFFD(ctx, nil, &anansi.Response{StatusCode: http.StatusOK, Body: emojiBody}); err != nil {
+				t.Fatalf("emoji maxBytes=%d synthesized U+FFFD: %v", maxBytes, err)
+			}
+			clsAnchored := anansi.NewAntiBotClassifier(
+				anansi.WithAntiBotMaxSampleBytes(maxBytes),
+				anansi.WithAntiBotExtraBlockPatterns(regexp.MustCompile("常$")),
+			)
+			if sb, ok := anansi.IsSoftBlock(clsAnchored(ctx, nil, &anansi.Response{StatusCode: http.StatusOK, Body: emojiBody})); !ok || sb.Reason != "blocked" {
+				t.Fatalf("emoji maxBytes=%d expected trimmed $-anchored match, got (%+v, %v)", maxBytes, sb, ok)
+			}
+		}
+	})
+
 	t.Run("NeverMutatesBodyOrReadsBodyStream", func(t *testing.T) {
 		cls := anansi.NewAntiBotClassifier()
 

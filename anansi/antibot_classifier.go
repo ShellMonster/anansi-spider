@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ShellMonster/anansi-spider/internal/strutil"
 )
 
 const (
@@ -229,7 +231,7 @@ func boundedAntiBotSample(body []byte, maxBytes int) []byte {
 		return nil
 	}
 	if maxBytes > 0 && len(body) > maxBytes {
-		return body[:maxBytes]
+		return strutil.TrimIncompleteUTF8(body[:maxBytes])
 	}
 	return body
 }

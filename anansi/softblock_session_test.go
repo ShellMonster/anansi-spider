@@ -1254,6 +1254,413 @@ func TestEngineSoftBlockDeferSynctest(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("ZeroCooldownSoftBlockDeferCoolsProxyAccountAndRateLimiterBeforeDeferral", func(t *testing.T) {
+		for _, via := range []string{"validator", "classifier"} {
+			t.Run(via, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const throttleCD = 2 * time.Second
+
+					policy := anansi.NewPolicyRegistry().
+						EgressIPRule(anansi.RateRule{
+							Rate:  10,
+							Burst: 5,
+							Adaptive: anansi.AdaptiveConfig{
+								Enabled:      true,
+								MinRate:      1,
+								MaxRate:      20,
+								Beta:         0.5,
+								AdditiveStep: 1,
+							},
+						})
+					memRL := anansi.NewMemoryRateLimiter(anansi.WithLimiterMaxInlineWait(5 * time.Second))
+					defer memRL.Close()
+					rl := &tracingRateLimiter{MemoryRateLimiter: memRL, trace: &orderedTrace{}}
+
+					// Intentionally omit WithProxyDefaultCooldown (default=0) and raise
+					// MaxFailedTimes so proxy rotation MUST come from effective cooldown!
+					memProxy := anansi.NewMemoryProxyPool([]anansi.ProxyEndpoint{
+						{ID: "p1", URL: "http://10.30.0.1:8080"},
+						{ID: "p2", URL: "http://10.30.0.2:8080"},
+					}, anansi.WithMaxFailedTimes(10))
+					defer memProxy.Close()
+					proxySpy := &tracingProxyPool{MemoryProxyPool: memProxy, trace: &orderedTrace{}}
+
+					memAcct := anansi.NewMemoryAccountPool([]anansi.Account{
+						{ID: "acct-1", Headers: http.Header{"X-Acct": []string{"acct-1"}}},
+						{ID: "acct-2", Headers: http.Header{"X-Acct": []string{"acct-2"}}},
+					})
+					defer memAcct.Close()
+					acctSpy := &tracingAccountPool{AccountPool: memAcct}
+
+					frontier := &softBlockSpyFrontier{MemoryFrontier: anansi.NewMemoryFrontier()}
+					defer frontier.Close()
+
+					var attempts atomic.Int32
+					var handled atomic.Int32
+					var seenProxies []string
+					var seenAccts []string
+					var attemptTimes []time.Time
+					var eligibleOnSecond []anansi.ProxyEndpoint
+					var acctAcquireErrOnSecond error
+
+					dl := &stubDownloader{fn: func(ctx context.Context, att *anansi.Attempt) (*anansi.Response, error) {
+						attemptTimes = append(attemptTimes, time.Now())
+						if att.Proxy != nil {
+							seenProxies = append(seenProxies, att.Proxy.ID)
+						}
+						seenAccts = append(seenAccts, att.Request.Headers.Get("X-Acct"))
+						if attempts.Add(1) == 1 {
+							return &anansi.Response{
+								Request:    att.Request,
+								StatusCode: http.StatusOK,
+								Body:       []byte("WAF"),
+							}, nil
+						}
+						// On attempt 2, the burned proxy must be actively cooled down in
+						// MemoryProxyPool (only the healthy sibling remains eligible) and
+						// the burned account must be cooled down in MemoryAccountPool.
+						eligibleOnSecond, _ = memProxy.SampleCandidates(ctx, "zero-cd.example.com", 10)
+						_, acctAcquireErrOnSecond = memAcct.Acquire(ctx, "zero-cd.example.com")
+						return &anansi.Response{
+							Request:    att.Request,
+							StatusCode: http.StatusOK,
+							Body:       []byte("OK"),
+						}, nil
+					}}
+
+					makeZeroCooldownSB := func() error {
+						return anansi.SoftBlock("waf", anansi.WithSoftBlockDefer(true))
+					}
+
+					opts := []anansi.Option{
+						anansi.WithConcurrency(1),
+						anansi.WithFrontier(frontier),
+						anansi.WithDownloader(dl),
+						anansi.WithPolicyProvider(policy),
+						anansi.WithRateLimiter(rl),
+						anansi.WithProxyPool(proxySpy),
+						anansi.WithAccountPool(acctSpy),
+						anansi.WithThrottleCooldown(throttleCD),
+						anansi.WithDefaultMaxRetries(0),
+						anansi.WithPollInterval(5 * time.Millisecond),
+					}
+
+					var spider anansi.Spider
+					if via == "classifier" {
+						opts = append(opts, anansi.WithMiddleware(anansi.ResponseClassifierMiddleware(
+							func(_ context.Context, _ *anansi.Request, resp *anansi.Response) error {
+								if string(resp.Body) == "WAF" {
+									return makeZeroCooldownSB()
+								}
+								return nil
+							},
+						)))
+						spider = &funcSpider{
+							name:  "sb-zero-cd-classifier",
+							seeds: []*anansi.Request{anansi.NewRequest("https://zero-cd.example.com/1")},
+							register: func(r *anansi.Router) {
+								r.Default(func(context.Context, *anansi.Scope, *anansi.Response) error {
+									handled.Add(1)
+									return nil
+								})
+							},
+						}
+					} else {
+						spider = &softBlockValidatingSpider{
+							name:  "sb-zero-cd-validator",
+							seeds: []*anansi.Request{anansi.NewRequest("https://zero-cd.example.com/1")},
+							validate: func(_ context.Context, resp *anansi.Response) error {
+								if string(resp.Body) == "WAF" {
+									return makeZeroCooldownSB()
+								}
+								return nil
+							},
+							handle: func(context.Context, *anansi.Scope, *anansi.Response) error {
+								handled.Add(1)
+								return nil
+							},
+						}
+					}
+
+					eng := anansi.NewEngine(opts...)
+					defer eng.Close()
+
+					if err := eng.Run(context.Background(), spider); err != nil {
+						t.Fatalf("Engine.Run failed: %v", err)
+					}
+
+					if attempts.Load() != 2 || handled.Load() != 1 {
+						t.Fatalf("attempts=%d handled=%d, want 2/1", attempts.Load(), handled.Load())
+					}
+					if len(seenProxies) != 2 || seenProxies[0] == "" || seenProxies[1] == "" || seenProxies[0] == seenProxies[1] {
+						t.Fatalf("expected rotation away from burned proxy, got %v", seenProxies)
+					}
+					if len(eligibleOnSecond) != 1 || eligibleOnSecond[0].ID != seenProxies[1] {
+						t.Fatalf("expected burned proxy %q cooled down in MemoryProxyPool on attempt 2, eligible=%+v", seenProxies[0], eligibleOnSecond)
+					}
+					if len(seenAccts) != 2 || seenAccts[0] == "" || seenAccts[1] == "" || seenAccts[0] == seenAccts[1] {
+						t.Fatalf("expected rotation away from burned account, got %v", seenAccts)
+					}
+					var satErr *anansi.EgressSaturatedError
+					if !errors.As(acctAcquireErrOnSecond, &satErr) || satErr.RetryAfter <= 0 {
+						t.Fatalf("expected burned account %q cooled down in MemoryAccountPool during attempt 2, got acquire err=%v", seenAccts[0], acctAcquireErrOnSecond)
+					}
+					if attemptTimes[1].Sub(attemptTimes[0]) >= time.Second {
+						t.Fatalf("expected immediate 0-delay proxy deferral, got gap %v", attemptTimes[1].Sub(attemptTimes[0]))
+					}
+
+					proxySpy.mu.Lock()
+					pOutcomes := append([]anansi.ProxyOutcome(nil), proxySpy.outcomes...)
+					proxySpy.mu.Unlock()
+					if len(pOutcomes) != 2 || pOutcomes[0].Success || pOutcomes[0].Cooldown != throttleCD || !pOutcomes[1].Success {
+						t.Fatalf("proxy outcomes = %+v, want attempt1 Cooldown=%v", pOutcomes, throttleCD)
+					}
+
+					acctSpy.mu.Lock()
+					aOutcomes := append([]anansi.AccountOutcome(nil), acctSpy.outcomes...)
+					acctSpy.mu.Unlock()
+					if len(aOutcomes) != 2 || aOutcomes[0].Success || aOutcomes[0].Cooldown != throttleCD || !aOutcomes[1].Success {
+						t.Fatalf("account outcomes = %+v, want attempt1 Cooldown=%v", aOutcomes, throttleCD)
+					}
+
+					rl.mu.Lock()
+					fbs := append([]anansi.RateFeedback(nil), rl.feedbacks...)
+					rl.mu.Unlock()
+					if len(fbs) != 2 || !fbs[0].SoftBlock || fbs[0].RetryAfter != throttleCD || fbs[1].SoftBlock {
+						t.Fatalf("rate feedbacks = %+v, want attempt1 RetryAfter=%v", fbs, throttleCD)
+					}
+
+					frontier.mu.Lock()
+					nacks := append([]anansi.NackDecision(nil), frontier.nacks...)
+					frontier.mu.Unlock()
+					if len(nacks) != 1 || nacks[0].Action != anansi.NackDefer || nacks[0].Delay != 0 {
+						t.Fatalf("nacks = %+v, want single NackDefer(0)", nacks)
+					}
+				})
+			})
+		}
+	})
+
+	t.Run("FatalDropAndLeaseLostPreemptSoftBlockDefer", func(t *testing.T) {
+		for _, via := range []string{"validator", "classifier"} {
+			t.Run(via, func(t *testing.T) {
+				t.Run("FatalDeadLettersImmediately", func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						frontier := &softBlockSpyFrontier{MemoryFrontier: anansi.NewMemoryFrontier()}
+						defer frontier.Close()
+						dlq := anansi.NewMemoryDeadLetterSink(16)
+						defer dlq.Close()
+
+						var attempts atomic.Int32
+						dl := &stubDownloader{fn: func(_ context.Context, att *anansi.Attempt) (*anansi.Response, error) {
+							attempts.Add(1)
+							return &anansi.Response{Request: att.Request, StatusCode: http.StatusOK, Body: []byte("WAF")}, nil
+						}}
+
+						fatalSB := anansi.Fatal(anansi.SoftBlock("waf", anansi.WithSoftBlockDefer(true)))
+						opts := []anansi.Option{
+							anansi.WithConcurrency(1),
+							anansi.WithFrontier(frontier),
+							anansi.WithDownloader(dl),
+							anansi.WithDeadLetterSink(dlq),
+							anansi.WithDefaultMaxRetries(3),
+							anansi.WithMaxThrottleDefers(5),
+							anansi.WithPollInterval(5 * time.Millisecond),
+						}
+						var spider anansi.Spider
+						if via == "classifier" {
+							opts = append(opts, anansi.WithMiddleware(anansi.ResponseClassifierMiddleware(
+								func(_ context.Context, _ *anansi.Request, _ *anansi.Response) error { return fatalSB },
+							)))
+							spider = &funcSpider{
+								name:  "sb-fatal-classifier",
+								seeds: []*anansi.Request{anansi.NewRequest("https://fatal.example.com/1")},
+								register: func(r *anansi.Router) {
+									r.Default(func(context.Context, *anansi.Scope, *anansi.Response) error { return nil })
+								},
+							}
+						} else {
+							spider = &softBlockValidatingSpider{
+								name:     "sb-fatal-validator",
+								seeds:    []*anansi.Request{anansi.NewRequest("https://fatal.example.com/1")},
+								validate: func(context.Context, *anansi.Response) error { return fatalSB },
+								handle:   func(context.Context, *anansi.Scope, *anansi.Response) error { return nil },
+							}
+						}
+
+						eng := anansi.NewEngine(opts...)
+						defer eng.Close()
+						if err := eng.Run(context.Background(), spider); err != nil {
+							t.Fatalf("Engine.Run failed: %v", err)
+						}
+
+						if attempts.Load() != 1 {
+							t.Fatalf("attempts = %d, want 1 (must not defer MaxThrottleDefers times)", attempts.Load())
+						}
+						if dlq.Len() != 1 {
+							t.Fatalf("dlq.Len() = %d, want 1", dlq.Len())
+						}
+						frontier.mu.Lock()
+						nacks := append([]anansi.NackDecision(nil), frontier.nacks...)
+						frontier.mu.Unlock()
+						if len(nacks) != 1 || nacks[0].Action != anansi.NackDeadLetter {
+							t.Fatalf("nacks = %+v, want single NackDeadLetter", nacks)
+						}
+					})
+				})
+
+				t.Run("ErrDropAcksImmediately", func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						frontier := &softBlockSpyFrontier{MemoryFrontier: anansi.NewMemoryFrontier()}
+						defer frontier.Close()
+						dlq := anansi.NewMemoryDeadLetterSink(16)
+						defer dlq.Close()
+
+						var attempts atomic.Int32
+						dl := &stubDownloader{fn: func(_ context.Context, att *anansi.Attempt) (*anansi.Response, error) {
+							attempts.Add(1)
+							return &anansi.Response{Request: att.Request, StatusCode: http.StatusOK, Body: []byte("WAF")}, nil
+						}}
+
+						dropSB := errors.Join(anansi.ErrDrop, anansi.SoftBlock("waf", anansi.WithSoftBlockDefer(true)))
+						opts := []anansi.Option{
+							anansi.WithConcurrency(1),
+							anansi.WithFrontier(frontier),
+							anansi.WithDownloader(dl),
+							anansi.WithDeadLetterSink(dlq),
+							anansi.WithDefaultMaxRetries(3),
+							anansi.WithMaxThrottleDefers(5),
+							anansi.WithPollInterval(5 * time.Millisecond),
+						}
+						var spider anansi.Spider
+						if via == "classifier" {
+							opts = append(opts, anansi.WithMiddleware(anansi.ResponseClassifierMiddleware(
+								func(_ context.Context, _ *anansi.Request, _ *anansi.Response) error { return dropSB },
+							)))
+							spider = &funcSpider{
+								name:  "sb-drop-classifier",
+								seeds: []*anansi.Request{anansi.NewRequest("https://drop.example.com/1")},
+								register: func(r *anansi.Router) {
+									r.Default(func(context.Context, *anansi.Scope, *anansi.Response) error { return nil })
+								},
+							}
+						} else {
+							spider = &softBlockValidatingSpider{
+								name:     "sb-drop-validator",
+								seeds:    []*anansi.Request{anansi.NewRequest("https://drop.example.com/1")},
+								validate: func(context.Context, *anansi.Response) error { return dropSB },
+								handle:   func(context.Context, *anansi.Scope, *anansi.Response) error { return nil },
+							}
+						}
+
+						eng := anansi.NewEngine(opts...)
+						defer eng.Close()
+						if err := eng.Run(context.Background(), spider); err != nil {
+							t.Fatalf("Engine.Run failed: %v", err)
+						}
+
+						if attempts.Load() != 1 {
+							t.Fatalf("attempts = %d, want 1 (ErrDrop must ack immediately, not defer)", attempts.Load())
+						}
+						if dlq.Len() != 0 {
+							t.Fatalf("dlq.Len() = %d, want 0", dlq.Len())
+						}
+						frontier.mu.Lock()
+						nacks := append([]anansi.NackDecision(nil), frontier.nacks...)
+						frontier.mu.Unlock()
+						if len(nacks) != 0 {
+							t.Fatalf("nacks = %+v, want 0 (acked cleanly on ErrDrop)", nacks)
+						}
+					})
+				})
+
+				t.Run("ErrLeaseLostDoesNotDefer", func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						frontier := &softBlockSpyFrontier{MemoryFrontier: anansi.NewMemoryFrontier()}
+						defer frontier.Close()
+						dlq := anansi.NewMemoryDeadLetterSink(16)
+						defer dlq.Close()
+
+						var attempts atomic.Int32
+						var handled atomic.Int32
+						dl := &stubDownloader{fn: func(_ context.Context, att *anansi.Attempt) (*anansi.Response, error) {
+							if attempts.Add(1) == 1 {
+								return &anansi.Response{Request: att.Request, StatusCode: http.StatusOK, Body: []byte("LOST")}, nil
+							}
+							return &anansi.Response{Request: att.Request, StatusCode: http.StatusOK, Body: []byte("OK")}, nil
+						}}
+
+						lostSB := errors.Join(anansi.ErrLeaseLost, anansi.SoftBlock("waf", anansi.WithSoftBlockDefer(true)))
+						opts := []anansi.Option{
+							anansi.WithConcurrency(1),
+							anansi.WithFrontier(frontier),
+							anansi.WithDownloader(dl),
+							anansi.WithDeadLetterSink(dlq),
+							anansi.WithLeaseTTL(50 * time.Millisecond),
+							anansi.WithMaxThrottleDefers(5),
+							anansi.WithPollInterval(5 * time.Millisecond),
+						}
+						var spider anansi.Spider
+						if via == "classifier" {
+							opts = append(opts, anansi.WithMiddleware(anansi.ResponseClassifierMiddleware(
+								func(_ context.Context, _ *anansi.Request, resp *anansi.Response) error {
+									if string(resp.Body) == "LOST" {
+										return lostSB
+									}
+									return nil
+								},
+							)))
+							spider = &funcSpider{
+								name:  "sb-lost-classifier",
+								seeds: []*anansi.Request{anansi.NewRequest("https://lost.example.com/1")},
+								register: func(r *anansi.Router) {
+									r.Default(func(context.Context, *anansi.Scope, *anansi.Response) error {
+										handled.Add(1)
+										return nil
+									})
+								},
+							}
+						} else {
+							spider = &softBlockValidatingSpider{
+								name:  "sb-lost-validator",
+								seeds: []*anansi.Request{anansi.NewRequest("https://lost.example.com/1")},
+								validate: func(_ context.Context, resp *anansi.Response) error {
+									if string(resp.Body) == "LOST" {
+										return lostSB
+									}
+									return nil
+								},
+								handle: func(context.Context, *anansi.Scope, *anansi.Response) error {
+									handled.Add(1)
+									return nil
+								},
+							}
+						}
+
+						eng := anansi.NewEngine(opts...)
+						defer eng.Close()
+						if err := eng.Run(context.Background(), spider); err != nil {
+							t.Fatalf("Engine.Run failed: %v", err)
+						}
+
+						if attempts.Load() != 2 || handled.Load() != 1 {
+							t.Fatalf("attempts=%d handled=%d, want 2/1", attempts.Load(), handled.Load())
+						}
+						if dlq.Len() != 0 {
+							t.Fatalf("dlq.Len() = %d, want 0", dlq.Len())
+						}
+						frontier.mu.Lock()
+						nacks := append([]anansi.NackDecision(nil), frontier.nacks...)
+						frontier.mu.Unlock()
+						if len(nacks) != 0 {
+							t.Fatalf("nacks = %+v, want 0 (ErrLeaseLost must not invoke NackDefer)", nacks)
+						}
+					})
+				})
+			})
+		}
+	})
 }
 
 func TestWhiteBoxTestProbesHiddenFromProductionExport(t *testing.T) {
