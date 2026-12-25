@@ -2103,11 +2103,13 @@
        ======================================================================== */
 
     function normalizeRouteForMatch(hash) {
-      var raw = String(hash || '#/').split('?')[0].replace(/\/+$/, '');
+      var raw = String(hash || '#/').split('?')[0].replace(/\.md$/i, '');
+      raw = raw.replace(/\/README$/i, '') || '#';
+      raw = raw.replace(/\/+$/, '');
       if (!raw || raw === '#') {
         return '#/';
       }
-      return raw.replace(/\.md$/i, '');
+      return raw;
     }
 
     /* ========================================================================
@@ -2151,6 +2153,7 @@
       }
       if (body) {
         body.setAttribute('aria-hidden', expanded ? 'false' : 'true');
+        body.inert = !expanded;
       }
     }
 
@@ -2238,7 +2241,8 @@
           body.appendChild(subList);
 
           (function (targetLi, targetBtn, targetBody, idx) {
-            targetBtn.addEventListener('click', function () {
+            targetBtn.addEventListener('click', function (ev) {
+              ev.stopPropagation();
               var nextExpanded = targetLi.classList.contains('is-collapsed');
               setSidebarGroupExpanded(targetLi, targetBtn, targetBody, nextExpanded);
               writeSidebarGroupPref(idx, nextExpanded);

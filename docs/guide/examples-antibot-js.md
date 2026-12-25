@@ -2,7 +2,7 @@
 
 **Modules:** `anansi`, `ext/tls`, `ext/js`, `ext/rod` · **Runnable Demos:** [`softblock_ops` ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/softblock_ops/main.go) · [`tls_fingerprint` ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/tls_fingerprint/main.go) · [`rod_spa` ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/rod_spa/main.go)
 
-Anansi Spider lets you escalate anti-bot countermeasures step by step — starting from decoupled proxy/account/session pools, moving to Chrome 150 TLS/HTTP3 impersonation and soft-block deferral, extracting SSR state or JS signatures in a zero-CGO pure-Go sandbox (`ext/js`), and reserving headless Chromium (`ext/rod`) strictly for full SPA rendering.
+Anansi Spider lets you escalate anti-bot countermeasures step by step — starting from decoupled proxy/account/session pools, moving to Chrome 150 TLS/HTTP2 impersonation and soft-block deferral, extracting SSR state or JS signatures in a zero-CGO pure-Go sandbox (`ext/js`), and reserving headless Chromium (`ext/rod`) strictly for full SPA rendering.
 
 ## 1. Proxy, Account & Session Pools
 
@@ -71,9 +71,9 @@ func newEgressEngine() (*anansi.Engine, func()) {
 }
 ```
 
-## 2. Chrome 150 TLS/HTTP3 & Soft-Block
+## 2. Chrome 150 TLS/HTTP2 & Soft-Block
 
-Combine `ext/tls` (`ProfileChrome150` + HTTP/3 + `SafeDialer`) with `IdentityMiddleware` and `AntiBotClassifierMiddleware`. Enabling `WithAntiBotDefer(true)` (or `WithSoftBlockDefer(true)` on custom `SoftBlock` errors) defers throttled leases via `NackDefer` so WAF challenges preserve your retry budget (Invariant 3):
+Combine `ext/tls` (`ProfileChrome150` + HTTP/2 + `SafeDialer`) with `IdentityMiddleware` and `AntiBotClassifierMiddleware`. Enabling `WithAntiBotDefer(true)` (or `WithSoftBlockDefer(true)` on custom `SoftBlock` errors) defers throttled leases via `NackDefer` so WAF challenges preserve your retry budget (Invariant 3):
 
 ```go
 package main
@@ -87,14 +87,20 @@ import (
 	exttls "github.com/ShellMonster/anansi-spider/ext/tls"
 )
 
-func newStealthTLSEngine() (*anansi.Engine, func()) {
+func newStealthTLSEngine() (*anansi.Engine, func(), error) {
 	sd := anansi.NewSafeDialer()
+	// Note: exttls.WithEnableHTTP3(true) is mutually exclusive with WithSafeDialer /
+	// WithBlockPrivateIPs because QUIC UDP dials bypass SafeDialer (ext/tls fails closed
+	// with exttls.ErrInvalidConfig). Keep WithSafeDialer for SSRF-safe TLS/HTTP2.
 	tlsDL := exttls.NewDownloader(
 		exttls.WithProfile(exttls.ProfileChrome150),
-		exttls.WithEnableHTTP3(true),
 		exttls.WithSafeDialer(sd),
 		exttls.WithRequestTimeout(15*time.Second),
 	)
+	if err := tlsDL.Err(); err != nil {
+		_ = tlsDL.Close()
+		return nil, nil, err
+	}
 	sessions := anansi.NewSessionPool(anansi.WithSessionEvictors(tlsDL))
 	picker := anansi.NewProfilePicker()
 
@@ -115,7 +121,7 @@ func newStealthTLSEngine() (*anansi.Engine, func()) {
 		_ = sessions.Close()
 		_ = tlsDL.Close()
 	}
-	return eng, cleanup
+	return eng, cleanup, nil
 }
 
 // Custom handler-level soft-block signal preserving Lease.Failures (Invariant 3).
@@ -255,7 +261,7 @@ func parseCapturedXHR(_ context.Context, resp *anansi.Response) ([]spaFeed, erro
 | Defense Layer | Module / API | Cost & Footprint | When to Enable |
 | :--- | :--- | :--- | :--- |
 | **Pools & Cooldowns** | `ProxyPool`, `AccountPool`, `SessionPool`, `HostBreaker` | Negligible (pure Go) | IP/account rate limits, login rotation, session stickiness |
-| **TLS / HTTP3 & Soft-Block** | `ext/tls` (`ProfileChrome150`) + `AntiBotClassifierMiddleware` | Low (`~20 MiB`) | JA3/JA4/HTTP2/HTTP3 fingerprinting, WAF 403/429 challenges |
+| **TLS / HTTP2 & Soft-Block** | `ext/tls` (`ProfileChrome150`) + `AntiBotClassifierMiddleware` | Low (`~20 MiB`) | JA3/JA4/HTTP2 fingerprinting, WAF 403/429 challenges |
 | **Pure-Go JS Sandbox** | `ext/js` (`ExtractGlobal`, `Call`) | Very low (`< 10 MiB`, zero CGO) | SSR hydration JSON, inline token/signature algorithms |
 | **Stealth Chromium** | `ext/rod` (`WithStealth`, `RenderSpec`, `CapturedXHRs`) | High (Chromium process pool) | Full DOM/WebGL challenges, interactive SPA & XHR capture |
 

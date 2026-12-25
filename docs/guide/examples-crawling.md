@@ -252,6 +252,7 @@ import (
 )
 
 func registerDiscoveryHandlers(r *anansi.Router, since time.Time) {
+	// Seed requests routed to "sitemap" / "feed" must be created with anansi.WithBodyMode(anansi.BodyStream).
 	// Stream <urlset> / <sitemapindex> (auto-detects .xml.gz magic header).
 	r.Handle("sitemap", func(_ context.Context, scope *anansi.Scope, resp *anansi.Response) error {
 		defer resp.BodyStream.Close()

@@ -252,6 +252,7 @@ import (
 )
 
 func registerDiscoveryHandlers(r *anansi.Router, since time.Time) {
+	// 路由至 "sitemap" / "feed" 的种子请求必须附带 anansi.WithBodyMode(anansi.BodyStream)。
 	// 流式解析 <urlset> 与 <sitemapindex>（自动识别 .xml.gz 压缩头）。
 	r.Handle("sitemap", func(_ context.Context, scope *anansi.Scope, resp *anansi.Response) error {
 		defer resp.BodyStream.Close()

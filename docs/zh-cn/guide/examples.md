@@ -12,7 +12,7 @@ Anansi Spider 提供**按场景分类的实战代码手册**与 **12 个可直�
 | :--- | :--- | :--- |
 | **爬虫采集实战** | 最小单机 `AirSpider`、`MetaKey[T]` 翻页传参、GCRA 限速、POST 表单/JSON 与 `ParseCURL`、Sitemap/RSS 流式发现 | [爬虫采集实战](examples-crawling.md) |
 | **数据入库实战** | MySQL 与 PostgreSQL 批量 Upsert、MongoDB `BulkWrite`、CSV/JSONL/Redis Streams、`DeltaPipeline`、O(1) 内存流式下载 | [数据入库实战](examples-storage.md) |
-| **反爬与动态页实战** | 代理池/账号池/会话池协同、Chrome 150 TLS/HTTP3 与软封禁退避、纯 Go `ext/js` 沙箱、无头 Chromium 隐身渲染与 XHR 抓包 | [反爬与动态页实战](examples-antibot-js.md) |
+| **反爬与动态页实战** | 代理池/账号池/会话池协同、Chrome 150 TLS/HTTP2 与软封禁退避、纯 Go `ext/js` 沙箱、无头 Chromium 隐身渲染与 XHR 抓包 | [反爬与动态页实战](examples-antibot-js.md) |
 | **分布式与续爬实战** | 磁盘断点续爬与抓取预算、纯 MySQL 零 Redis 分布式爬虫、Redis 多机集群爬虫、`BatchCoordinator` 定时批次与进度统计 | [分布式与续爬实战](examples-distributed.md) |
 
 ## 核心零依赖示例（`examples/*`）
@@ -184,5 +184,5 @@ func main() {
 
 - [爬虫采集实战](examples-crawling.md) — 单机爬虫、翻页传参、POST 接口与 Sitemap/RSS 发现
 - [数据入库实战](examples-storage.md) — MySQL、PostgreSQL、MongoDB、Redis Streams 与大文件流式下载
-- [反爬与动态页实战](examples-antibot-js.md) — 代理/账号池、Chrome 150 TLS/HTTP3、纯 Go JS 沙箱与无头 Chromium
+- [反爬与动态页实战](examples-antibot-js.md) — 代理/账号池、Chrome 150 TLS/HTTP2、纯 Go JS 沙箱与无头 Chromium
 - [分布式与续爬实战](examples-distributed.md) — 断点续爬、纯 MySQL 集群、Redis 集群与定时批次调度

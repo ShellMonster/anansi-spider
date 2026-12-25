@@ -822,6 +822,14 @@ body.close .sidebar {
   margin-bottom: 0;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-group-chevron,
+  .sidebar-group-body,
+  .sidebar-nav .sidebar-group.is-collapsed > .sidebar-group-body {
+    transition: none;
+  }
+}
+
 .sidebar-nav li > a {
   display: block;
   padding: 0.34rem 0.56rem;

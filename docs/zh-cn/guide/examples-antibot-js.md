@@ -2,7 +2,7 @@
 
 **模块：** `anansi`、`ext/tls`、`ext/js`、`ext/rod` · **可运行示例：** [`softblock_ops` ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/softblock_ops/main.go) · [`tls_fingerprint` ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/tls_fingerprint/main.go) · [`rod_spa` ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/rod_spa/main.go)
 
-Anansi Spider 提倡按目标站点防护强度**逐级升级反爬手段**：优先使用解耦的代理池/账号池/会话池，其次启用 Chrome 150 TLS/HTTP3 指纹与软封禁退避，遇到 SSR 内联状态或 JS 签名时优先使用零 CGO 的 `ext/js` 沙箱，仅在必须执行完整 DOM 交互时才动用无头 Chromium（`ext/rod`）。
+Anansi Spider 提倡按目标站点防护强度**逐级升级反爬手段**：优先使用解耦的代理池/账号池/会话池，其次启用 Chrome 150 TLS/HTTP2 指纹与软封禁退避，遇到 SSR 内联状态或 JS 签名时优先使用零 CGO 的 `ext/js` 沙箱，仅在必须执行完整 DOM 交互时才动用无头 Chromium（`ext/rod`）。
 
 ## 1. 代理池、账号池与会话池协同
 
@@ -71,9 +71,9 @@ func newEgressEngine() (*anansi.Engine, func()) {
 }
 ```
 
-## 2. Chrome 150 TLS/HTTP3 与软封禁退避
+## 2. Chrome 150 TLS/HTTP2 与软封禁退避
 
-组合 `ext/tls`（`ProfileChrome150` + HTTP/3 + `SafeDialer`）、`IdentityMiddleware` 与 `AntiBotClassifierMiddleware`。开启 `WithAntiBotDefer(true)`（或在自定义 `SoftBlock` 中使用 `WithSoftBlockDefer(true)`）后，命中验证码或风控拦截的请求会通过 `NackDefer` 延迟重排而不消耗重试次数（不变量 3）：
+组合 `ext/tls`（`ProfileChrome150` + HTTP/2 + `SafeDialer`）、`IdentityMiddleware` 与 `AntiBotClassifierMiddleware`。开启 `WithAntiBotDefer(true)`（或在自定义 `SoftBlock` 中使用 `WithSoftBlockDefer(true)`）后，命中验证码或风控拦截的请求会通过 `NackDefer` 延迟重排而不消耗重试次数（不变量 3）：
 
 ```go
 package main
@@ -87,14 +87,20 @@ import (
 	exttls "github.com/ShellMonster/anansi-spider/ext/tls"
 )
 
-func newStealthTLSEngine() (*anansi.Engine, func()) {
+func newStealthTLSEngine() (*anansi.Engine, func(), error) {
 	sd := anansi.NewSafeDialer()
+	// 注意：exttls.WithEnableHTTP3(true) 与 WithSafeDialer / WithBlockPrivateIPs 互斥
+	// （QUIC UDP 拨号会绕过 SafeDialer，因此 ext/tls 会 fail-closed 返回 exttls.ErrInvalidConfig）。
+	// 生产默认保留 WithSafeDialer 以确保 SSRF 防护下的 TLS/HTTP2 指纹抓取。
 	tlsDL := exttls.NewDownloader(
 		exttls.WithProfile(exttls.ProfileChrome150),
-		exttls.WithEnableHTTP3(true),
 		exttls.WithSafeDialer(sd),
 		exttls.WithRequestTimeout(15*time.Second),
 	)
+	if err := tlsDL.Err(); err != nil {
+		_ = tlsDL.Close()
+		return nil, nil, err
+	}
 	sessions := anansi.NewSessionPool(anansi.WithSessionEvictors(tlsDL))
 	picker := anansi.NewProfilePicker()
 
@@ -115,7 +121,7 @@ func newStealthTLSEngine() (*anansi.Engine, func()) {
 		_ = sessions.Close()
 		_ = tlsDL.Close()
 	}
-	return eng, cleanup
+	return eng, cleanup, nil
 }
 
 // 在业务解析函数中手动标记软封禁，保留 Lease.Failures 失败预算（不变量 3）。
@@ -255,7 +261,7 @@ func parseCapturedXHR(_ context.Context, resp *anansi.Response) ([]spaFeed, erro
 | 防护层级 | 模块与核心 API | 资源开销 | 适用场景 |
 | :--- | :--- | :--- | :--- |
 | **池化与冷却退避** | `ProxyPool`、`AccountPool`、`SessionPool`、`HostBreaker` | 极低（纯 Go） | IP/账号频控、多账号轮换与会话粘性隔离 |
-| **TLS/HTTP3 与软封禁** | `ext/tls`（`ProfileChrome150`）+ `AntiBotClassifierMiddleware` | 低（`~20 MiB`） | JA3/JA4/HTTP2/HTTP3 指纹校验、WAF 403/429 拦截 |
+| **TLS/HTTP2 与软封禁** | `ext/tls`（`ProfileChrome150`）+ `AntiBotClassifierMiddleware` | 低（`~20 MiB`） | JA3/JA4/HTTP2 指纹校验、WAF 403/429 拦截 |
 | **纯 Go JS 沙箱** | `ext/js`（`ExtractGlobal`、`Call`） | 极低（`< 10 MiB`，零 CGO） | SSR 注水 JSON 提取、纯 JS 签名与参数加密 |
 | **隐身无头 Chromium** | `ext/rod`（`WithStealth`、`RenderSpec`、`CapturedXHRs`） | 高（Chromium 进程池） | 完整 DOM/WebGL 校验、SPA 交互点击与 XHR 抓包 |
 

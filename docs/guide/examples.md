@@ -12,7 +12,7 @@ Pick the scenario closest to what you are building — every Go snippet on these
 | :--- | :--- | :--- |
 | **Crawling & Pagination** | Minimal `AirSpider`, `MetaKey[T]` pagination, GCRA rate limits, POST Form/JSON & `ParseCURL`, Sitemap/RSS streaming | [Crawling & Pagination](examples-crawling.md) |
 | **Database & File Storage** | MySQL & PostgreSQL batch Upsert, MongoDB `BulkWrite`, CSV/JSONL/Redis Streams, `DeltaPipeline`, O(1)-RAM file streaming | [Database & File Storage](examples-storage.md) |
-| **Anti-Bot, TLS & Browser** | Proxy/account/session pools, Chrome 150 TLS/HTTP3 & soft-block deferral, pure-Go `ext/js`, stealth Chromium & XHR capture | [Anti-Bot, TLS & Browser](examples-antibot-js.md) |
+| **Anti-Bot, TLS & Browser** | Proxy/account/session pools, Chrome 150 TLS/HTTP2 & soft-block deferral, pure-Go `ext/js`, stealth Chromium & XHR capture | [Anti-Bot, TLS & Browser](examples-antibot-js.md) |
 | **Distributed & Resumable** | Disk checkpoints & `CrawlBudget`, zero-Redis MySQL cluster, multi-node Redis cluster, `BatchCoordinator` progress tracking | [Distributed & Resumable](examples-distributed.md) |
 
 ## Core Examples (`examples/*`)
@@ -184,5 +184,5 @@ func main() {
 
 - [Crawling & Pagination](examples-crawling.md) — Copy-paste recipes for single-node crawling, pagination, POST APIs, and Sitemaps
 - [Database & File Storage](examples-storage.md) — MySQL, PostgreSQL, MongoDB, Redis Streams, and streaming downloads
-- [Anti-Bot, TLS & Browser](examples-antibot-js.md) — Proxy/account pools, Chrome 150 TLS/HTTP3, pure-Go JS sandbox, and stealth Chromium
+- [Anti-Bot, TLS & Browser](examples-antibot-js.md) — Proxy/account pools, Chrome 150 TLS/HTTP2, pure-Go JS sandbox, and stealth Chromium
 - [Distributed & Resumable](examples-distributed.md) — Checkpoints, zero-Redis MySQL clusters, Redis clusters, and batch scheduling
