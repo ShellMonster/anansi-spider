@@ -308,7 +308,7 @@ go run ./cmd/anansi inspect -file ./checkpoints/checkpoint.json -kind auto -limi
 git config core.hooksPath .githooks
 ```
 
-### Unit Tests, Vet & Release Verification (All 7 Modules)
+### Unit Tests, Vet & Release Verification (All 8 Modules)
 
 ```sh
 # Root module (including AST architecture guard, CLI, and examples build)
@@ -316,14 +316,14 @@ go vet ./...
 go test -race -count=1 ./...
 go build ./cmd/anansi ./examples/...
 
-# All 6 extension submodules (workspace mode)
-for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+# All 7 extension submodules (workspace mode)
+for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
   (cd "$mod" && go vet ./... && go test -race -count=1 ./...)
 done
 
 # Independent GOWORK=off check across root and every ext/* module
 GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...
-for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
   (cd "$mod" && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...)
 done
 

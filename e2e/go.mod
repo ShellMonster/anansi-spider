@@ -8,7 +8,7 @@ require (
 	github.com/ShellMonster/anansi-spider/ext/mongo v0.0.0
 	github.com/ShellMonster/anansi-spider/ext/redis v0.0.0
 	github.com/ShellMonster/anansi-spider/ext/rod v0.0.0
-	github.com/ShellMonster/anansi-spider/ext/selector v0.0.0-00010101000000-000000000000
+	github.com/ShellMonster/anansi-spider/ext/selector v0.0.0
 	github.com/ShellMonster/anansi-spider/ext/sql v0.0.0
 	github.com/ShellMonster/anansi-spider/ext/tls v0.0.0
 	github.com/go-sql-driver/mysql v1.11.0
