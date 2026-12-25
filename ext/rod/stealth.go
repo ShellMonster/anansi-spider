@@ -66,11 +66,14 @@ func buildStealthScript(_ string) string {
 	return defaultStealthScript
 }
 
-// sanitizeHeadlessUserAgent strips the "HeadlessChrome/" token emitted by
-// headless Chromium / Chrome for Testing builds so User-Agent and derived
-// Client Hints report standard "Chrome/".
+// sanitizeHeadlessUserAgent strips the "HeadlessChrome/" and "HeadlessEdg/"
+// tokens emitted by headless Chromium / Chrome for Testing / Edge builds so
+// User-Agent and derived Client Hints report standard "Chrome/" and "Edg/".
 func sanitizeHeadlessUserAgent(ua string) string {
-	return strings.ReplaceAll(strings.TrimSpace(ua), "HeadlessChrome/", "Chrome/")
+	s := strings.TrimSpace(ua)
+	s = strings.ReplaceAll(s, "HeadlessChrome/", "Chrome/")
+	s = strings.ReplaceAll(s, "HeadlessEdg/", "Edg/")
+	return s
 }
 
 // cdpAcceptLanguage formats an Accept-Language value for Chromium's
@@ -88,16 +91,34 @@ func cdpAcceptLanguage(acceptLang, locale string) string {
 	return ""
 }
 
+// defaultStealthLocale is the baseline BCP-47 locale used when Stealth is
+// enabled without an explicit Locale or Accept-Language override so
+// Emulation.setLocaleOverride (Intl across Window and Workers) and
+// Emulation.setUserAgentOverride.AcceptLanguage (navigator.languages) stay
+// synchronized with the --lang/--accept-lang Chromium launch flags instead
+// of inheriting a non-English host OS locale.
+const defaultStealthLocale = "en-US"
+
 // resolveEffectiveLocale returns the BCP-47 locale to install via
 // Emulation.setLocaleOverride: explicit locale first, falling back to the first
 // valid BCP-47 tag parsed from Accept-Language so Dedicated Workers,
 // Intl.DateTimeFormat, and navigator.languages stay synchronized.
 func resolveEffectiveLocale(locale, acceptLang string) string {
+	return resolveEffectiveLocaleForMode(locale, acceptLang, false)
+}
+
+// resolveEffectiveLocaleForMode extends resolveEffectiveLocale by defaulting
+// to defaultStealthLocale ("en-US") when stealth is enabled and neither an
+// explicit locale nor a valid Accept-Language tag was supplied.
+func resolveEffectiveLocaleForMode(locale, acceptLang string, stealth bool) string {
 	if loc := normalizeBCP47Locale(locale); loc != "" {
 		return loc
 	}
 	if tags := anansi.ParseAcceptLanguageTags(acceptLang); len(tags) > 0 {
 		return normalizeBCP47Locale(tags[0])
+	}
+	if stealth {
+		return defaultStealthLocale
 	}
 	return ""
 }

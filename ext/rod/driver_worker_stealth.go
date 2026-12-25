@@ -3,6 +3,7 @@ package rod
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -32,18 +33,52 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 	opts sessionOptions,
 	effectiveLocale string,
 ) (*proto.EmulationSetUserAgentOverride, error) {
-	if opts.UserAgentOverride != nil {
-		if opts.Stealth && strings.Contains(opts.UserAgentOverride.UserAgent, "HeadlessChrome/") {
-			cp := *opts.UserAgentOverride
-			cp.UserAgent = sanitizeHeadlessUserAgent(cp.UserAgent)
-			return &cp, nil
-		}
-		return opts.UserAgentOverride, nil
-	}
-
+	stealth := opts.Stealth || d.stealth
+	uaOverride := opts.UserAgentOverride
 	ua := strings.TrimSpace(opts.UserAgent)
 	var nativeProduct string
-	needNative := opts.Stealth || cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale) != ""
+
+	if stealth && opts.ProfileUA != nil {
+		nativeUA, product, err := d.resolveNativeUserAgent(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("rod: resolve native user-agent: %w", err)
+		}
+		hostGOOS := runtime.GOOS
+		if d.remote {
+			hostGOOS = ""
+		}
+		if !profileMatchesNativeBrowser(opts.ProfileUA, nativeUA, product, hostGOOS) {
+			// Drop mismatched cross-version, cross-OS, or cross-brand profile
+			// UA overrides so Window, Workers, JS APIs, and TLS JA4 stay
+			// coherent with the running Chromium while preserving
+			// opts.AcceptLanguage.
+			uaOverride = nil
+			ua = nativeUA
+			nativeProduct = product
+		}
+	}
+
+	if uaOverride != nil {
+		needSanitize := stealth && (strings.Contains(uaOverride.UserAgent, "HeadlessChrome/") ||
+			strings.Contains(uaOverride.UserAgent, "HeadlessEdg/"))
+		wantLang := ""
+		if strings.TrimSpace(uaOverride.AcceptLanguage) == "" && effectiveLocale != "" {
+			wantLang = cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale)
+		}
+		if needSanitize || wantLang != "" {
+			cp := *uaOverride
+			if needSanitize {
+				cp.UserAgent = sanitizeHeadlessUserAgent(cp.UserAgent)
+			}
+			if wantLang != "" {
+				cp.AcceptLanguage = wantLang
+			}
+			return &cp, nil
+		}
+		return uaOverride, nil
+	}
+
+	needNative := stealth || cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale) != ""
 	if ua == "" && needNative {
 		nativeUA, product, err := d.resolveNativeUserAgent(ctx)
 		if err != nil {
@@ -55,7 +90,7 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 	if ua == "" {
 		return nil, nil
 	}
-	if opts.Stealth {
+	if stealth {
 		ua = sanitizeHeadlessUserAgent(ua)
 	}
 	override := buildUserAgentOverride(ua, opts.AcceptLanguage, effectiveLocale, nil)
@@ -73,8 +108,24 @@ func enrichUserAgentMetadataFromProduct(override *proto.EmulationSetUserAgentOve
 	if override == nil || override.UserAgentMetadata == nil {
 		return
 	}
+	brand := "Google Chrome"
+	for _, b := range override.UserAgentMetadata.Brands {
+		if b != nil && b.Brand == "Microsoft Edge" {
+			brand = "Microsoft Edge"
+			break
+		}
+	}
 	prod := sanitizeHeadlessUserAgent(nativeProduct)
-	prodVer := extractTokenVersion(prod, "Chrome/")
+	var prodVer string
+	if brand == "Microsoft Edge" {
+		prodVer = extractTokenVersion(prod, "Edg/")
+	}
+	if prodVer == "" {
+		prodVer = extractTokenVersion(prod, "Chrome/")
+	}
+	if prodVer == "" {
+		prodVer = extractTokenVersion(prod, "Edg/")
+	}
 	if prodVer == "" {
 		return
 	}
@@ -86,13 +137,6 @@ func enrichUserAgentMetadataFromProduct(override *proto.EmulationSetUserAgentOve
 	}
 	if curFull == prodVer || !strings.HasSuffix(curFull, ".0.0.0") {
 		return
-	}
-	brand := "Google Chrome"
-	for _, b := range override.UserAgentMetadata.Brands {
-		if b != nil && b.Brand == "Microsoft Edge" {
-			brand = "Microsoft Edge"
-			break
-		}
 	}
 	_, secFullList := anansi.ChromiumSecCHUA(brand, prodMajor, prodVer)
 	override.UserAgentMetadata.FullVersion = prodVer

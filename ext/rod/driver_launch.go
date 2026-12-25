@@ -2,6 +2,7 @@ package rod
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -235,6 +236,53 @@ func (f *rodFactory) resolveStealthProcessUA(ctx context.Context, binPath string
 	return ua
 }
 
+type chromiumWebRTCPrefs struct {
+	IPHandlingPolicy      string `json:"ip_handling_policy"`
+	MultipleRoutesEnabled bool   `json:"multiple_routes_enabled"`
+	NonProxiedUDPEnabled  bool   `json:"nonproxied_udp_enabled"`
+}
+
+type chromiumPreferences struct {
+	WebRTC *chromiumWebRTCPrefs `json:"webrtc,omitempty"`
+}
+
+func shouldRestrictWebRTC(cfg Config) bool {
+	return cfg.SafeDialer != nil || cfg.BlockPrivateIPs || cfg.Stealth || strings.TrimSpace(cfg.Proxy) != ""
+}
+
+// seedChromiumPreferences pre-populates <userDataDir>/Default/Preferences when
+// WebRTC non-proxied UDP suppression is required. Modern Chrome/Chrome for
+// Testing builds ignore --force-webrtc-ip-handling-policy alone for srflx ICE
+// candidates unless the corresponding profile preference keys are set.
+func seedChromiumPreferences(userDataDir string, cfg Config) error {
+	if !shouldRestrictWebRTC(cfg) {
+		return nil
+	}
+	if strings.TrimSpace(userDataDir) == "" {
+		return errors.New("rod: empty user-data-dir for chromium preferences")
+	}
+	defaultDir := filepath.Join(userDataDir, "Default")
+	if err := os.MkdirAll(defaultDir, 0o700); err != nil {
+		return fmt.Errorf("rod: create chromium Default profile dir: %w", err)
+	}
+	prefs := chromiumPreferences{
+		WebRTC: &chromiumWebRTCPrefs{
+			IPHandlingPolicy:      "disable_non_proxied_udp",
+			MultipleRoutesEnabled: false,
+			NonProxiedUDPEnabled:  false,
+		},
+	}
+	data, err := json.Marshal(prefs)
+	if err != nil {
+		return fmt.Errorf("rod: marshal chromium preferences: %w", err)
+	}
+	prefsPath := filepath.Join(defaultDir, "Preferences")
+	if err := os.WriteFile(prefsPath, data, 0o600); err != nil {
+		return fmt.Errorf("rod: write chromium preferences: %w", err)
+	}
+	return nil
+}
+
 func buildChromiumArgs(cfg Config, userDataDir string) []string {
 	return buildChromiumArgsWithUA(cfg, userDataDir, "")
 }
@@ -293,22 +341,17 @@ func buildChromiumArgsWithUA(cfg Config, userDataDir, probedStealthUA string) []
 	if cfg.IgnoreCertErrors {
 		args = append(args, "--ignore-certificate-errors")
 	}
-	effectiveLang := ""
-	if locale := normalizeBCP47Locale(cfg.Locale); locale != "" {
-		effectiveLang = locale
-	} else if cfg.Stealth {
-		effectiveLang = "en-US"
-	}
+	effectiveLang := resolveEffectiveLocaleForMode(cfg.Locale, "", cfg.Stealth)
 	if effectiveLang != "" {
 		args = append(args, "--lang="+effectiveLang)
 		if cfg.Stealth && !hasCLIFlag(cfg.ExtraArgs, "--accept-lang") {
-			args = append(args, "--accept-lang="+effectiveLang)
+			args = append(args, "--accept-lang="+strings.Join(localeLanguages(effectiveLang), ","))
 		}
 	}
 	if cfg.SafeDialer != nil || cfg.BlockPrivateIPs {
 		args = append(args, "--dns-prefetch-disable")
 	}
-	if cfg.SafeDialer != nil || cfg.BlockPrivateIPs || cfg.Stealth || strings.TrimSpace(cfg.Proxy) != "" {
+	if shouldRestrictWebRTC(cfg) {
 		args = append(args,
 			"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 			"--enforce-webrtc-ip-permission-check",

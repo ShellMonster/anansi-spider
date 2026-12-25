@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -148,6 +149,135 @@ func prepareRequestHeaders(defaultUA string, defaultExtra, reqHeaders http.Heade
 		extra = nil
 	}
 	return userAgent, acceptLang, extra, cookies
+}
+
+// isProfileStampedUserAgent reports whether userAgent came from a Chromium
+// BrowserProfile (stamped onto req.Headers by IdentityMiddleware or inherited
+// from Attempt.Profile when defaultUA is unset), as opposed to an explicit
+// caller override via WithUserAgent or a custom User-Agent header.
+func isProfileStampedUserAgent(defaultUA, userAgent string, profile *anansi.BrowserProfile) bool {
+	if strings.TrimSpace(defaultUA) != "" || !isChromiumProfile(profile) {
+		return false
+	}
+	ua := strings.TrimSpace(userAgent)
+	profUA := strings.TrimSpace(profile.UA)
+	return ua != "" && profUA != "" && ua == profUA
+}
+
+func normalizeBrowserOS(osName string) string {
+	switch strings.ToLower(strings.TrimSpace(osName)) {
+	case "darwin", "macos", "mac", "osx":
+		return "macos"
+	case "windows", "win", "win32":
+		return "windows"
+	case "linux":
+		return "linux"
+	case "android":
+		return "android"
+	case "ios":
+		return "ios"
+	default:
+		return ""
+	}
+}
+
+func parsePositiveMajorVersion(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	major, _, _ := strings.Cut(raw, ".")
+	if major == "" {
+		return ""
+	}
+	n, err := strconv.Atoi(major)
+	if err != nil || n <= 0 {
+		return ""
+	}
+	return major
+}
+
+func extractNativeChromiumMajor(nativeProduct, nativeUA string) string {
+	for _, candidate := range []string{
+		sanitizeHeadlessUserAgent(nativeProduct),
+		sanitizeHeadlessUserAgent(nativeUA),
+	} {
+		if candidate == "" {
+			continue
+		}
+		for _, prefix := range []string{"Chrome/", "Edg/", "Chromium/"} {
+			if major := parsePositiveMajorVersion(extractTokenVersion(candidate, prefix)); major != "" {
+				return major
+			}
+		}
+	}
+	return ""
+}
+
+func profileMatchesOS(profile *anansi.BrowserProfile, nativeOS string) bool {
+	if nativeOS == "" {
+		return true
+	}
+	fieldOS := normalizeBrowserOS(profile.OS)
+	uaOS := inferOSFromUA(profile.UA)
+	if fieldOS == "" && uaOS == "" {
+		return false
+	}
+	if fieldOS != "" && fieldOS != nativeOS {
+		return false
+	}
+	if uaOS != "" && uaOS != nativeOS {
+		return false
+	}
+	return true
+}
+
+func profileMatchesMajor(profile *anansi.BrowserProfile, nativeMajor string) bool {
+	if nativeMajor == "" {
+		return true
+	}
+	verMajor := parsePositiveMajorVersion(profile.Version)
+	uaMajor := extractNativeChromiumMajor("", profile.UA)
+	if verMajor == "" && uaMajor == "" {
+		return false
+	}
+	if verMajor != "" && verMajor != nativeMajor {
+		return false
+	}
+	if uaMajor != "" && uaMajor != nativeMajor {
+		return false
+	}
+	return true
+}
+
+// profileMatchesNativeBrowser reports whether a Chromium BrowserProfile's OS,
+// browser brand (Chrome vs Edge), and Chromium major version match the running
+// browser's native identity reported by Browser.getVersion. When nativeUA is
+// empty or does not report an identifiable Chromium-family version (e.g.,
+// lightweight CDP backends such as Lightpanda), it returns true so callers
+// degrade cleanly instead of dropping the profile UA override.
+func profileMatchesNativeBrowser(
+	profile *anansi.BrowserProfile,
+	nativeUA, nativeProduct, hostGOOS string,
+) bool {
+	if profile == nil || strings.TrimSpace(nativeUA) == "" {
+		return true
+	}
+	nativeMajor := extractNativeChromiumMajor(nativeProduct, nativeUA)
+	if nativeMajor == "" {
+		return true
+	}
+	profileIsEdge := profile.Browser == anansi.BrowserEdge || strings.Contains(profile.UA, "Edg/")
+	nativeIsEdge := strings.Contains(nativeUA, "Edg/") ||
+		strings.Contains(sanitizeHeadlessUserAgent(nativeProduct), "Edg/")
+	if profileIsEdge != nativeIsEdge {
+		return false
+	}
+	nativeOS := inferOSFromUA(nativeUA)
+	if nativeOS == "" {
+		nativeOS = normalizeBrowserOS(hostGOOS)
+	}
+	return profileMatchesOS(profile, nativeOS) && profileMatchesMajor(profile, nativeMajor)
 }
 
 func isExcludedExtraHeader(name string) bool {

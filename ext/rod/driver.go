@@ -36,6 +36,7 @@ type sessionOptions struct {
 	UserAgent         string
 	AcceptLanguage    string
 	UserAgentOverride *proto.EmulationSetUserAgentOverride
+	ProfileUA         *anansi.BrowserProfile
 	Locale            string
 	Timezone          string
 	ExtraHeaders      map[string]string
