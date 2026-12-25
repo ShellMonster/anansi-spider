@@ -27,13 +27,14 @@ const (
 
 // Sentinel errors returned by Sandbox operations.
 var (
-	ErrSandboxClosed  = errors.New("anansi/js: sandbox closed")
-	ErrTimeout        = errors.New("anansi/js: execution timeout")
-	ErrScriptTooLarge = errors.New("anansi/js: script exceeds max bytes")
-	ErrOutputTooLarge = errors.New("anansi/js: output exceeds max bytes")
-	ErrValueNotFound  = errors.New("anansi/js: value not found")
-	ErrNotCallable    = errors.New("anansi/js: target is not callable")
-	ErrInvalidConfig  = errors.New("anansi/js: invalid configuration")
+	ErrSandboxClosed    = errors.New("anansi/js: sandbox closed")
+	ErrTimeout          = errors.New("anansi/js: execution timeout")
+	ErrScriptTooLarge   = errors.New("anansi/js: script exceeds max bytes")
+	ErrOutputTooLarge   = errors.New("anansi/js: output exceeds max bytes")
+	ErrValueNotFound    = errors.New("anansi/js: value not found")
+	ErrNotCallable      = errors.New("anansi/js: target is not callable")
+	ErrInvalidConfig    = errors.New("anansi/js: invalid configuration")
+	ErrUnsupportedValue = errors.New("anansi/js: unsupported value")
 )
 
 type config struct {
@@ -188,15 +189,61 @@ func (s *Sandbox) checkScriptSize(script string) error {
 }
 
 type vmEnv struct {
-	vm            *sobek.Runtime
-	jsonObj       *sobek.Object
-	jsonStringify sobek.Callable
+	vm                 *sobek.Runtime
+	isArrayBufferView  sobek.Callable
+	stringValueOf      sobek.Callable
+	symbolDesc         sobek.Callable
+	dataViewByteLength sobek.Callable
+	closed             *atomic.Bool
+}
+
+func captureIntrinsics(vm *sobek.Runtime, closed *atomic.Bool) *vmEnv {
+	env := &vmEnv{
+		vm:     vm,
+		closed: closed,
+	}
+	if abVal := vm.Get("ArrayBuffer"); abVal != nil && !sobek.IsUndefined(abVal) {
+		if abObj := abVal.ToObject(vm); abObj != nil {
+			env.isArrayBufferView, _ = sobek.AssertFunction(abObj.Get("isView"))
+		}
+	}
+	if strVal := vm.Get("String"); strVal != nil && !sobek.IsUndefined(strVal) {
+		if proto := strVal.ToObject(vm).Get("prototype"); proto != nil && !sobek.IsUndefined(proto) {
+			env.stringValueOf, _ = sobek.AssertFunction(proto.ToObject(vm).Get("valueOf"))
+		}
+	}
+	objVal := vm.Get("Object")
+	if objVal != nil && !sobek.IsUndefined(objVal) {
+		objCtor := objVal.ToObject(vm)
+		if getDesc, ok := sobek.AssertFunction(objCtor.Get("getOwnPropertyDescriptor")); ok {
+			env.symbolDesc = captureGetter(vm, objCtor, getDesc, "Symbol", "description")
+			env.dataViewByteLength = captureGetter(vm, objCtor, getDesc, "DataView", "byteLength")
+		}
+	}
+	return env
+}
+
+func captureGetter(vm *sobek.Runtime, objCtor *sobek.Object, getDesc sobek.Callable, ctorName, prop string) sobek.Callable {
+	ctorVal := vm.Get(ctorName)
+	if ctorVal == nil || sobek.IsUndefined(ctorVal) {
+		return nil
+	}
+	proto := ctorVal.ToObject(vm).Get("prototype")
+	if proto == nil || sobek.IsUndefined(proto) {
+		return nil
+	}
+	desc, err := getDesc(objCtor, proto, vm.ToValue(prop))
+	if err != nil || desc == nil || sobek.IsUndefined(desc) || sobek.IsNull(desc) {
+		return nil
+	}
+	getter, _ := sobek.AssertFunction(desc.ToObject(vm).Get("get"))
+	return getter
 }
 
 // run executes fn inside a fresh, isolated sobek.Runtime guarded by a bounded
 // interrupt watchdog and panic recovery. The watchdog goroutine is guaranteed
 // to exit before run returns.
-func (s *Sandbox) run(ctx context.Context, fn func(env *vmEnv) error) (retErr error) {
+func (s *Sandbox) run(ctx context.Context, fn func(runCtx context.Context, env *vmEnv) error) (retErr error) {
 	ctx, err := s.checkReady(ctx)
 	if err != nil {
 		return err
@@ -205,11 +252,9 @@ func (s *Sandbox) run(ctx context.Context, fn func(env *vmEnv) error) (retErr er
 	vm := sobek.New()
 	vm.SetMaxCallStackSize(s.cfg.maxCallStack)
 
-	// Capture built-in JSON.stringify before any untrusted script runs so
-	// scripts cannot hijack serialization by overwriting global JSON.
-	jsonVal := vm.Get("JSON")
-	jsonObj := jsonVal.ToObject(vm)
-	jsonStringify, _ := sobek.AssertFunction(jsonObj.Get("stringify"))
+	// Capture built-in intrinsics before any untrusted script runs so scripts
+	// cannot tamper with type checks or primitive unwrapping.
+	env := captureIntrinsics(vm, &s.closed)
 
 	if s.cfg.safeBrowserStubs {
 		globalObj := vm.GlobalObject()
@@ -261,27 +306,26 @@ func (s *Sandbox) run(ctx context.Context, fn func(env *vmEnv) error) (retErr er
 	}()
 	defer func() {
 		if r := recover(); r != nil {
-			retErr = normalizePanic(r, ctx, s)
+			retErr = normalizePanic(r, ctx, runCtx, s)
 		}
 	}()
 
-	if err := fn(&vmEnv{
-		vm:            vm,
-		jsonObj:       jsonObj,
-		jsonStringify: jsonStringify,
-	}); err != nil {
-		return normalizeError(err, ctx, s)
+	if err := fn(runCtx, env); err != nil {
+		return normalizeError(err, ctx, runCtx, s)
 	}
 	return nil
 }
 
-func normalizeError(err error, ctx context.Context, s *Sandbox) error {
+func normalizeError(err error, ctx, runCtx context.Context, s *Sandbox) error {
 	if err == nil {
 		return nil
 	}
 	var ie *sobek.InterruptedError
 	if errors.As(err, &ie) {
 		if cause, ok := ie.Value().(error); ok && cause != nil {
+			if errors.Is(cause, ErrTimeout) || errors.Is(cause, ErrSandboxClosed) {
+				return cause
+			}
 			return fmt.Errorf("anansi/js: %w", cause)
 		}
 		if s != nil && s.closed.Load() {
@@ -290,14 +334,20 @@ func normalizeError(err error, ctx context.Context, s *Sandbox) error {
 		if ctx != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("anansi/js: %w: %v", ErrTimeout, ie.Value())
+		return fmt.Errorf("%w: %v", ErrTimeout, ie.Value())
+	}
+	if errors.Is(err, context.DeadlineExceeded) && (ctx == nil || ctx.Err() == nil) && runCtx != nil && runCtx.Err() != nil {
+		if s != nil && s.closed.Load() {
+			return ErrSandboxClosed
+		}
+		return ErrTimeout
 	}
 	return err
 }
 
-func normalizePanic(r any, ctx context.Context, s *Sandbox) error {
+func normalizePanic(r any, ctx, runCtx context.Context, s *Sandbox) error {
 	if err, ok := r.(error); ok {
-		return normalizeError(err, ctx, s)
+		return normalizeError(err, ctx, runCtx, s)
 	}
 	return fmt.Errorf("anansi/js: panic during execution: %v", r)
 }

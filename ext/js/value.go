@@ -1,228 +1,124 @@
 package js
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"reflect"
+	"time"
+	"unicode/utf8"
 
 	"github.com/grafana/sobek"
 )
 
 const (
-	maxCloneDepth  = 64
 	maxExportDepth = 128
+	maxErrorLabel  = 128
+	abortCheckMask = 0x3f
+	log10Of2Approx = 0.30103
 )
 
-func cloneGlobalsMap(src map[string]any) (map[string]any, error) {
-	if len(src) == 0 {
-		return nil, nil
-	}
-	dst := make(map[string]any, len(src))
-	for k, v := range src {
-		cloned, err := cloneValue(v, 0)
-		if err != nil {
-			return nil, fmt.Errorf("%w: global %q: %v", ErrInvalidConfig, k, err)
-		}
-		dst[k] = cloned
-	}
-	return dst, nil
-}
-
-func cloneValue(v any, depth int) (any, error) {
-	if v == nil {
-		return nil, nil
-	}
-	if depth > maxCloneDepth {
-		return nil, errors.New("nesting depth exceeds limit")
-	}
-	switch x := v.(type) {
-	case bool, string,
-		int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64, uintptr,
-		float32, float64:
-		return x, nil
-	case []byte:
-		cp := make([]byte, len(x))
-		copy(cp, x)
-		return cp, nil
-	case map[string]any:
-		cp := make(map[string]any, len(x))
-		for k, elem := range x {
-			c, err := cloneValue(elem, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			cp[k] = c
-		}
-		return cp, nil
-	case []any:
-		cp := make([]any, len(x))
-		for i, elem := range x {
-			c, err := cloneValue(elem, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			cp[i] = c
-		}
-		return cp, nil
-	}
-
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Slice:
-		if rv.IsNil() {
-			return v, nil
-		}
-		cp := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
-		for i := 0; i < rv.Len(); i++ {
-			c, err := cloneValue(rv.Index(i).Interface(), depth+1)
-			if err != nil {
-				return nil, err
-			}
-			if c != nil {
-				cp.Index(i).Set(reflect.ValueOf(c))
-			}
-		}
-		return cp.Interface(), nil
-	case reflect.Map:
-		if rv.IsNil() {
-			return v, nil
-		}
-		cp := reflect.MakeMapWithSize(rv.Type(), rv.Len())
-		iter := rv.MapRange()
-		for iter.Next() {
-			c, err := cloneValue(iter.Value().Interface(), depth+1)
-			if err != nil {
-				return nil, err
-			}
-			if c != nil {
-				cp.SetMapIndex(iter.Key(), reflect.ValueOf(c))
-			} else {
-				cp.SetMapIndex(iter.Key(), reflect.Zero(rv.Type().Elem()))
-			}
-		}
-		return cp.Interface(), nil
-	default:
-		return v, nil
-	}
-}
-
-func stringifyBounded(env *vmEnv, val sobek.Value, maxBytes int) ([]byte, error) {
-	if val == nil || sobek.IsUndefined(val) {
-		return nil, fmt.Errorf("%w: value is undefined", ErrValueNotFound)
-	}
-	if jsStr, ok := val.(sobek.String); ok && jsStr.Length() > maxBytes {
-		return nil, fmt.Errorf("%w: output exceeds limit %d", ErrOutputTooLarge, maxBytes)
-	}
-	if env.jsonStringify == nil {
-		return nil, errors.New("anansi/js: JSON.stringify unavailable")
-	}
-	strVal, err := env.jsonStringify(env.jsonObj, val)
-	if err != nil {
-		return nil, err
-	}
-	if strVal == nil || sobek.IsUndefined(strVal) {
-		return nil, fmt.Errorf("%w: value is not JSON-serializable", ErrValueNotFound)
-	}
-	if jsStr, ok := strVal.(sobek.String); ok && jsStr.Length() > maxBytes {
-		return nil, fmt.Errorf("%w: output exceeds limit %d", ErrOutputTooLarge, maxBytes)
-	}
-	raw := strVal.String()
-	if len(raw) > maxBytes {
-		return nil, fmt.Errorf("%w: %d bytes exceeds limit %d", ErrOutputTooLarge, len(raw), maxBytes)
-	}
-	return []byte(raw), nil
-}
+var (
+	proxyType       = reflect.TypeOf(sobek.Proxy{})
+	arrayBufferType = reflect.TypeOf(sobek.ArrayBuffer{})
+	bigIntType      = reflect.TypeOf((*big.Int)(nil))
+	timeType        = reflect.TypeOf(time.Time{})
+	stringType      = reflect.TypeOf("")
+	boolType        = reflect.TypeOf(false)
+	int64Type       = reflect.TypeOf(int64(0))
+	float64Type     = reflect.TypeOf(float64(0))
+)
 
 type exportBudget struct {
 	remaining int
 	maxBytes  int
+	steps     int
 	visiting  map[*sobek.Object]struct{}
 }
 
 func (b *exportBudget) consume(n int) error {
-	if n > b.remaining {
+	if n < 0 || n > b.remaining {
 		return fmt.Errorf("%w: output exceeds limit %d", ErrOutputTooLarge, b.maxBytes)
 	}
 	b.remaining -= n
 	return nil
 }
 
-func exportValueBounded(vm *sobek.Runtime, val sobek.Value, maxBytes int) (any, error) {
-	budget := &exportBudget{
-		remaining: maxBytes,
-		maxBytes:  maxBytes,
-		visiting:  make(map[*sobek.Object]struct{}),
+func (b *exportBudget) checkStep(ctx context.Context, env *vmEnv) error {
+	b.steps++
+	if b.steps&abortCheckMask != 0 {
+		return nil
 	}
+	return checkAbort(ctx, env)
+}
+
+func checkAbort(ctx context.Context, env *vmEnv) error {
+	if env != nil && env.closed != nil && env.closed.Load() {
+		return ErrSandboxClosed
+	}
+	if ctx != nil {
+		return ctx.Err()
+	}
+	return nil
+}
+
+func exportValueBounded(ctx context.Context, env *vmEnv, val sobek.Value, maxBytes int) (any, error) {
+	budget := &exportBudget{remaining: maxBytes, maxBytes: maxBytes, visiting: make(map[*sobek.Object]struct{})}
 	var (
 		out    any
 		expErr error
 	)
-	ex := vm.Try(func() {
-		out, expErr = exportValueRec(vm, val, budget, 0)
-	})
-	if ex != nil {
+	if ex := env.vm.Try(func() { out, expErr = exportValueRec(ctx, env, val, budget, 0) }); ex != nil {
 		return nil, ex
 	}
-	if expErr != nil {
-		return nil, expErr
-	}
-	return out, nil
+	return out, expErr
 }
 
-func exportValueRec(vm *sobek.Runtime, val sobek.Value, b *exportBudget, depth int) (any, error) {
+func exportValueRec(ctx context.Context, env *vmEnv, val sobek.Value, b *exportBudget, depth int) (any, error) {
+	if err := b.checkStep(ctx, env); err != nil {
+		return nil, err
+	}
 	if val == nil || sobek.IsUndefined(val) || sobek.IsNull(val) {
 		return nil, nil
 	}
 	if jsStr, ok := val.(sobek.String); ok {
-		if jsStr.Length() > b.remaining {
-			return nil, fmt.Errorf("%w: output exceeds limit %d", ErrOutputTooLarge, b.maxBytes)
-		}
-		str := jsStr.String()
-		if err := b.consume(len(str)); err != nil {
-			return nil, err
-		}
-		return str, nil
+		return exportJSString(jsStr, b)
 	}
 	if sobek.IsNumber(val) {
-		if err := b.consume(8); err != nil {
-			return nil, err
-		}
-		return val.Export(), nil
+		return val.Export(), b.consume(8)
 	}
 	if sobek.IsBigInt(val) {
-		str := val.String()
-		if err := b.consume(len(str)); err != nil {
-			return nil, err
-		}
-		return val.Export(), nil
+		return exportBigInt(val, b)
+	}
+	if sym, ok := val.(*sobek.Symbol); ok {
+		return exportSymbol(env, sym, b)
 	}
 	if obj, ok := val.(*sobek.Object); ok {
-		return exportObjectRec(vm, obj, b, depth)
+		return exportObjectRec(ctx, env, obj, b, depth)
 	}
-	exported := val.Export()
-	switch x := exported.(type) {
+	switch x := val.Export().(type) {
 	case bool:
-		if err := b.consume(1); err != nil {
-			return nil, err
-		}
-		return x, nil
+		return x, b.consume(1)
 	case nil:
 		return nil, nil
 	default:
-		if err := b.consume(16); err != nil {
-			return nil, err
-		}
-		return x, nil
+		return nil, fmt.Errorf("%w: cannot export %T", ErrUnsupportedValue, x)
 	}
 }
 
-func exportObjectRec(vm *sobek.Runtime, obj *sobek.Object, b *exportBudget, depth int) (any, error) {
+func exportObjectRec(ctx context.Context, env *vmEnv, obj *sobek.Object, b *exportBudget, depth int) (any, error) {
 	if depth >= maxExportDepth {
 		return nil, fmt.Errorf("anansi/js: export depth exceeds %d", maxExportDepth)
 	}
+	exportType := obj.ExportType()
+	// Check Proxy BEFORE ClassName/AssertFunction/Keys so revoked proxies never
+	// panic and traps cannot bypass MaxOutputBytes or trigger infinite loops.
+	if exportType == proxyType {
+		return nil, fmt.Errorf("%w: cannot export JavaScript Proxy", ErrUnsupportedValue)
+	}
 	if _, ok := sobek.AssertFunction(obj); ok {
-		return nil, errors.New("anansi/js: cannot export JavaScript function")
+		return nil, fmt.Errorf("%w: cannot export JavaScript function", ErrUnsupportedValue)
 	}
 	if _, seen := b.visiting[obj]; seen {
 		return nil, errors.New("anansi/js: circular reference in JavaScript value")
@@ -230,8 +126,17 @@ func exportObjectRec(vm *sobek.Runtime, obj *sobek.Object, b *exportBudget, dept
 	b.visiting[obj] = struct{}{}
 	defer delete(b.visiting, obj)
 
-	className := obj.ClassName()
-	switch className {
+	if isBinaryBuffer(env, obj, exportType) {
+		return exportBinaryBuffer(env, obj, exportType, b)
+	}
+	switch exportType {
+	case bigIntType:
+		return exportBigInt(obj, b)
+	case timeType:
+		return obj.Export(), b.consume(24)
+	}
+
+	switch obj.ClassName() {
 	case "Array":
 		length := obj.Get("length").ToInteger()
 		if length < 0 || length > int64(b.remaining) {
@@ -243,7 +148,7 @@ func exportObjectRec(vm *sobek.Runtime, obj *sobek.Object, b *exportBudget, dept
 		}
 		arr := make([]any, n)
 		for i := 0; i < n; i++ {
-			elem, err := exportValueRec(vm, obj.GetIdx(int64(i)), b, depth+1)
+			elem, err := exportValueRec(ctx, env, obj.GetIdx(int64(i)), b, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -251,44 +156,164 @@ func exportObjectRec(vm *sobek.Runtime, obj *sobek.Object, b *exportBudget, dept
 		}
 		return arr, nil
 	case "String":
-		length := obj.Get("length").ToInteger()
-		if length < 0 || length > int64(b.remaining) {
-			return nil, fmt.Errorf("%w: boxed string length %d exceeds budget", ErrOutputTooLarge, length)
+		return exportBoxedString(env, obj, b)
+	case "Number":
+		if exportType == int64Type || exportType == float64Type {
+			return obj.Export(), b.consume(8)
 		}
-		str := obj.String()
-		if err := b.consume(len(str)); err != nil {
+	case "Boolean":
+		if exportType == boolType {
+			return obj.Export(), b.consume(1)
+		}
+	}
+	if exportType == stringType {
+		return exportSymbol(env, obj, b)
+	}
+
+	keys := obj.Keys()
+	if len(keys) > b.remaining {
+		return nil, fmt.Errorf("%w: object keys exceed budget", ErrOutputTooLarge)
+	}
+	m := make(map[string]any, len(keys))
+	for _, k := range keys {
+		if err := b.consume(len(k) + 1); err != nil {
 			return nil, err
 		}
-		return str, nil
-	case "Date":
-		if err := b.consume(24); err != nil {
+		elem, err := exportValueRec(ctx, env, obj.Get(k), b, depth+1)
+		if err != nil {
 			return nil, err
 		}
-		return obj.Export(), nil
+		m[k] = elem
+	}
+	return m, nil
+}
+
+func exportJSString(jsStr sobek.String, b *exportBudget) (string, error) {
+	if jsStr.Length() > b.remaining {
+		return "", fmt.Errorf("%w: output exceeds limit %d", ErrOutputTooLarge, b.maxBytes)
+	}
+	str := jsStr.String()
+	return str, b.consume(len(str))
+}
+
+func exportBoxedString(env *vmEnv, obj *sobek.Object, b *exportBudget) (string, error) {
+	if env.stringValueOf != nil {
+		if rawVal, err := env.stringValueOf(obj); err == nil {
+			if jsStr, ok := rawVal.(sobek.String); ok && jsStr.Length() > b.remaining {
+				return "", fmt.Errorf("%w: boxed string length %d exceeds budget", ErrOutputTooLarge, jsStr.Length())
+			}
+		}
+	}
+	jsStr, ok := obj.ToString().(sobek.String)
+	if !ok {
+		return "", fmt.Errorf("%w: boxed string conversion failed", ErrUnsupportedValue)
+	}
+	return exportJSString(jsStr, b)
+}
+
+func exportBigInt(val sobek.Value, b *exportBudget) (*big.Int, error) {
+	bi, ok := val.Export().(*big.Int)
+	if !ok || bi == nil {
+		return nil, fmt.Errorf("%w: invalid BigInt", ErrUnsupportedValue)
+	}
+	estDigits := 1
+	if bitLen := bi.BitLen(); bitLen > 0 {
+		estDigits = int(float64(bitLen)*log10Of2Approx) + 2
+	}
+	return bi, b.consume(estDigits)
+}
+
+func exportSymbol(env *vmEnv, val sobek.Value, b *exportBudget) (string, error) {
+	if env.symbolDesc != nil {
+		if descVal, err := env.symbolDesc(val); err == nil {
+			if jsStr, ok := descVal.(sobek.String); ok && jsStr.Length() > b.remaining {
+				return "", fmt.Errorf("%w: symbol description exceeds budget %d", ErrOutputTooLarge, b.maxBytes)
+			}
+		}
+	}
+	symStr := val.String()
+	return symStr, b.consume(max(len(symStr), 1))
+}
+
+func exportBinaryBuffer(env *vmEnv, obj *sobek.Object, exportType reflect.Type, b *exportBudget) (any, error) {
+	byteLen, ok := binaryBufferByteLen(env, obj, exportType)
+	if !ok {
+		return nil, fmt.Errorf("%w: binary buffer", ErrUnsupportedValue)
+	}
+	if byteLen < 0 || byteLen > int64(b.remaining) {
+		return nil, fmt.Errorf("%w: binary buffer length %d exceeds budget", ErrOutputTooLarge, byteLen)
+	}
+	if exportType == arrayBufferType {
+		return copyBoundedBytes(obj.Export().(sobek.ArrayBuffer).Bytes(), b)
+	}
+	if isTypedArrayExportType(exportType) {
+		rv := reflect.ValueOf(obj.Export())
+		if err := b.consume(max(int(byteLen), 1)); err != nil {
+			return nil, err
+		}
+		cp := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		reflect.Copy(cp, rv)
+		return cp.Interface(), nil
+	}
+	var raw []byte
+	if err := env.vm.ExportTo(obj, &raw); err != nil {
+		return nil, fmt.Errorf("%w: DataView", ErrUnsupportedValue)
+	}
+	return copyBoundedBytes(raw, b)
+}
+
+func copyBoundedBytes(raw []byte, b *exportBudget) ([]byte, error) {
+	if err := b.consume(max(len(raw), 1)); err != nil {
+		return nil, err
+	}
+	cp := make([]byte, len(raw))
+	copy(cp, raw)
+	return cp, nil
+}
+
+func isBinaryBuffer(env *vmEnv, obj *sobek.Object, exportType reflect.Type) bool {
+	if exportType == arrayBufferType {
+		return true
+	}
+	if env != nil && env.isArrayBufferView != nil {
+		if res, err := env.isArrayBufferView(sobek.Undefined(), obj); err == nil && res != nil && res.ToBoolean() {
+			return true
+		}
+	}
+	className := obj.ClassName()
+	return (isTypedArrayExportType(exportType) && className != "Array") || isBinaryBufferClass(className)
+}
+
+func binaryBufferByteLen(env *vmEnv, obj *sobek.Object, exportType reflect.Type) (int64, bool) {
+	if exportType == arrayBufferType {
+		ab, ok := obj.Export().(sobek.ArrayBuffer)
+		return int64(len(ab.Bytes())), ok
+	}
+	if isTypedArrayExportType(exportType) && obj.ClassName() != "Array" {
+		if rv := reflect.ValueOf(obj.Export()); rv.IsValid() && rv.Kind() == reflect.Slice {
+			return int64(rv.Len()) * int64(rv.Type().Elem().Size()), true
+		}
+		return 0, false
+	}
+	if env != nil && env.dataViewByteLength != nil {
+		if bl, err := env.dataViewByteLength(obj); err == nil && bl != nil && sobek.IsNumber(bl) {
+			return bl.ToInteger(), true
+		}
+	}
+	return 0, false
+}
+
+func isTypedArrayExportType(t reflect.Type) bool {
+	if t == nil || t.Kind() != reflect.Slice {
+		return false
+	}
+	switch t.Elem().Kind() {
+	case reflect.Uint8, reflect.Int8, reflect.Uint16, reflect.Int16,
+		reflect.Uint32, reflect.Int32, reflect.Float32, reflect.Float64,
+		reflect.Int64, reflect.Uint64:
+		return true
 	default:
-		if isBinaryBufferClass(className) {
-			if bl := obj.Get("byteLength"); bl != nil && sobek.IsNumber(bl) {
-				if n := bl.ToInteger(); n < 0 || n > int64(b.remaining) {
-					return nil, fmt.Errorf("%w: binary buffer length %d exceeds budget", ErrOutputTooLarge, n)
-				}
-			}
-		}
-		keys := obj.Keys()
-		if len(keys) > b.remaining {
-			return nil, fmt.Errorf("%w: object keys exceed budget", ErrOutputTooLarge)
-		}
-		m := make(map[string]any, len(keys))
-		for _, k := range keys {
-			if err := b.consume(len(k) + 1); err != nil {
-				return nil, err
-			}
-			elem, err := exportValueRec(vm, obj.Get(k), b, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			m[k] = elem
-		}
-		return m, nil
+		return false
 	}
 }
 
@@ -303,4 +328,15 @@ func isBinaryBufferClass(className string) bool {
 	default:
 		return false
 	}
+}
+
+func truncateLabel(s string) string {
+	if len(s) <= maxErrorLabel {
+		return s
+	}
+	end := maxErrorLabel
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "..."
 }

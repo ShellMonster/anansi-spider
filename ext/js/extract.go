@@ -14,8 +14,8 @@ import (
 
 // ExtractGlobalJSON runs script in a fresh isolated sandbox, evaluates expr
 // (for example "window.__INITIAL_STATE__" or "__NUXT__"), and serializes the
-// resulting value via the captured built-in JSON.stringify bounded by
-// MaxOutputBytes.
+// resulting value via the sandbox's incremental byte-budgeted Go JSON
+// serializer bounded by MaxOutputBytes.
 //
 // If expr resolves to undefined, null, an undeclared identifier, or a
 // non-JSON-serializable value, ExtractGlobalJSON returns an error wrapping
@@ -27,16 +27,13 @@ func (s *Sandbox) ExtractGlobalJSON(ctx context.Context, script, expr string) ([
 	if err := s.checkScriptSize(script); err != nil {
 		return nil, err
 	}
-	trimmedExpr := strings.TrimSpace(expr)
-	if trimmedExpr == "" {
-		return nil, fmt.Errorf("%w: empty expression", ErrValueNotFound)
-	}
-	if len(trimmedExpr) > s.cfg.maxScriptBytes {
-		return nil, fmt.Errorf("%w: expression exceeds limit %d", ErrScriptTooLarge, s.cfg.maxScriptBytes)
+	trimmedExpr, err := s.validateExpr(expr)
+	if err != nil {
+		return nil, err
 	}
 
 	var out []byte
-	err := s.run(ctx, func(env *vmEnv) error {
+	err = s.run(ctx, func(runCtx context.Context, env *vmEnv) error {
 		if _, runErr := env.vm.RunString(script); runErr != nil {
 			return runErr
 		}
@@ -45,9 +42,9 @@ func (s *Sandbox) ExtractGlobalJSON(ctx context.Context, script, expr string) ([
 			return evalErr
 		}
 		if val == nil || sobek.IsUndefined(val) || sobek.IsNull(val) {
-			return fmt.Errorf("%w: %s", ErrValueNotFound, trimmedExpr)
+			return fmt.Errorf("%w: %s", ErrValueNotFound, truncateLabel(trimmedExpr))
 		}
-		raw, serErr := stringifyBounded(env, val, s.cfg.maxOutputBytes)
+		raw, serErr := stringifyBounded(runCtx, env, val, s.cfg.maxOutputBytes)
 		if serErr != nil {
 			return serErr
 		}
@@ -60,6 +57,17 @@ func (s *Sandbox) ExtractGlobalJSON(ctx context.Context, script, expr string) ([
 	return out, nil
 }
 
+func (s *Sandbox) validateExpr(expr string) (string, error) {
+	if len(expr) > s.cfg.maxScriptBytes {
+		return "", fmt.Errorf("%w: expression %d bytes exceeds limit %d", ErrScriptTooLarge, len(expr), s.cfg.maxScriptBytes)
+	}
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: empty expression", ErrValueNotFound)
+	}
+	return trimmed, nil
+}
+
 // ExtractGlobal runs script in s, extracts expr via ExtractGlobalJSON, and
 // decodes the JSON bytes into T using anansi.JSONUnmarshalOptions().
 func ExtractGlobal[T any](ctx context.Context, s *Sandbox, script, expr string) (T, error) {
@@ -70,7 +78,7 @@ func ExtractGlobal[T any](ctx context.Context, s *Sandbox, script, expr string) 
 	}
 	var out T
 	if err := json.Unmarshal(raw, &out, anansi.JSONUnmarshalOptions()); err != nil {
-		return zero, fmt.Errorf("anansi/js: decode extracted global %q: %w", expr, err)
+		return zero, fmt.Errorf("anansi/js: decode extracted global %q: %w", truncateLabel(expr), err)
 	}
 	return out, nil
 }
@@ -89,12 +97,9 @@ func (s *Sandbox) ExtractFirstGlobalJSON(ctx context.Context, scripts []string, 
 	if err != nil {
 		return nil, err
 	}
-	trimmedExpr := strings.TrimSpace(expr)
-	if trimmedExpr == "" {
-		return nil, fmt.Errorf("%w: empty expression", ErrValueNotFound)
-	}
-	if len(trimmedExpr) > s.cfg.maxScriptBytes {
-		return nil, fmt.Errorf("%w: expression exceeds limit %d", ErrScriptTooLarge, s.cfg.maxScriptBytes)
+	trimmedExpr, err := s.validateExpr(expr)
+	if err != nil {
+		return nil, err
 	}
 
 	for _, script := range scripts {
@@ -115,7 +120,7 @@ func (s *Sandbox) ExtractFirstGlobalJSON(ctx context.Context, scripts []string, 
 			return nil, extractErr
 		}
 	}
-	return nil, fmt.Errorf("%w: %s", ErrValueNotFound, trimmedExpr)
+	return nil, fmt.Errorf("%w: %s", ErrValueNotFound, truncateLabel(trimmedExpr))
 }
 
 // ExtractFirstGlobal scans scripts via ExtractFirstGlobalJSON and decodes the
@@ -128,7 +133,7 @@ func ExtractFirstGlobal[T any](ctx context.Context, s *Sandbox, scripts []string
 	}
 	var out T
 	if err := json.Unmarshal(raw, &out, anansi.JSONUnmarshalOptions()); err != nil {
-		return zero, fmt.Errorf("anansi/js: decode extracted global %q: %w", expr, err)
+		return zero, fmt.Errorf("anansi/js: decode extracted global %q: %w", truncateLabel(expr), err)
 	}
 	return out, nil
 }
@@ -137,7 +142,7 @@ func evalExtractExpr(vm *sobek.Runtime, expr string) (sobek.Value, error) {
 	val, err := vm.RunString("(" + expr + "\n)")
 	if err != nil {
 		if isJSReferenceError(err) {
-			return nil, fmt.Errorf("%w: %s", ErrValueNotFound, expr)
+			return nil, fmt.Errorf("%w: %s", ErrValueNotFound, truncateLabel(expr))
 		}
 		return nil, err
 	}

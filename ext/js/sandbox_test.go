@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/ShellMonster/anansi-spider/ext/js"
 )
@@ -647,5 +649,367 @@ func BenchmarkExtractGlobalJSON(b *testing.B) {
 		if _, err := sb.ExtractGlobalJSON(ctx, script, "window.__INITIAL_STATE__"); err != nil {
 			b.Fatalf("ExtractGlobalJSON: %v", err)
 		}
+	}
+}
+
+func TestAdversarialJSONBombsAndPrototypePollution(t *testing.T) {
+	sb, err := js.New(
+		js.WithTimeout(2*time.Second),
+		js.WithMaxOutputBytes(256),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sb.Close()
+
+	ctx := context.Background()
+
+	// 1. DAG bomb: exponential expansion must abort immediately at <= maxOutputBytes.
+	dagScript := `let x = "aaaaaaaaaa"; for (let i = 0; i < 22; i++) x = [x, x]; window.S = x;`
+	start := time.Now()
+	if _, err := sb.ExtractGlobalJSON(ctx, dagScript, "window.S"); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("DAG bomb ExtractGlobalJSON err = %v, want ErrOutputTooLarge", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("DAG bomb took too long: %v", elapsed)
+	}
+	if _, err := sb.EvalJSONBytes(ctx, `(() => { let x = "aaaaaaaaaa"; for (let i = 0; i < 22; i++) x = [x, x]; return x; })()`); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("DAG bomb EvalJSONBytes err = %v, want ErrOutputTooLarge", err)
+	}
+	if _, err := sb.Eval(ctx, `(() => { let x = "aaaaaaaaaa"; for (let i = 0; i < 22; i++) x = [x, x]; return x; })()`); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("DAG bomb Eval err = %v, want ErrOutputTooLarge", err)
+	}
+
+	// 2. Sparse array bomb: huge length rejected in O(1) without iterating 2M entries.
+	sparseScript := `const a = []; a[2000000] = 1; window.S = a;`
+	start = time.Now()
+	if _, err := sb.ExtractGlobalJSON(ctx, sparseScript, "window.S"); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("sparse array bomb ExtractGlobalJSON err = %v, want ErrOutputTooLarge", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("sparse array bomb took too long: %v", elapsed)
+	}
+
+	// 3. Prototype-polluted Object.prototype.toJSON / Array.prototype.toJSON / Date.prototype.toJSON / String.prototype.toString.
+	sbBig, err := js.New(js.WithMaxOutputBytes(4096))
+	if err != nil {
+		t.Fatalf("New(big): %v", err)
+	}
+	defer sbBig.Close()
+
+	pollutedScript := `
+		Object.prototype.toJSON = function() { return { hijacked: true }; };
+		Array.prototype.toJSON = function() { return ["hijacked"]; };
+		Date.prototype.toJSON = function() { return "hijacked-date"; };
+		String.prototype.toString = function() { return "x".repeat(50000000); };
+		String.prototype.valueOf = function() { return "x".repeat(50000000); };
+		window.S = {
+			real: [1, undefined, () => {}, Symbol("s"), NaN, Infinity, -Infinity, -0],
+			omitUndef: undefined,
+			omitFn: function() {},
+			omitSym: Symbol("hidden"),
+			boxedStr: new String("safe\n\"quote\"\t\u0001"),
+			boxedNum: new Number(42.5),
+			boxedBool: new Boolean(true),
+			date: new Date(Date.UTC(2026, 0, 2, 3, 4, 5, 678)),
+			badDate: new Date(NaN),
+		};
+	`
+	raw, err := sbBig.ExtractGlobalJSON(ctx, pollutedScript, "window.S")
+	if err != nil {
+		t.Fatalf("ExtractGlobalJSON polluted prototypes: %v", err)
+	}
+	got, err := js.ExtractGlobal[map[string]any](ctx, sbBig, pollutedScript, "window.S")
+	if err != nil {
+		t.Fatalf("ExtractGlobal polluted prototypes decode (%s): %v", string(raw), err)
+	}
+	if _, leaked := got["hijacked"]; leaked {
+		t.Fatalf("Object.prototype.toJSON hijacked output: %s", string(raw))
+	}
+	if _, ok := got["omitUndef"]; ok {
+		t.Fatalf("undefined property was not omitted: %s", string(raw))
+	}
+	if _, ok := got["omitFn"]; ok {
+		t.Fatalf("function property was not omitted: %s", string(raw))
+	}
+	if _, ok := got["omitSym"]; ok {
+		t.Fatalf("symbol property was not omitted: %s", string(raw))
+	}
+	if got["boxedStr"] != "safe\n\"quote\"\t\x01" {
+		t.Fatalf("boxedStr = %q, want safe string", got["boxedStr"])
+	}
+	if got["boxedNum"] != float64(42.5) || got["boxedBool"] != true {
+		t.Fatalf("boxed primitives corrupted: num=%v bool=%v", got["boxedNum"], got["boxedBool"])
+	}
+	if got["date"] != "2026-01-02T03:04:05.678Z" || got["badDate"] != nil {
+		t.Fatalf("date encoding unexpected: date=%v badDate=%v", got["date"], got["badDate"])
+	}
+	arr, ok := got["real"].([]any)
+	if !ok || len(arr) != 8 || arr[0] != float64(1) || arr[1] != nil || arr[2] != nil || arr[3] != nil || arr[4] != nil || arr[5] != nil || arr[6] != nil || arr[7] != float64(0) {
+		t.Fatalf("array encoding unexpected: %#v (raw=%s)", arr, string(raw))
+	}
+}
+
+func TestAdversarialExportValueBoundedBypasses(t *testing.T) {
+	sb, err := js.New(
+		js.WithTimeout(2*time.Second),
+		js.WithMaxOutputBytes(256),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sb.Close()
+
+	ctx := context.Background()
+
+	// 1. Huge Symbol description -> ErrOutputTooLarge.
+	if _, err := sb.Eval(ctx, `Symbol("x".repeat(100000))`); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval huge Symbol err = %v, want ErrOutputTooLarge", err)
+	}
+	if _, err := sb.Eval(ctx, `Object(Symbol("x".repeat(100000)))`); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval boxed huge Symbol err = %v, want ErrOutputTooLarge", err)
+	}
+	if _, err := sb.EvalJSONBytes(ctx, `Symbol("x".repeat(100000))`); !errors.Is(err, js.ErrValueNotFound) {
+		t.Fatalf("EvalJSONBytes Symbol err = %v, want ErrValueNotFound", err)
+	}
+
+	// 2. Deleted %TypedArray%.prototype.byteLength + Uint8Array(300000) -> ErrOutputTooLarge without Keys() OOM.
+	deletedByteLenScript := `
+		delete Object.getPrototypeOf(Uint8Array.prototype).byteLength;
+		new Uint8Array(300000);
+	`
+	if _, err := sb.Eval(ctx, deletedByteLenScript); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval deleted byteLength Uint8Array err = %v, want ErrOutputTooLarge", err)
+	}
+	if _, err := sb.EvalJSONBytes(ctx, deletedByteLenScript); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("EvalJSONBytes deleted byteLength Uint8Array err = %v, want ErrOutputTooLarge", err)
+	}
+	if _, err := sb.Eval(ctx, `delete DataView.prototype.byteLength; new DataView(new ArrayBuffer(300000))`); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval deleted byteLength DataView err = %v, want ErrOutputTooLarge", err)
+	}
+	if _, err := sb.Eval(ctx, `new ArrayBuffer(300000)`); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval large ArrayBuffer err = %v, want ErrOutputTooLarge", err)
+	}
+	// Small typed array exports cleanly as a bounded defensive copy.
+	smallBytes, err := sb.Eval(ctx, `new Uint8Array([10, 20, 30])`)
+	if err != nil {
+		t.Fatalf("Eval small Uint8Array: %v", err)
+	}
+	if b, ok := smallBytes.([]byte); !ok || len(b) != 3 || b[0] != 10 || b[2] != 30 {
+		t.Fatalf("unexpected small Uint8Array export: %T(%v)", smallBytes, smallBytes)
+	}
+
+	// 3. Proxy wrapping huge Uint8Array / infinite trap / revoked Proxy -> ErrUnsupportedValue without traps or Keys() OOM.
+	proxyCases := []string{
+		`new Proxy(new Uint8Array(300000), {})`,
+		`new Proxy({}, { ownKeys() { while (true) {} } })`,
+		`(() => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; })()`,
+	}
+	for _, script := range proxyCases {
+		if _, err := sb.Eval(ctx, script); !errors.Is(err, js.ErrUnsupportedValue) {
+			t.Fatalf("Eval Proxy (%s) err = %v, want ErrUnsupportedValue", script, err)
+		}
+		if _, err := sb.EvalJSONBytes(ctx, script); !errors.Is(err, js.ErrUnsupportedValue) {
+			t.Fatalf("EvalJSONBytes Proxy (%s) err = %v, want ErrUnsupportedValue", script, err)
+		}
+	}
+
+	// 4. Boxed new String("a") with overridden toString returning giant string/rope -> ErrOutputTooLarge without materializing.
+	boxedToStringBomb := `(() => { const s = new String("a"); s.toString = () => "x".repeat(500000); return s; })()`
+	if _, err := sb.Eval(ctx, boxedToStringBomb); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval boxed String overridden toString err = %v, want ErrOutputTooLarge", err)
+	}
+	boxedRopeBomb := `(() => { const s = new String("a"); s.toString = () => { let b = "x".repeat(1024); for (let i = 0; i < 16; i++) b = b + b; return b; }; return s; })()`
+	if _, err := sb.Eval(ctx, boxedRopeBomb); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval boxed String 64MiB rope toString err = %v, want ErrOutputTooLarge", err)
+	}
+
+	// 5. Giant BigInt (1n << 100000000n) -> ErrOutputTooLarge in O(1) without base-10 conversion.
+	start := time.Now()
+	if _, err := sb.Eval(ctx, `1n << 100000000n`); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval giant BigInt err = %v, want ErrOutputTooLarge", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("giant BigInt check took too long: %v", elapsed)
+	}
+	if _, err := sb.Eval(ctx, `Object(1n << 100000000n)`); !errors.Is(err, js.ErrOutputTooLarge) {
+		t.Fatalf("Eval boxed giant BigInt err = %v, want ErrOutputTooLarge", err)
+	}
+	smallBig, err := sb.Eval(ctx, `42n`)
+	if err != nil {
+		t.Fatalf("Eval small BigInt: %v", err)
+	}
+	if bi, ok := smallBig.(*big.Int); !ok || bi.Int64() != 42 {
+		t.Fatalf("small BigInt got %T(%v), want *big.Int(42)", smallBig, smallBig)
+	}
+}
+
+func TestAdversarialCloneValueCyclesAndIsolation(t *testing.T) {
+	// 1. Multi-branch cyclic map (m["a"]=m; m["b"]=m) must fail in O(1), not 2^65.
+	cyclicMap := map[string]any{}
+	cyclicMap["a"] = cyclicMap
+	cyclicMap["b"] = cyclicMap
+
+	start := time.Now()
+	if _, err := js.New(js.WithGlobals(cyclicMap)); !errors.Is(err, js.ErrInvalidConfig) {
+		t.Fatalf("WithGlobals(2-branch cyclic map) err = %v, want ErrInvalidConfig", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("2-branch cyclic map took too long: %v", elapsed)
+	}
+
+	// 2. Multi-branch cyclic slice (s[0]=s; s[1]=s) must fail in O(1).
+	cyclicSlice := make([]any, 2)
+	cyclicSlice[0] = cyclicSlice
+	cyclicSlice[1] = cyclicSlice
+
+	start = time.Now()
+	if _, err := js.New(js.WithGlobals(map[string]any{"s": cyclicSlice})); !errors.Is(err, js.ErrInvalidConfig) {
+		t.Fatalf("WithGlobals(2-branch cyclic slice) err = %v, want ErrInvalidConfig", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("2-branch cyclic slice took too long: %v", elapsed)
+	}
+
+	// 3. Cyclic pointer struct must fail in O(1).
+	type cyclicNode struct {
+		Next *cyclicNode
+	}
+	node := &cyclicNode{}
+	node.Next = node
+
+	// 4. Unsupported mutable / host types fail closed with ErrInvalidConfig.
+	type structWithUnexported struct {
+		mu sync.Mutex
+		X  int
+	}
+	type structWithFunc struct {
+		Fn func()
+	}
+	var dummy int
+	badValues := []struct {
+		name string
+		val  any
+	}{
+		{"cyclic_map", cyclicMap},
+		{"cyclic_slice", cyclicSlice},
+		{"cyclic_struct_ptr", node},
+		{"func", func() {}},
+		{"chan", make(chan int)},
+		{"unsafe_pointer", unsafe.Pointer(&dummy)},
+		{"unexported_struct", &structWithUnexported{X: 1}},
+		{"func_field_struct", structWithFunc{Fn: func() {}}},
+	}
+
+	sbPlain, err := js.New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sbPlain.Close()
+	ctx := context.Background()
+
+	for _, tc := range badValues {
+		t.Run("globals_"+tc.name, func(t *testing.T) {
+			if _, err := js.New(js.WithGlobals(map[string]any{"x": tc.val})); !errors.Is(err, js.ErrInvalidConfig) {
+				t.Fatalf("WithGlobals(%s) err = %v, want ErrInvalidConfig", tc.name, err)
+			}
+		})
+		t.Run("call_"+tc.name, func(t *testing.T) {
+			if _, err := sbPlain.Call(ctx, `function f(x) { return x; }`, "f", tc.val); !errors.Is(err, js.ErrInvalidConfig) {
+				t.Fatalf("Call(%s) err = %v, want ErrInvalidConfig", tc.name, err)
+			}
+		})
+	}
+
+	// 5. Pure-data struct pointer + *big.Int deep-cloned with zero shared memory under -race.
+	type pureConfig struct {
+		Host string
+		Tags []string
+		Meta map[string]int
+		Num  *big.Int
+	}
+	orig := &pureConfig{
+		Host: "api.example.com",
+		Tags: []string{"v1", "prod"},
+		Meta: map[string]int{"retries": 3},
+		Num:  big.NewInt(12345),
+	}
+	sb, err := js.New(js.WithGlobals(map[string]any{"cfg": orig}))
+	if err != nil {
+		t.Fatalf("New(pureConfig): %v", err)
+	}
+	defer sb.Close()
+
+	// Mutate caller's original struct after New(); sandbox must remain isolated.
+	orig.Host = "mutated-by-caller"
+	orig.Tags[0] = "mutated"
+	orig.Meta["retries"] = 999
+	orig.Num.SetInt64(99999)
+
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			got, evalErr := sb.Eval(ctx, `
+				cfg.Host = "pwned-" + "`+fmt.Sprint(id)+`";
+				cfg.Tags[0] = "pwned";
+				cfg.Meta.retries = 0;
+				({ host: cfg.Host, tag0: cfg.Tags[0] })
+			`)
+			if evalErr != nil {
+				t.Errorf("worker %d eval: %v", id, evalErr)
+				return
+			}
+			m := got.(map[string]any)
+			if m["tag0"] != "pwned" {
+				t.Errorf("worker %d unexpected mutated view: %#v", id, m)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	// Subsequent Eval must still see pristine construction-time snapshot.
+	pristine, err := sb.Eval(ctx, `({ host: cfg.Host, tag0: cfg.Tags[0], retries: cfg.Meta.retries })`)
+	if err != nil {
+		t.Fatalf("pristine Eval: %v", err)
+	}
+	pm := pristine.(map[string]any)
+	if pm["host"] != "api.example.com" || pm["tag0"] != "v1" || pm["retries"] != int64(3) {
+		t.Fatalf("global snapshot corrupted: %#v", pm)
+	}
+}
+
+func TestAdversarialMaxScriptBytesOnCallAndExtractExpr(t *testing.T) {
+	sb, err := js.New(js.WithMaxScriptBytes(64))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sb.Close()
+
+	ctx := context.Background()
+
+	// Oversized fnName in Call (raw length > maxScriptBytes, even if padded with spaces).
+	bigFnName := strings.Repeat("a", 65)
+	if _, err := sb.Call(ctx, `function f() { return 1; }`, bigFnName); !errors.Is(err, js.ErrScriptTooLarge) {
+		t.Fatalf("Call oversized fnName err = %v, want ErrScriptTooLarge", err)
+	}
+	paddedFnName := strings.Repeat(" ", 64) + "f"
+	if _, err := sb.Call(ctx, `function f() { return 1; }`, paddedFnName); !errors.Is(err, js.ErrScriptTooLarge) {
+		t.Fatalf("Call whitespace-padded oversized fnName err = %v, want ErrScriptTooLarge", err)
+	}
+	// Valid whitespace-trimmed fnName within limit succeeds.
+	res, err := sb.Call(ctx, `function f() { return 7; }`, "  f  ")
+	if err != nil || res != int64(7) {
+		t.Fatalf("Call trimmed fnName = %v, %v; want 7", res, err)
+	}
+
+	// Whitespace-padded oversized expr in ExtractGlobalJSON & ExtractFirstGlobalJSON.
+	paddedExpr := strings.Repeat(" ", 64) + "window.x"
+	if _, err := sb.ExtractGlobalJSON(ctx, `window.x = 1;`, paddedExpr); !errors.Is(err, js.ErrScriptTooLarge) {
+		t.Fatalf("ExtractGlobalJSON padded oversized expr err = %v, want ErrScriptTooLarge", err)
+	}
+	if _, err := sb.ExtractFirstGlobalJSON(ctx, []string{`window.x = 1;`}, paddedExpr); !errors.Is(err, js.ErrScriptTooLarge) {
+		t.Fatalf("ExtractFirstGlobalJSON padded oversized expr err = %v, want ErrScriptTooLarge", err)
 	}
 }

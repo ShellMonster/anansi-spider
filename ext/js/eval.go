@@ -22,12 +22,12 @@ func (s *Sandbox) Eval(ctx context.Context, script string) (any, error) {
 	}
 
 	var result any
-	err := s.run(ctx, func(env *vmEnv) error {
+	err := s.run(ctx, func(runCtx context.Context, env *vmEnv) error {
 		val, runErr := env.vm.RunString(script)
 		if runErr != nil {
 			return runErr
 		}
-		out, expErr := exportValueBounded(env.vm, val, s.cfg.maxOutputBytes)
+		out, expErr := exportValueBounded(runCtx, env, val, s.cfg.maxOutputBytes)
 		if expErr != nil {
 			return expErr
 		}
@@ -41,8 +41,8 @@ func (s *Sandbox) Eval(ctx context.Context, script string) (any, error) {
 }
 
 // EvalJSONBytes executes script in a fresh isolated runtime and serializes the
-// result via the runtime's captured built-in JSON.stringify bounded by
-// MaxOutputBytes. Returns ErrValueNotFound when script evaluates to undefined
+// result via the sandbox's incremental byte-budgeted Go JSON serializer bounded
+// by MaxOutputBytes. Returns ErrValueNotFound when script evaluates to undefined
 // or a non-JSON-serializable value (such as a function or symbol).
 func (s *Sandbox) EvalJSONBytes(ctx context.Context, script string) ([]byte, error) {
 	if _, err := s.checkReady(ctx); err != nil {
@@ -53,12 +53,12 @@ func (s *Sandbox) EvalJSONBytes(ctx context.Context, script string) ([]byte, err
 	}
 
 	var out []byte
-	err := s.run(ctx, func(env *vmEnv) error {
+	err := s.run(ctx, func(runCtx context.Context, env *vmEnv) error {
 		val, runErr := env.vm.RunString(script)
 		if runErr != nil {
 			return runErr
 		}
-		raw, serErr := stringifyBounded(env, val, s.cfg.maxOutputBytes)
+		raw, serErr := stringifyBounded(runCtx, env, val, s.cfg.maxOutputBytes)
 		if serErr != nil {
 			return serErr
 		}
@@ -96,13 +96,17 @@ func (s *Sandbox) Call(ctx context.Context, script, fnName string, args ...any) 
 	if err := s.checkScriptSize(script); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(fnName) == "" {
+	if len(fnName) > s.cfg.maxScriptBytes {
+		return nil, fmt.Errorf("%w: function name %d bytes exceeds limit %d", ErrScriptTooLarge, len(fnName), s.cfg.maxScriptBytes)
+	}
+	trimmedFn := strings.TrimSpace(fnName)
+	if trimmedFn == "" {
 		return nil, fmt.Errorf("%w: empty function name", ErrNotCallable)
 	}
 
 	clonedArgs := make([]any, len(args))
 	for i, arg := range args {
-		c, err := cloneValue(arg, 0)
+		c, err := cloneValue(arg)
 		if err != nil {
 			return nil, fmt.Errorf("anansi/js: clone arg %d: %w", i, err)
 		}
@@ -110,20 +114,20 @@ func (s *Sandbox) Call(ctx context.Context, script, fnName string, args ...any) 
 	}
 
 	var result any
-	err := s.run(ctx, func(env *vmEnv) error {
+	err := s.run(ctx, func(runCtx context.Context, env *vmEnv) error {
 		if _, runErr := env.vm.RunString(script); runErr != nil {
 			return runErr
 		}
-		thisVal, fnVal, err := resolveCallable(env.vm, fnName)
+		thisVal, fnVal, err := resolveCallable(env.vm, trimmedFn)
 		if err != nil {
 			return err
 		}
 		if fnVal == nil || sobek.IsUndefined(fnVal) || sobek.IsNull(fnVal) {
-			return fmt.Errorf("%w: %s", ErrValueNotFound, fnName)
+			return fmt.Errorf("%w: %s", ErrValueNotFound, truncateLabel(trimmedFn))
 		}
 		callable, ok := sobek.AssertFunction(fnVal)
 		if !ok {
-			return fmt.Errorf("%w: %s", ErrNotCallable, fnName)
+			return fmt.Errorf("%w: %s", ErrNotCallable, truncateLabel(trimmedFn))
 		}
 		jsArgs := make([]sobek.Value, len(clonedArgs))
 		for i, a := range clonedArgs {
@@ -133,7 +137,7 @@ func (s *Sandbox) Call(ctx context.Context, script, fnName string, args ...any) 
 		if callErr != nil {
 			return callErr
 		}
-		out, expErr := exportValueBounded(env.vm, val, s.cfg.maxOutputBytes)
+		out, expErr := exportValueBounded(runCtx, env, val, s.cfg.maxOutputBytes)
 		if expErr != nil {
 			return expErr
 		}
@@ -168,7 +172,7 @@ func resolvePropertyPath(vm *sobek.Runtime, path string) (thisVal sobek.Value, t
 	parts := strings.Split(path, ".")
 	for _, p := range parts {
 		if p == "" {
-			return nil, nil, fmt.Errorf("%w: invalid function path %q", ErrNotCallable, path)
+			return nil, nil, fmt.Errorf("%w: invalid function path %q", ErrNotCallable, truncateLabel(path))
 		}
 	}
 	var current sobek.Value = vm.GlobalObject()
