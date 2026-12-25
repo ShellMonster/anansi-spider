@@ -2,24 +2,24 @@
 
 **模块：** `anansi`、`ext/redis`、`ext/sql` · **GoDoc：** [pkg.go.dev/anansi](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
-Anansi Spider 在四种执行拓扑下保持完全一致的 `Spider` 编写方式——从单机脚本平滑演进到多节点 Redis + SQL 分布式集群（ADR-09）。
+无论从单机脚本起步，还是演进到多节点 Redis + SQL 分布式集群，Anansi Spider 的 `Spider` 业务代码写法始终保持一致，无需重写任何解析逻辑（ADR-09）。
 
 ## 四种模式对比
 
 | 模式 | 入口方式 | 状态、扩展与恢复 | 进度与批次 |
 | :--- | :--- | :--- | :--- |
-| **`AirSpider`** | `NewAirSpider(s, opts...)` | 单进程；内存 Frontier/Dedup + `WithCheckpointDir` 磁盘续爬 | `RuntimeStats` |
-| **分布式 `Engine`** | `NewEngine(opts...)` + `Run(ctx, s)` | 多 Worker 集群；`ext/redis` 或 `ext/sql` Frontier + 租约过期回收 | `RuntimeStats` + `/metrics` |
+| **`AirSpider`** | `NewAirSpider(s, opts...)` | 单进程运行；内存队列与去重 + `WithCheckpointDir` 磁盘断点续爬 | `RuntimeStats` |
+| **分布式 `Engine`** | `NewEngine(opts...)` + `Run(ctx, s)` | 多 Worker 集群；`ext/redis` 或 `ext/sql` 队列 + 超时租约自动回收 | `RuntimeStats` + `/metrics` |
 | **`TaskCoordinator`** | `NewTaskCoordinator(...)` + `Engine` | 多 Worker + 选主锁；持久化 `TaskStore`（`lease_until` + `ReclaimExpired`） | `SeedTask` 状态（`TaskPending`/`TaskRunning`/`TaskDone`/`TaskFailed`） |
-| **`BatchCoordinator`** | `NewBatchCoordinator(...)` + `Engine` | 同 `TaskCoordinator` + `BatchStore`（`batch_version` CAS 围栏） | `BatchProgress`（`ThroughputPerSec`、`ETA`） |
+| **`BatchCoordinator`** | `NewBatchCoordinator(...)` + `Engine` | 继承 `TaskCoordinator` + `BatchStore`（`batch_version` CAS 版本防冲突） | `BatchProgress`（`ThroughputPerSec`、`ETA`） |
 
 ## 1. `AirSpider`（单机开箱封装）
 
-`anansi.NewAirSpider` 为 `NewEngine` 预置纯内存默认组件（`MemoryFrontier`、`HTTPDownloader`），在构造期即完成配置校验，并提供 `eng.Start(ctx)`（内部调用 `eng.Run(ctx, spider)`）。配合 `WithCheckpointDir("./checkpoints")` 即可实现单机断点续爬。
+`anansi.NewAirSpider` 为 `NewEngine` 预置了纯内存默认组件（`MemoryFrontier`、`HTTPDownloader`），在初始化阶段即可校验配置合法性，并提供 `eng.Start(ctx)` 一键启动（内部调用 `eng.Run(ctx, spider)`）。加上 `WithCheckpointDir("./checkpoints")` 即可在单机模式下实现断点续爬。
 
 ## 2. 分布式 `Engine`（`ext/redis`）
 
-替换为 `ext/redis` 提供的分布式 SPI 后，任意数量的 Worker 进程即可共享 Mercator `Frontier`、双模式 `BloomFilter`、两阶段 `RateLimiter`、`ProxyPool` 与 `AccountPool`：
+换入 `ext/redis` 的分布式后端后，任意数量的 Worker 节点即可共享 Mercator `Frontier`、双模式 `BloomFilter`、两阶段 `RateLimiter`、`ProxyPool` 与 `AccountPool`：
 
 ```go
 package main
@@ -84,14 +84,14 @@ func buildDistributedEngine(ctx context.Context, rdb goredis.UniversalClient, pi
 ```
 
 > [!TIP]
-> 常驻分布式 Worker 应启用 `anansi.WithKeepAlive(true)`，避免 `Frontier` 暂时为空时 `Engine` 提前退出，而是持续等待新任务到达。
+> 常驻型分布式 Worker 建议开启 `anansi.WithKeepAlive(true)`，避免队列暂时为空时 `Engine` 提前退出，而是持续待命等待新任务下发。
 
 ## 3. 控制面协调器
 
-依据 ADR-09，**控制面（Control Plane）** 负责持久化种子任务与周期性批次调度，**数据面（Data Plane，`Engine`）** 则专注抓取、解析、入库，并通过 `anansi.WithEventListener(coord)` 回传 `TaskEvent`（`TaskCommitted` / `TaskDeadLettered`）。
+按照 ADR-09 的控制面/数据面分离原则，**控制面（Control Plane）** 负责持久化种子任务与周期性批次推进，**数据面（Data Plane，`Engine`）** 则专心负责下载、解析与入库，并通过 `anansi.WithEventListener(coord)` 将 `TaskEvent`（`TaskCommitted` / `TaskDeadLettered`）回传给控制面。
 
-- **`TaskCoordinator`**：通过 `ClaimBatch` 认领 `SeedTask` 记录（写入 `lease_owner` 与 `lease_until`），经由 `SeedBuilder` 将每条任务展开为 1:N 个 `*anansi.Request`，利用 `TaskChildTracker` 追踪 1:N 子请求完成度、通过 `TaskLeaseExtender` 续期在途任务租约，并借助 `ReclaimExpired` 自动回收宕机节点的过期任务。
-- **`BatchCoordinator`**：在 `TaskCoordinator` 之上组合 `BatchStore` 与 `DistributedLock`（`ext/redis.DistributedLock` 或 `ext/sql.MySQLDistributedLock`）。通过带 CAS 围栏校验的 `AdvanceBatch(ctx, spider, prevVersion)` 推进 `batch_version`，支持 `WithDependencyChecker` 上游依赖门禁，并暴露 `coord.Progress()`（`DoneTasks`、`FailedTasks`、`RemainingTasks`、`ThroughputPerSec`、`ETA`）。
+- **`TaskCoordinator`**：通过 `ClaimBatch` 认领 `SeedTask`（写入 `lease_owner` 与 `lease_until`），经由 `SeedBuilder` 将单条任务展开为 1:N 个 `*anansi.Request`；内置 `TaskChildTracker` 追踪所有子请求的完成进度，`TaskLeaseExtender` 自动为长耗时任务续租，`ReclaimExpired` 则回收宕机节点的超时任务。
+- **`BatchCoordinator`**：在 `TaskCoordinator` 之上组合 `BatchStore` 与 `DistributedLock`（支持 `ext/redis.DistributedLock` 或零 Redis 的 `ext/sql.MySQLDistributedLock`）。通过带 CAS 版本防冲突的 `AdvanceBatch(ctx, spider, prevVersion)` 推进 `batch_version`，支持 `WithDependencyChecker` 上游依赖检查，并暴露 `coord.Progress()`（`DoneTasks`、`FailedTasks`、`RemainingTasks`、`ThroughputPerSec`、`ETA`）。
 
 ```go
 package main
@@ -149,10 +149,10 @@ func buildBatchCoordinator(
 }
 ```
 
-将 `anansi.WithEventListener(coord)` 传入 `anansi.NewEngine`，并行运行 `coord.Run(ctx)` 与 `eng.Run(ctx, spider)` 即可。完整可运行接线见 [`examples/control_plane_pipeline/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go)。
+将 `anansi.WithEventListener(coord)` 传入 `anansi.NewEngine`，并行启动 `coord.Run(ctx)` 与 `eng.Run(ctx, spider)` 即可。完整可运行代码见 [`examples/control_plane_pipeline/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go)。
 
 ## 下一步
 
-- [请求与路由](request-response.md) — 配置优先级、`MetaKey[T]`、`Scope` 与 Spider 钩子
-- [去重与检查点](dedup-checkpoint.md) — 添加 Ack 后 Bloom 过滤器、磁盘检查点与抓取预算
-- [架构设计 v5](../architecture.md) — 控制面/数据面架构图与六大系统不变量
+- [请求、表单与路由](request-response.md) — 请求选项、`MetaKey[T]`、`Scope` 与生命周期钩子
+- [去重与断点续爬](dedup-checkpoint.md) — 配置 Ack 后 Bloom 去重、磁盘断点续爬与抓取预算
+- [架构设计 v5](../architecture.md) — 查阅控制面/数据面架构图与六大系统不变量

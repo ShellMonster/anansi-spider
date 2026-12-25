@@ -1,15 +1,15 @@
-# 常用工具
+# 常用开发工具
 
 **模块：** `github.com/ShellMonster/anansi-spider/anansi` · **GoDoc：** [pkg.go.dev](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
-零依赖根包 `github.com/ShellMonster/anansi-spider/anansi` 内置了一组高频爬虫辅助工具，用于解析浏览器 DevTools 的 cURL 命令、解析 Cookie 头、清洗 URL 追踪参数与脏文本、解析网页及相对时间，以及执行可取消的泛型重试。
+零依赖根包 `github.com/ShellMonster/anansi-spider/anansi` 内置了一组高频爬虫开发工具，覆盖浏览器 DevTools cURL 还原、Cookie 头解析、URL 追踪参数清理、脏文本清洗、网页及中英文相对时间解析，以及可取消的泛型重试。
 
 ## cURL 转请求（`ParseCURL`）
 
-`anansi.ParseCURL` 可将浏览器 DevTools 的 **Copy as cURL** 命令直接解析为 `*anansi.Request`，支持 POSIX `$'...'` ANSI-C 转义、反斜杠续行（`\`）、`-X`/`--request`、`-H`/`--header`、`-b`/`--cookie`、`-A`/`--user-agent`、`-e`/`--referer`、`-u`/`--user`（Basic Auth）、`-d`/`--data*`/`--data-urlencode`、`-G`/`--get`、`-I`/`--head` 与 `--url`。调用方传入的 `RequestOption` 会在最后生效，方便覆盖处理器、请求头、超时或元数据。
+`anansi.ParseCURL` 可将浏览器 DevTools 复制出的 **Copy as cURL** 命令直接转为 `*anansi.Request`，完整支持 POSIX `$'...'` ANSI-C 转义、反斜杠续行（`\`）、`-X`/`--request`、`-H`/`--header`、`-b`/`--cookie`、`-A`/`--user-agent`、`-e`/`--referer`、`-u`/`--user`（Basic Auth）、`-d`/`--data*`/`--data-urlencode`、`-G`/`--get`、`-I`/`--head` 与 `--url`。调用方追加的 `RequestOption` 最后生效，方便覆写路由处理器、请求头、超时或元数据。
 
 > [!NOTE]
-> `ParseCURL` 默认内置多层安全加固：单条命令限制为 `1 MiB`，拒绝 CR/LF 与控制字符注入，安全忽略代理/TLS/文件类参数（`-x`、`-U`、`--proxy-header`、`--socks*`）以避免代理凭证泄露至源站请求头，并对 URL 执行 `ValidateHTTPURL` 校验。
+> `ParseCURL` 内置多层安全防护：单条命令上限 `1 MiB`，拒绝 CR/LF 与控制字符注入，自动忽略代理/TLS/本地文件参数（`-x`、`-U`、`--proxy-header`、`--socks*`）以防代理凭证泄露给源站，并对目标 URL 执行 `ValidateHTTPURL` 校验。
 
 ```go
 package main
@@ -190,10 +190,10 @@ func fetchJSONWithRetry(ctx context.Context, client *anansi.Client, targetURL st
 
 ## 请求头排序与 `Accept-Language`
 
-根包 `package anansi` 导出了在 `IdentityMiddleware`、`ext/tls` 与 `ext/rod` 间共享的权威浏览器线序请求头顺序与严格 RFC 9110 `Accept-Language` 解析函数：
+根包 `package anansi` 导出了在 `IdentityMiddleware`、`ext/tls` 与 `ext/rod` 间统一复用的浏览器请求头顺序常量和严格 RFC 9110 `Accept-Language` 解析器：
 
-- **`anansi.ChromeHeaderOrder()` / `anansi.FirefoxHeaderOrder()` / `anansi.SafariHeaderOrder()`**：返回各浏览器家族权威小写 HTTP/2 请求头顺序的防御性副本。
-- **`anansi.ParseAcceptLanguageTags(header string) []string`**：按 RFC 9110 严格解析 `Accept-Language`，返回有序去重的有效 BCP-47 语言标签（去 `;q=`，过滤 `q=0`、`*` 与非法项）。
+- **`anansi.ChromeHeaderOrder()` / `anansi.FirefoxHeaderOrder()` / `anansi.SafariHeaderOrder()`**：返回各浏览器家族标准小写 HTTP/2 请求头顺序的安全副本。
+- **`anansi.ParseAcceptLanguageTags(header string) []string`**：按 RFC 9110 严格解析 `Accept-Language`，返回有序去重的有效 BCP-47 语言标签（剥离 `;q=`，过滤 `q=0`、`*` 与非法项）。
 
 ```go
 package main
@@ -218,19 +218,19 @@ func inspectBrowserHeaderHelpers() {
 
 | 工具 | 用途 | 相关文档 |
 | :--- | :--- | :--- |
-| `ExtractLinks`、`ResolveURL` | 从 HTML 提取链接并基于 `resp.URL` 解析相对路径 | [请求与路由](request-response.md) |
-| `RegexFindFirst`、`RegexFindAll`、`RegexFindSubmatch` | 基于 `*anansi.Response` 的缓存正则提取辅助函数 | [请求与路由](request-response.md) |
-| `ParseSitemap`、`ParseFeed` | 流式 XML Sitemap / Sitemap Index 与 RSS/Atom 订阅源解析迭代器 | [选择器与 Feed](selector-parsing.md) |
-| `BuiltinUserAgents`、`ProfilePicker` | 内置浏览器 User-Agent 集合与一致性浏览器指纹画像轮换 | [反爬、会话与 TLS](anti-bot-sessions.md) |
-| `ChromeHeaderOrder`、`FirefoxHeaderOrder`、`SafariHeaderOrder` | 返回各浏览器权威 HTTP/2 线序请求头排序副本（根包与 `ext/tls` 单一事实来源） | [反爬、会话与 TLS](anti-bot-sessions.md) |
-| `ParseAcceptLanguageTags` | 严格 RFC 9110 `Accept-Language` BCP-47 标签提取 | [JS 与无头浏览器](browser-rod.md) |
-| `RedactURL` | 在日志输出与检查前自动脱敏 URL 中的 userinfo 凭证（`user:pass@` -> `REDACTED:REDACTED@`） | [运维、CLI 与测试](ops-testing.md) |
-| `ExponentialBackoff`、`SleepContext`、`WorkHoursWait` | 防溢出指数退避、可取消休眠与账号工作时段等待 | [限速与出口调度](rate-limit-egress.md) |
-| `Notifier`（`Webhook*`、`Feishu*`、`DingTalk*`、`WeCom*`、`RateLimited*`） | 告警通知投递与限频健康状态告警 | [运维、CLI 与测试](ops-testing.md) |
-| `FSBlobStore`（`NewFSBlobStore`） | O(1) 内存内容寻址的本地流式 Blob 存储 | [管线、增量与 Blob](pipelines-storage.md) |
+| `ExtractLinks`、`ResolveURL` | 从 HTML 提取链接并基于 `resp.URL` 解析相对路径 | [请求、表单与路由](request-response.md) |
+| `RegexFindFirst`、`RegexFindAll`、`RegexFindSubmatch` | 基于 `*anansi.Response` 的缓存正则提取函数 | [请求、表单与路由](request-response.md) |
+| `ParseSitemap`、`ParseFeed` | 流式解析 XML Sitemap / Sitemap Index 与 RSS/Atom 订阅源 | [页面解析与提取](selector-parsing.md) |
+| `BuiltinUserAgents`、`ProfilePicker` | 内置浏览器 User-Agent 集合与一致的浏览器指纹画像轮换 | [反爬、会话与 TLS 指纹](anti-bot-sessions.md) |
+| `ChromeHeaderOrder`、`FirefoxHeaderOrder`、`SafariHeaderOrder` | 返回各浏览器标准 HTTP/2 请求头顺序副本（根包与 `ext/tls` 统一事实来源） | [反爬、会话与 TLS 指纹](anti-bot-sessions.md) |
+| `ParseAcceptLanguageTags` | 严格 RFC 9110 `Accept-Language` BCP-47 标签解析 | [JS 沙箱与无头浏览器](browser-rod.md) |
+| `RedactURL` | 在日志记录或排查前自动脱敏 URL 中的账号密码（`user:pass@` -> `REDACTED:REDACTED@`） | [运维、CLI 与测试](ops-testing.md) |
+| `ExponentialBackoff`、`SleepContext`、`WorkHoursWait` | 防溢出指数退避、可取消休眠与账号工作时段等待 | [限速与代理池](rate-limit-egress.md) |
+| `Notifier`（`Webhook*`、`Feishu*`、`DingTalk*`、`WeCom*`、`RateLimited*`） | 飞书/钉钉/企业微信/Webhook 告警投递与限频保护 | [运维、CLI 与测试](ops-testing.md) |
+| `FSBlobStore`（`NewFSBlobStore`） | O(1) 内存、按内容哈希去重的本地大文件流式存储 | [数据入库与文件下载](pipelines-storage.md) |
 
 ## 下一步
 
-- [选择器与 Feed](selector-parsing.md) — 多字符集 HTML 解析、JSON-LD 与面向 LLM 的 Markdown
+- [页面解析与提取](selector-parsing.md) — 多字符集 HTML 解析、JSON-LD 与面向 LLM 的 Markdown
 - [运维、CLI 与测试](ops-testing.md) — 运行时监控、`cmd/anansi` 重放与离线 VCR 单元测试
-- [模块与 SPI 速查](../recipes.md) — 完整 8 模块目录与哨兵错误参考
+- [模块与接口速查](../recipes.md) — 完整 8 模块索引与预定义错误参考
