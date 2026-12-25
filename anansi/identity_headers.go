@@ -88,9 +88,9 @@ func SafariHeaderOrder() []string {
 // ParseAcceptLanguageTags parses an RFC 9110 Accept-Language header value into
 // an ordered, case-insensitively deduplicated slice of valid language tags.
 //
-// Parameters (such as ";q=0.9"), empty entries, and wildcard "*" are stripped
-// or ignored. Entries containing control characters or characters outside
-// [A-Za-z0-9-_] are rejected.
+// Entries with q=0 (e.g. ";q=0", ";q=0.000", ";Q=0"), malformed RFC 9110 §12.4.2
+// qvalue parameters, empty entries, wildcard "*", control characters, or
+// invalid BCP-47 / RFC 4647 subtag structure are rejected.
 func ParseAcceptLanguageTags(header string) []string {
 	if header == "" {
 		return nil
@@ -103,10 +103,11 @@ func ParseAcceptLanguageTags(header string) []string {
 		if hasHeaderControlChar(part) {
 			continue
 		}
-		if tag, _, ok := strings.Cut(part, ";"); ok {
-			part = tag
+		tagPart, params, hasParams := strings.Cut(part, ";")
+		if hasParams && !hasAcceptableQParams(params) {
+			continue
 		}
-		tag := strings.Trim(part, " \t")
+		tag := strings.Trim(tagPart, " \t")
 		if tag == "" || tag == "*" || !isValidLanguageTag(tag) {
 			continue
 		}
@@ -123,6 +124,67 @@ func ParseAcceptLanguageTags(header string) []string {
 	return out
 }
 
+func hasAcceptableQParams(params string) bool {
+	for param := range strings.SplitSeq(params, ";") {
+		param = strings.Trim(param, " \t")
+		if param == "" {
+			continue
+		}
+		key, val, hasEq := strings.Cut(param, "=")
+		key = strings.Trim(key, " \t")
+		if !strings.EqualFold(key, "q") {
+			continue
+		}
+		if !hasEq || !isPositiveQValue(strings.Trim(val, " \t")) {
+			return false
+		}
+	}
+	return true
+}
+
+// isPositiveQValue strictly validates RFC 9110 §12.4.2 qvalue syntax:
+//
+//	qvalue = ( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] )
+//
+// and reports whether the parsed quality value is strictly greater than 0.
+func isPositiveQValue(s string) bool {
+	if len(s) == 0 || len(s) > 5 {
+		return false
+	}
+	switch s[0] {
+	case '1':
+		if len(s) == 1 {
+			return true
+		}
+		if s[1] != '.' {
+			return false
+		}
+		for i := 2; i < len(s); i++ {
+			if s[i] != '0' {
+				return false
+			}
+		}
+		return true
+	case '0':
+		if len(s) < 3 || s[1] != '.' {
+			return false
+		}
+		nonZero := false
+		for i := 2; i < len(s); i++ {
+			c := s[i]
+			if c < '0' || c > '9' {
+				return false
+			}
+			if c != '0' {
+				nonZero = true
+			}
+		}
+		return nonZero
+	default:
+		return false
+	}
+}
+
 func hasHeaderControlChar(s string) bool {
 	for i := range len(s) {
 		c := s[i]
@@ -133,17 +195,38 @@ func hasHeaderControlChar(s string) bool {
 	return false
 }
 
+// isValidLanguageTag enforces RFC 4647 / BCP-47 subtag structure split on
+// '-' or '_': the primary subtag must be 1..8 ASCII letters and every
+// subsequent subtag must be 1..8 ASCII alphanumerics.
 func isValidLanguageTag(tag string) bool {
 	if tag == "" {
 		return false
 	}
+	subtagIndex := 0
+	subtagLen := 0
 	for i := range len(tag) {
 		c := tag[i]
+		if c == '-' || c == '_' {
+			if subtagLen == 0 {
+				return false
+			}
+			subtagIndex++
+			subtagLen = 0
+			continue
+		}
 		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 		isDigit := c >= '0' && c <= '9'
-		if !isAlpha && !isDigit && c != '-' && c != '_' {
+		if subtagIndex == 0 {
+			if !isAlpha {
+				return false
+			}
+		} else if !isAlpha && !isDigit {
+			return false
+		}
+		subtagLen++
+		if subtagLen > 8 {
 			return false
 		}
 	}
-	return true
+	return subtagLen > 0
 }

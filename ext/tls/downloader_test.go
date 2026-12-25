@@ -1526,3 +1526,176 @@ func TestModeDocumentAndModeFetchPriorityAndAcceptAcrossPaths(t *testing.T) {
 		return chain(context.Background(), &anansi.Attempt{Request: req})
 	})
 }
+
+func TestModeFetchOverriddenProfileReconciliation(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		for _, k := range []string{
+			"User-Agent",
+			"Accept",
+			"Accept-Encoding",
+			"Priority",
+			"Sec-Ch-Ua",
+			"Sec-Fetch-Dest",
+			"Sec-Fetch-Mode",
+			"Sec-Fetch-Site",
+			"Sec-Fetch-User",
+			"Upgrade-Insecure-Requests",
+			"X-Caller",
+		} {
+			w.Header().Set("Echo-"+k, r.Header.Get(k))
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	roots := certPoolFromServer(t, srv)
+
+	// Scenario 1: Caller-explicit Priority: "u=0, i", HTML Accept (identical to
+	// ModeDocument defaults), and explicit nav headers in ModeFetch MUST be
+	// preserved even when overriddenProfile != nil (aliased profile such as
+	// chrome_132 / Safari, or explicit MetaTLSProfile override).
+	t.Run("preserves_caller_explicit_doc_values_in_mode_fetch_when_overridden", func(t *testing.T) {
+		var chrome132 anansi.BrowserProfile
+		for _, p := range anansi.BuiltinProfiles(anansi.CategoryChrome) {
+			if p.Name == "chrome_132_macos" {
+				chrome132 = p
+				break
+			}
+		}
+		if chrome132.Name == "" {
+			t.Fatal("missing chrome_132_macos profile")
+		}
+
+		dl := NewDownloader(WithRootCAs(roots))
+		defer dl.Close()
+
+		// 1a. Aliased Attempt.Profile (chrome_132 -> ProfileChrome133 => overriddenProfile != nil)
+		// via real IdentityMiddleware + ModeFetch.
+		picker := anansi.NewProfilePicker(anansi.WithProfiles(chrome132))
+		chain := anansi.Chain(dl.Download, anansi.IdentityMiddleware(picker))
+
+		docAccept := chrome132.Headers["Accept"]
+		reqAliased := anansi.NewRequest(
+			srv.URL+"/echo",
+			anansi.WithHeader("Accept", docAccept),
+			anansi.WithHeader("Priority", "u=0, i"),
+		)
+		if err := reqAliased.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch); err != nil {
+			t.Fatalf("SetMeta: %v", err)
+		}
+		respAliased, err := chain(context.Background(), &anansi.Attempt{Request: reqAliased})
+		if err != nil {
+			t.Fatalf("aliased ModeFetch Download failed: %v", err)
+		}
+		if got := respAliased.Headers.Get("Echo-Accept"); got != docAccept {
+			t.Fatalf("aliased ModeFetch clobbered explicit HTML Accept: got %q, want %q", got, docAccept)
+		}
+		if got := respAliased.Headers.Get("Echo-Priority"); got != "u=0, i" {
+			t.Fatalf("aliased ModeFetch clobbered explicit Priority: got %q, want %q", got, "u=0, i")
+		}
+		if got := respAliased.Headers.Get("Echo-Sec-Fetch-Mode"); got != "cors" {
+			t.Fatalf("aliased ModeFetch Sec-Fetch-Mode = %q, want cors", got)
+		}
+
+		// 1b. Direct MetaTLSProfile override (chrome_132 -> firefox_148) with
+		// caller-explicit Priority, HTML Accept, Sec-Fetch-User, and Upgrade-Insecure-Requests.
+		bp := chrome132.Clone()
+		reqDirect := anansi.NewRequest(
+			srv.URL+"/echo",
+			anansi.WithHeader("Accept", docAccept),
+			anansi.WithHeader("Priority", "u=0, i"),
+			anansi.WithHeader("Sec-Fetch-User", "?1"),
+			anansi.WithHeader("Upgrade-Insecure-Requests", "1"),
+		)
+		_ = reqDirect.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+		_ = reqDirect.SetMeta(MetaTLSProfile, "firefox_148")
+		respDirect, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: reqDirect,
+			Profile: &bp,
+		})
+		if err != nil {
+			t.Fatalf("MetaTLSProfile ModeFetch Download failed: %v", err)
+		}
+		if got := respDirect.Headers.Get("Echo-Accept"); got != docAccept {
+			t.Fatalf("MetaTLSProfile ModeFetch clobbered explicit Accept: got %q, want %q", got, docAccept)
+		}
+		if got := respDirect.Headers.Get("Echo-Priority"); got != "u=0, i" {
+			t.Fatalf("MetaTLSProfile ModeFetch clobbered explicit Priority: got %q, want %q", got, "u=0, i")
+		}
+		if got := respDirect.Headers.Get("Echo-Sec-Fetch-User"); got != "?1" {
+			t.Fatalf("MetaTLSProfile ModeFetch clobbered explicit Sec-Fetch-User: got %q, want ?1", got)
+		}
+		if got := respDirect.Headers.Get("Echo-Upgrade-Insecure-Requests"); got != "1" {
+			t.Fatalf("MetaTLSProfile ModeFetch clobbered explicit Upgrade-Insecure-Requests: got %q, want 1", got)
+		}
+	})
+
+	// Scenario 2: Overriding a ModeFetch browser Attempt.Profile (via
+	// IdentityMiddleware) to a non-browser profile (okhttp4_android_13) cleanly
+	// strips IdentityMiddleware's ModeFetch-stamped Priority, Sec-Fetch-*, and
+	// Sec-Ch-Ua headers without emitting a chimera.
+	t.Run("strips_mode_fetch_browser_headers_when_overridden_to_okhttp4", func(t *testing.T) {
+		dl := NewDownloader(WithRootCAs(roots))
+		defer dl.Close()
+
+		picker := anansi.NewProfilePicker(
+			anansi.WithBrowserCategories(anansi.CategoryChrome),
+			anansi.WithOS("macos"),
+		)
+		chain := anansi.Chain(dl.Download, anansi.IdentityMiddleware(picker))
+
+		for _, tc := range []struct {
+			name    string
+			referer string
+		}{
+			{name: "without_referer", referer: ""},
+			{name: "same_origin_referer", referer: srv.URL + "/app"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := []anansi.RequestOption{anansi.WithHeader("X-Caller", "keep-me")}
+				if tc.referer != "" {
+					opts = append(opts, anansi.WithHeader("Referer", tc.referer))
+				}
+				req := anansi.NewRequest(srv.URL+"/echo", opts...)
+				if err := req.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch); err != nil {
+					t.Fatalf("SetMeta ModeFetch: %v", err)
+				}
+				if err := req.SetMeta(MetaTLSProfile, "okhttp4_android_13"); err != nil {
+					t.Fatalf("SetMeta MetaTLSProfile: %v", err)
+				}
+
+				resp, err := chain(context.Background(), &anansi.Attempt{Request: req})
+				if err != nil {
+					t.Fatalf("okhttp4 override Download failed: %v", err)
+				}
+				if got := resp.Headers.Get("Echo-User-Agent"); got != ProfileOkHttp4Android13.UserAgent {
+					t.Fatalf("User-Agent = %q, want %q", got, ProfileOkHttp4Android13.UserAgent)
+				}
+				if got := resp.Headers.Get("Echo-Accept"); got != "*/*" {
+					t.Fatalf("Accept = %q, want */*", got)
+				}
+				if got := resp.Headers.Get("Echo-X-Caller"); got != "keep-me" {
+					t.Fatalf("X-Caller = %q, want keep-me", got)
+				}
+				for _, leaked := range []string{
+					"Echo-Priority",
+					"Echo-Sec-Ch-Ua",
+					"Echo-Sec-Fetch-Dest",
+					"Echo-Sec-Fetch-Mode",
+					"Echo-Sec-Fetch-Site",
+					"Echo-Sec-Fetch-User",
+					"Echo-Upgrade-Insecure-Requests",
+				} {
+					if got := resp.Headers.Get(leaked); got != "" {
+						t.Fatalf("okhttp4_android_13 leaked browser ModeFetch header %s=%q", leaked, got)
+					}
+				}
+			})
+		}
+	})
+}

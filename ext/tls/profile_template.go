@@ -105,6 +105,7 @@ func (p *Profile) compileTemplate() {
 	}
 	order = order[:len(order):len(order)]
 
+	browserFetch := p.isBrowserFetchProfile()
 	docHeaders := make(fhttp.Header, len(p.DefaultHeaders)+1)
 	fetchHeaders := make(fhttp.Header, len(p.DefaultHeaders)+1)
 	for k, vals := range p.DefaultHeaders {
@@ -122,7 +123,7 @@ func (p *Profile) compileTemplate() {
 			docHeaders[ck] = fc
 		}
 		if !anansi.IsNavOnlyHeader(ck) && !anansi.IsFetchOverrideHeader(ck) &&
-			ck != "Accept" && ck != "Priority" {
+			(!browserFetch || (ck != "Accept" && ck != "Priority")) {
 			if existing, ok := fetchHeaders[ck]; ok {
 				merged := make([]string, 0, len(existing)+len(fc))
 				merged = append(merged, existing...)
@@ -181,6 +182,27 @@ func (p Profile) activeTemplate() *compiledProfileTemplate {
 		return nil
 	}
 	return t
+}
+
+// isBrowserFetchProfile reports whether p represents a browser TLS profile
+// that should emit browser ModeFetch defaults (Accept: */*, Priority: u=1, i,
+// Sec-Fetch-*). Non-browser profiles (e.g., native Android OkHttp4) return
+// false so ModeFetch does not inject browser-only headers.
+func (p Profile) isBrowserFetchProfile() bool {
+	b := strings.ToLower(strings.TrimSpace(p.Browser))
+	if b == "" {
+		b = inferBrowserFromTLSKey(p.TLSClientKey)
+	}
+	switch b {
+	case "chrome", "firefox", "safari", "edge":
+		return true
+	case "":
+		return p.DefaultHeaders.Get("Sec-Fetch-Mode") != "" ||
+			p.DefaultHeaders.Get("Sec-Fetch-Dest") != "" ||
+			p.DefaultHeaders.Get("Priority") != ""
+	default:
+		return false
+	}
 }
 
 func isAttemptProfileCompatible(bp *anansi.BrowserProfile, resolved Profile) bool {

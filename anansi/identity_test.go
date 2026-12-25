@@ -545,6 +545,31 @@ func TestParseAcceptLanguageTags(t *testing.T) {
 			header: " , *;q=0.5, ;q=0.1 ",
 			want:   nil,
 		},
+		{
+			name:   "q_zero_variants_rejected",
+			header: "en-US, fr;q=0, de;q=0., es;q=0.0, it;q=0.00, pt;q=0.000, nl;Q=0, sv;Q=0.000, ja;q=0.5",
+			want:   []string{"en-US", "ja"},
+		},
+		{
+			name:   "multi_param_q_zero_and_duplicate_q_rejected",
+			header: "fr;foo=1;q=0.000, de;q=0.5;q=0, zh-CN;level=1;q=0.8",
+			want:   []string{"zh-CN"},
+		},
+		{
+			name:   "valid_rfc9110_qvalue_boundaries",
+			header: "en;q=1, fr;q=1., de;q=1.0, es;q=1.00, it;q=1.000, pt;q=0.5, nl;q=0.95, ja;q=0.123, ko;q=0.001, sv;Q=0.8",
+			want:   []string{"en", "fr", "de", "es", "it", "pt", "nl", "ja", "ko", "sv"},
+		},
+		{
+			name:   "malformed_qvalues_rejected",
+			header: "en;q=abc, fr;q=1.5, de;q=-0.2, es;q=, it;q=0.1234, pt;q=1.0000, nl;q=1.01, sv;q=.5, no;q=+0.5, fi;q, da;q=2, pl;q=00.5, ok-OK;q=0.7",
+			want:   []string{"ok-OK"},
+		},
+		{
+			name:   "structurally_invalid_bcp47_tags_rejected",
+			header: "---, ___, -en, _en, en-, en_, en--US, en__US, en-_US, 123, 1en, en1, abcdefghi, en-123456789, es-419, zh-Hans-CN, abcdefgh-12345678",
+			want:   []string{"es-419", "zh-Hans-CN", "abcdefgh-12345678"},
+		},
 	}
 
 	for _, tc := range cases {
