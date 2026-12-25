@@ -1,8 +1,19 @@
-# Examples & Cookbook
+# Practical Examples Overview
 
-**Modules:** `examples/*` (zero-dep) & `examples/ext/*` · **Reference:** [Modules & SPI Reference](../recipes.md)
+**Modules:** `anansi`, `examples/*` (zero-dep) & `examples/ext/*` · **Reference:** [Modules & SPI Reference](../recipes.md)
 
-Anansi Spider ships **12 runnable examples** covering single-node `AirSpider`, standalone `anansi.Client`, Control Plane `BatchCoordinator`, typed pagination, crash-safe checkpoints, incremental delta feeds, anti-bot ops, and extension submodules (`ext/selector`, `ext/tls`, `ext/rod`, `ext/redis`, `ext/sql`, `ext/mongo`).
+Anansi Spider ships both **copy-paste scenario cookbooks** and **12 runnable examples** covering single-node `AirSpider`, standalone `anansi.Client`, SQL/Mongo/file storage pipelines, anti-bot TLS/JS/browser automation, and multi-node distributed clusters.
+
+## Scenarios by Use Case
+
+Pick the scenario closest to what you are building — every Go snippet on these pages is compile-verified against Go 1.27:
+
+| Scenario | Covered Capabilities | Cookbook Page |
+| :--- | :--- | :--- |
+| **Crawling & Pagination** | Minimal `AirSpider`, `MetaKey[T]` pagination, GCRA rate limits, POST Form/JSON & `ParseCURL`, Sitemap/RSS streaming | [Crawling & Pagination](examples-crawling.md) |
+| **Database & File Storage** | MySQL & PostgreSQL batch Upsert, MongoDB `BulkWrite`, CSV/JSONL/Redis Streams, `DeltaPipeline`, O(1)-RAM file streaming | [Database & File Storage](examples-storage.md) |
+| **Anti-Bot, TLS & Browser** | Proxy/account/session pools, Chrome 150 TLS/HTTP3 & soft-block deferral, pure-Go `ext/js`, stealth Chromium & XHR capture | [Anti-Bot, TLS & Browser](examples-antibot-js.md) |
+| **Distributed & Resumable** | Disk checkpoints & `CrawlBudget`, zero-Redis MySQL cluster, multi-node Redis cluster, `BatchCoordinator` progress tracking | [Distributed & Resumable](examples-distributed.md) |
 
 ## Core Examples (`examples/*`)
 
@@ -40,9 +51,9 @@ Extension demos live in a standalone module (`examples/ext/go.mod`, outside root
 | First crawler, POST JSON/Form, custom headers | `air_spider`, `standalone_client` | [Quickstart](quickstart.md) · [Standalone Client](client.md) |
 | Multi-level pagination, `MetaKey[T]`, `BodyStream`, error hooks | `pagination_meta` | [Requests & Routing](request-response.md) |
 | Resumable checkpoints, Bloom/Expire dedup, budgets, opt-in `robots.txt` | `resumable_checkpoint` | [Dedup & Checkpoints](dedup-checkpoint.md) |
-| Soft-block detection, sessions, proxies, accounts, TLS fingerprints | `standalone_client`, `softblock_ops`, `tls_fingerprint` | [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) · [Rate Limits & Egress](rate-limit-egress.md) |
-| Pure-Go JS sandbox & headless Chromium SPA rendering | `rod_spa` | [JS & Headless Browser](browser-rod.md) |
-| CSS/XPath/JSON-LD/Markdown, Sitemaps, incremental `DeltaPipeline` | `delta_sitemap`, `selector_markdown` | [Selectors & Feeds](selector-parsing.md) · [Pipelines, Delta & Blobs](pipelines-storage.md) |
+| Soft-block detection, sessions, proxies, accounts, TLS fingerprints | `standalone_client`, `softblock_ops`, `tls_fingerprint` | [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) · [Rate Limits & Proxies](rate-limit-egress.md) |
+| Pure-Go JS sandbox & headless Chromium SPA rendering | `rod_spa` | [JS Sandbox & Browser](browser-rod.md) |
+| CSS/XPath/JSON-LD/Markdown, Sitemaps, incremental `DeltaPipeline` | `delta_sitemap`, `selector_markdown` | [Selectors & Parsing](selector-parsing.md) · [Pipelines & File Blobs](pipelines-storage.md) |
 | Distributed Redis clusters, SQL/Mongo pipelines, Control Plane | `control_plane_pipeline`, `distributed_redis`, `sql_mongo_pipelines` | [Spiders & Modes](spiders.md) · [Modules & SPI Reference](../recipes.md) |
 | Pause/Resume, `/metrics` Admin HTTP, VCR unit tests, CLI replay | `softblock_ops` | [Ops, CLI & Testing](ops-testing.md) |
 
@@ -171,6 +182,7 @@ func main() {
 
 ## Next Steps
 
-- [Quickstart](quickstart.md) — Install Go 1.27+ and run your first `AirSpider`
-- [Modules & SPI Reference](../recipes.md) — All 8 modules, SPI matrix, sentinel errors, and test commands
-- [Architecture v5](../architecture.md) — Deep dive into ADRs and the Six System Invariants
+- [Crawling & Pagination](examples-crawling.md) — Copy-paste recipes for single-node crawling, pagination, POST APIs, and Sitemaps
+- [Database & File Storage](examples-storage.md) — MySQL, PostgreSQL, MongoDB, Redis Streams, and streaming downloads
+- [Anti-Bot, TLS & Browser](examples-antibot-js.md) — Proxy/account pools, Chrome 150 TLS/HTTP3, pure-Go JS sandbox, and stealth Chromium
+- [Distributed & Resumable](examples-distributed.md) — Checkpoints, zero-Redis MySQL clusters, Redis clusters, and batch scheduling

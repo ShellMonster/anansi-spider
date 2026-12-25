@@ -2110,6 +2110,153 @@
       return raw.replace(/\.md$/i, '');
     }
 
+    /* ========================================================================
+       Zero-Dep Collapsible 2-Level Sidebar Groups
+       Idempotent on hook.doneEach, sessionStorage persistence, zero observers.
+       ======================================================================== */
+
+    var ANANSI_SB_GROUP_PREFIX = 'anansi-sb-grp:';
+
+    function getSidebarGroupStorageKey(idx) {
+      return ANANSI_SB_GROUP_PREFIX + (isZhLocale() ? 'zh:' : 'en:') + String(idx);
+    }
+
+    function readSidebarGroupPref(idx) {
+      try {
+        var val = window.sessionStorage.getItem(getSidebarGroupStorageKey(idx));
+        if (val === '1') {
+          return true;
+        }
+        if (val === '0') {
+          return false;
+        }
+      } catch (_) {
+        // Ignore sessionStorage restrictions.
+      }
+      return null;
+    }
+
+    function writeSidebarGroupPref(idx, expanded) {
+      try {
+        window.sessionStorage.setItem(getSidebarGroupStorageKey(idx), expanded ? '1' : '0');
+      } catch (_) {
+        // Ignore sessionStorage restrictions.
+      }
+    }
+
+    function setSidebarGroupExpanded(groupLi, btn, body, expanded) {
+      groupLi.classList.toggle('is-collapsed', !expanded);
+      if (btn) {
+        btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      }
+      if (body) {
+        body.setAttribute('aria-hidden', expanded ? 'false' : 'true');
+      }
+    }
+
+    function sidebarGroupHasActiveLink(groupLi, curNorm) {
+      if (groupLi.querySelector('li.active')) {
+        return true;
+      }
+      var links = groupLi.querySelectorAll('a[href^="#/"]');
+      for (var i = 0; i < links.length; i++) {
+        if (normalizeRouteForMatch(links[i].getAttribute('href')) === curNorm) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function enhanceSidebarGroups() {
+      var topList = document.querySelector('.sidebar-nav > ul');
+      if (!topList) {
+        return;
+      }
+      var curNorm = normalizeRouteForMatch(window.location.hash || '#/');
+      var items = topList.children;
+      var groupIdx = 0;
+
+      for (var i = 0; i < items.length; i++) {
+        var li = items[i];
+        if (!li || li.tagName !== 'LI') {
+          continue;
+        }
+
+        var btn = li.querySelector(':scope > button.sidebar-group-toggle');
+        var body = li.querySelector(':scope > .sidebar-group-body');
+
+        if (!btn) {
+          var subList = li.querySelector(':scope > ul');
+          var headerEl = li.querySelector(':scope > p') || li.querySelector(':scope > strong');
+          if (!subList || !headerEl) {
+            continue;
+          }
+          var strongEl = headerEl.tagName === 'STRONG' ? headerEl : headerEl.querySelector('strong');
+          var labelText = ((strongEl ? strongEl.textContent : headerEl.textContent) || '').trim();
+          if (!labelText) {
+            continue;
+          }
+
+          var panelId = 'anansi-sb-grp-' + groupIdx;
+          btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'sidebar-group-toggle';
+          btn.setAttribute('aria-controls', panelId);
+          btn.setAttribute('data-group-title', labelText);
+          btn.setAttribute('data-group-index', String(groupIdx));
+
+          var labelSpan = document.createElement('span');
+          labelSpan.className = 'sidebar-group-label';
+          labelSpan.textContent = labelText;
+
+          var svgNS = 'http://www.w3.org/2000/svg';
+          var chev = document.createElementNS(svgNS, 'svg');
+          chev.setAttribute('class', 'sidebar-group-chevron');
+          chev.setAttribute('width', '12');
+          chev.setAttribute('height', '12');
+          chev.setAttribute('viewBox', '0 0 12 12');
+          chev.setAttribute('fill', 'none');
+          chev.setAttribute('stroke', 'currentColor');
+          chev.setAttribute('stroke-width', '1.8');
+          chev.setAttribute('stroke-linecap', 'round');
+          chev.setAttribute('stroke-linejoin', 'round');
+          chev.setAttribute('aria-hidden', 'true');
+          var poly = document.createElementNS(svgNS, 'polyline');
+          poly.setAttribute('points', '4 2.5 8 6 4 9.5');
+          chev.appendChild(poly);
+
+          btn.appendChild(labelSpan);
+          btn.appendChild(chev);
+
+          body = document.createElement('div');
+          body.className = 'sidebar-group-body';
+          body.id = panelId;
+
+          li.classList.add('sidebar-group');
+          li.replaceChild(btn, headerEl);
+          li.insertBefore(body, subList);
+          body.appendChild(subList);
+
+          (function (targetLi, targetBtn, targetBody, idx) {
+            targetBtn.addEventListener('click', function () {
+              var nextExpanded = targetLi.classList.contains('is-collapsed');
+              setSidebarGroupExpanded(targetLi, targetBtn, targetBody, nextExpanded);
+              writeSidebarGroupPref(idx, nextExpanded);
+            });
+          })(li, btn, body, groupIdx);
+        }
+
+        var hasActive = sidebarGroupHasActiveLink(li, curNorm);
+        li.classList.toggle('has-active-child', hasActive);
+
+        var savedPref = readSidebarGroupPref(groupIdx);
+        var shouldExpand = hasActive ? true : (savedPref !== null ? savedPref : groupIdx < 2);
+        setSidebarGroupExpanded(li, btn, body, shouldExpand);
+
+        groupIdx++;
+      }
+    }
+
     function enhanceBreadcrumbs() {
       var section = document.querySelector('.markdown-section');
       if (!section) {
@@ -2143,7 +2290,9 @@
 
       var pageTitle = (activeLink.textContent || '').trim();
       var groupLi = activeLink.closest('.sidebar-nav > ul > li');
-      var catEl = groupLi ? groupLi.querySelector(':scope > p, :scope > strong') : null;
+      var catEl = groupLi
+        ? groupLi.querySelector(':scope > .sidebar-group-toggle .sidebar-group-label, :scope > .sidebar-group-toggle, :scope > p, :scope > strong')
+        : null;
       var catTitle = catEl ? (catEl.textContent || '').trim() : '';
       if (!catTitle || !pageTitle) {
         return;
@@ -2646,6 +2795,7 @@
           hook.doneEach(function () {
             syncLocaleUI();
             enhanceSearch();
+            enhanceSidebarGroups();
             enhanceBreadcrumbs();
             enhanceAlerts();
             enhanceCodeBlocks();
