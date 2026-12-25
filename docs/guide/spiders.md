@@ -10,7 +10,7 @@ Anansi Spider keeps your `Spider` handlers identical across four execution topol
 | :--- | :--- | :--- | :--- |
 | **`AirSpider`** | `NewAirSpider(s, opts...)` | Single process; in-memory Frontier/Dedup + `WithCheckpointDir` disk resume | `RuntimeStats` |
 | **Distributed `Engine`** | `NewEngine(opts...)` + `Run(ctx, s)` | Multi-worker cluster; `ext/redis` or `ext/sql` Frontier + lease expiry recovery | `RuntimeStats` + `/metrics` |
-| **`TaskCoordinator`** | `NewTaskCoordinator(...)` + `Engine` | Multi-worker + leader lock; durable `TaskStore` (`lease_until` + `ReclaimExpired`) | `SeedTask` states (`Pending`/`Running`/`Done`/`Failed`) |
+| **`TaskCoordinator`** | `NewTaskCoordinator(...)` + `Engine` | Multi-worker + leader lock; durable `TaskStore` (`lease_until` + `ReclaimExpired`) | `SeedTask` states (`TaskPending`/`TaskRunning`/`TaskDone`/`TaskFailed`) |
 | **`BatchCoordinator`** | `NewBatchCoordinator(...)` + `Engine` | Same as `TaskCoordinator` + `BatchStore` (`batch_version` CAS fencing) | `BatchProgress` (`ThroughputPerSec`, `ETA`) |
 
 ## 1. `AirSpider` (Single-Node)

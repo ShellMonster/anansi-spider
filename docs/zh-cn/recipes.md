@@ -8,7 +8,7 @@
 
 | 模块 | 导入路径与 GoDoc | 核心能力 |
 | :--- | :--- | :--- |
-| **根模块 `anansi`** | [`github.com/ShellMonster/anansi-spider/anansi`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi) | 零依赖 Go 1.27 SPI、`Engine`、`AirSpider`、`Client`、`SafeDialer`、`HTTPDownloader`、`FallbackDownloader`、`EgressPlanner`、`SessionPool`、`HostBreaker`、`AntiBotClassifier`、`DeltaPipeline`、`FSBlobStore`、`CSVPipeline`、`JSONLPipeline`、`AdminHandler`、`RobotsGuard`、`ParseCURL`、`ParseSitemap`/`ParseFeed`、`testkit` |
+| **根模块 `anansi`** | [`github.com/ShellMonster/anansi-spider/anansi`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi) | 零依赖 Go 1.27 SPI、`Engine`、`AirSpider`、`Client`、`SafeDialer`、`HTTPDownloader`、`FallbackDownloader`、`EgressPlanner`、`SessionPool`、`HostBreaker`、`AntiBotClassifierMiddleware`、`DeltaPipeline`、`FSBlobStore`、`CSVPipeline`、`JSONLPipeline`、`NewAdminHandler`、`RobotsGuard`、`ParseCURL`、`ParseSitemap`/`ParseFeed`、`testkit` |
 | **`ext/redis`** | [`github.com/ShellMonster/anansi-spider/ext/redis`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/redis) | 分片 Mercator `Frontier`、双模式 `BloomFilter`（`BloomAuto`/`BloomNative`/`BloomRedisStack`）、`ExpireFilter`、GCRA + TTL 槽 `RateLimiter`、`ProxyPool`、`AccountPool`、`CooldownStore`、`DistributedLock`、`DeadLetterSink`、`ResponseCache`、`FreshnessStore`、`RobotsStore`、`StreamPipeline`、`RedisPolicyProvider` |
 | **`ext/sql`** | [`github.com/ShellMonster/anansi-spider/ext/sql`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/sql) | PostgreSQL（`pgx/v5` `UNNEST` Upsert）与 MySQL 分块 Upsert `Pipeline`、关系型 `PostgresFrontier`/`MySQLFrontier`、`PostgresCooldownStore`/`MySQLCooldownStore`、控制面 `TaskStore`/`BatchStore` 及会话级 `MySQLDistributedLock` |
 | **`ext/mongo`** | [`github.com/ShellMonster/anansi-spider/ext/mongo`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/mongo) | MongoDB v2 分块 `BulkWrite` 列式 `Pipeline`，默认幂等 Upsert/Ignore，支持 `WithAutoEnsureUniqueIndex` 与防循环 `bson:",inline"` 展开 |
@@ -49,7 +49,7 @@
 | **`anansi.ErrDisallowedContentType`** | `CheckResponseContentType` 拒绝非允许 MIME 类型 | 策略拒绝：不重试、不降级、不惩罚出口池 |
 | **`anansi.ErrRobotsDisallowed`** | 按需开启的 `RobotsGuard` 禁止访问（或 fail-closed 拉取失败） | 策略拒绝：不重试、不降级、不惩罚出口池 |
 | **`anansi.ErrLeaseLost`** | `AckBatch`/`NackBatch`/`ExtendBatch` 围栏 Token 过期（不变量 2） | 不可重试；Worker 安全中止过期租约结算 |
-| **已关闭哨兵**（`ErrEngineClosed`、`ErrDownloaderClosed`、`ErrClientClosed`、`ErrPipelineClosed`、`ErrDeadLetterSinkClosed`） | 组件调用 `Close()` 后继续发起操作 | 不重试、不降级；快速失败且不污染出口池 |
+| **已关闭哨兵**（`Err*Closed`，如 `ErrEngineClosed`、`ErrDownloaderClosed`、`ErrClientClosed`、`ErrPipelineClosed`、`ErrDeadLetterSinkClosed`、`ErrFrontierClosed`、`ErrFilterClosed`、`ErrRateLimiterClosed`、`ErrProxyPoolClosed`、`ErrAccountPoolClosed`） | 组件调用 `Close()` 后继续发起操作 | 不重试、不降级；快速失败且不污染出口池 |
 
 ## 工作区、发布与集成测试命令
 

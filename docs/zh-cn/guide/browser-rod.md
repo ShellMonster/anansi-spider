@@ -131,7 +131,7 @@ func buildLightweightCDPDownloader() *extrod.RenderDownloader {
 | **顺序交互动作** | 最多 `DefaultMaxRenderActions`（`32`）步：`ActionClick`、`ActionFill`、`ActionScroll`、`ActionWait`、`ActionEval` |
 | **有界 XHR/Fetch 捕获** | `CaptureXHRPatterns`（默认上限 `32` 条 / 单响应体 `1 MiB`；硬上限 `256` 条 / `16 MiB`）；通过 `extrod.CapturedXHRs(resp)` 读取 |
 | **页面截图** | `CaptureScreenshot`、`ScreenshotFormat`（`"png"`/`"jpeg"`）、`ScreenshotQuality`、`ScreenshotFullPage`；通过 `extrod.Screenshot(resp)` 读取 |
-| **临时 `StorageState`** | 最多导入 `512` 条 Cookie 与 `1,024` 条严格同源 `LocalStorage`（源不匹配返回 `ErrStorageStateOriginMismatch`）；通过 `extrod.ExportedStorageState(resp)` 导出 |
+| **临时 `StorageState`** | 最多导入 `512` 条 Cookie 与 `1,024` 条严格同源 `LocalStorage`（源不匹配返回 `ErrStorageStateOriginMismatch`）；开启 `CaptureStorageState` 后通过 `extrod.ExportedStorageState(resp)` 导出 |
 
 > [!NOTE]
 > 只要 `WithStorageState` 包含 Cookie 或 `LocalStorage` 且未显式指定 `SessionIDMetaKey`，`ext/rod` 会自动打上确定性的 `"rod-storage:<sha256[:32]>"` 会话 ID，避免响应缓存将带认证状态的渲染结果串给其他调用方。

@@ -8,7 +8,7 @@ Canonical reference for all 8 Go modules, SPI-to-backend mappings, sentinel erro
 
 | Module | Import Path & GoDoc | Core Capabilities |
 | :--- | :--- | :--- |
-| **Root `anansi`** | [`github.com/ShellMonster/anansi-spider/anansi`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi) | Zero-dep Go 1.27 SPIs, `Engine`, `AirSpider`, `Client`, `SafeDialer`, `HTTPDownloader`, `FallbackDownloader`, `EgressPlanner`, `SessionPool`, `HostBreaker`, `AntiBotClassifier`, `DeltaPipeline`, `FSBlobStore`, `CSVPipeline`, `JSONLPipeline`, `AdminHandler`, `RobotsGuard`, `ParseCURL`, `ParseSitemap`/`ParseFeed`, `testkit` |
+| **Root `anansi`** | [`github.com/ShellMonster/anansi-spider/anansi`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi) | Zero-dep Go 1.27 SPIs, `Engine`, `AirSpider`, `Client`, `SafeDialer`, `HTTPDownloader`, `FallbackDownloader`, `EgressPlanner`, `SessionPool`, `HostBreaker`, `AntiBotClassifierMiddleware`, `DeltaPipeline`, `FSBlobStore`, `CSVPipeline`, `JSONLPipeline`, `NewAdminHandler`, `RobotsGuard`, `ParseCURL`, `ParseSitemap`/`ParseFeed`, `testkit` |
 | **`ext/redis`** | [`github.com/ShellMonster/anansi-spider/ext/redis`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/redis) | Sharded Mercator `Frontier`, dual-mode `BloomFilter` (`BloomAuto`/`BloomNative`/`BloomRedisStack`), `ExpireFilter`, GCRA + TTL-slot `RateLimiter`, `ProxyPool`, `AccountPool`, `CooldownStore`, `DistributedLock`, `DeadLetterSink`, `ResponseCache`, `FreshnessStore`, `RobotsStore`, `StreamPipeline`, `RedisPolicyProvider` |
 | **`ext/sql`** | [`github.com/ShellMonster/anansi-spider/ext/sql`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/sql) | PostgreSQL (`pgx/v5` `UNNEST` Upsert) & MySQL chunked Upsert `Pipeline`s, relational `PostgresFrontier`/`MySQLFrontier`, `PostgresCooldownStore`/`MySQLCooldownStore`, Control Plane `TaskStore`/`BatchStore`, and session-scoped `MySQLDistributedLock` |
 | **`ext/mongo`** | [`github.com/ShellMonster/anansi-spider/ext/mongo`](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/mongo) | MongoDB v2 chunked `BulkWrite` columnar `Pipeline` with idempotent Upsert/Ignore default, `WithAutoEnsureUniqueIndex`, and cycle-safe `bson:",inline"` traversal |
@@ -49,7 +49,7 @@ Canonical reference for all 8 Go modules, SPI-to-backend mappings, sentinel erro
 | **`anansi.ErrDisallowedContentType`** | `CheckResponseContentType` rejects non-allowed MIME type | Policy rejection: non-retryable, non-fallback, no egress penalty |
 | **`anansi.ErrRobotsDisallowed`** | Opt-in `RobotsGuard` disallows URL (or fail-closed fetch error) | Policy rejection: non-retryable, non-fallback, no egress penalty |
 | **`anansi.ErrLeaseLost`** | Stale `Lease.Token` on `AckBatch`/`NackBatch`/`ExtendBatch` (Invariant 2) | Non-retryable; worker aborts stale settlement cleanly |
-| **Closed sentinels** (`ErrEngineClosed`, `ErrDownloaderClosed`, `ErrClientClosed`, `ErrPipelineClosed`, `ErrDeadLetterSinkClosed`) | Call attempted after component `Close()` | Non-retryable, non-fallback; fails fast without poisoning pools |
+| **Closed sentinels** (`Err*Closed`, e.g. `ErrEngineClosed`, `ErrDownloaderClosed`, `ErrClientClosed`, `ErrPipelineClosed`, `ErrDeadLetterSinkClosed`, `ErrFrontierClosed`, `ErrFilterClosed`, `ErrRateLimiterClosed`, `ErrProxyPoolClosed`, `ErrAccountPoolClosed`) | Call attempted after component `Close()` | Non-retryable, non-fallback; fails fast without poisoning pools |
 
 ## Workspace, Release & Integration Commands
 

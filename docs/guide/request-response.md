@@ -16,7 +16,7 @@ Anansi Spider uses Go 1.27 generic methods, pull-based `iter.Seq2` seeding, nati
 | `WithBucketKey(k)` | derived host | Overrides the Mercator Frontier and rate-limiter bucket key |
 | `WithHeader` / `WithHeaders` | `nil` | Sets a single header or replaces headers with a defensive `http.Header` clone |
 | `WithBody(b)` | `nil` | Attaches immutable request body bytes |
-| `WithBodyMode(mode)` | `BodyBuffer` | Selects buffered `resp.Body` or O(1)-RAM `anansi.BodyStream` |
+| `WithBodyMode(mode)` | `BodyBuffered` | Selects buffered `resp.Body` or O(1)-RAM `anansi.BodyStream` |
 | `WithFilterRepeat(bool)` | `true` | Controls participation in active Frontier and historical `Filter` deduplication |
 | `WithMaxRetries(n)` | engine default | Overrides the per-request maximum retry count |
 | `WithTimeout(d)` | engine default | Overrides the per-attempt download timeout |

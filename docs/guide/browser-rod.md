@@ -131,7 +131,7 @@ Attach `extrod.WithRenderSpec(...)` and `extrod.WithStorageState(...)` to any `*
 | **Sequential actions** | Up to `DefaultMaxRenderActions` (`32`): `ActionClick`, `ActionFill`, `ActionScroll`, `ActionWait`, `ActionEval` |
 | **Bounded XHR/Fetch capture** | `CaptureXHRPatterns` (default `32` captures / `1 MiB` per body; hard cap `256` / `16 MiB`); read via `extrod.CapturedXHRs(resp)` |
 | **Screenshots** | `CaptureScreenshot`, `ScreenshotFormat` (`"png"`/`"jpeg"`), `ScreenshotQuality`, `ScreenshotFullPage`; read via `extrod.Screenshot(resp)` |
-| **Ephemeral `StorageState`** | Up to `512` cookies & `1,024` exact same-origin `LocalStorage` entries (`ErrStorageStateOriginMismatch` on mismatch); export via `extrod.ExportedStorageState(resp)` |
+| **Ephemeral `StorageState`** | Up to `512` cookies & `1,024` exact same-origin `LocalStorage` entries (`ErrStorageStateOriginMismatch` on mismatch); set `CaptureStorageState` and export via `extrod.ExportedStorageState(resp)` |
 
 > [!NOTE]
 > Whenever `WithStorageState` carries cookies or `LocalStorage` without an explicit `SessionIDMetaKey`, `ext/rod` stamps a deterministic `"rod-storage:<sha256[:32]>"` session ID so response caches never leak authenticated browser output across callers.

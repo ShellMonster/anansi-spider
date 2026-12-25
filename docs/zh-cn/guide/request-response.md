@@ -16,7 +16,7 @@ Anansi Spider 采用 Go 1.27 泛型方法、拉取式 `iter.Seq2` 种子迭代�
 | `WithBucketKey(k)` | 派生主机名 | 覆盖 Mercator `Frontier` 与限速器的分桶键 |
 | `WithHeader` / `WithHeaders` | `nil` | 设置单个请求头，或使用防御性克隆替换整个 `http.Header` |
 | `WithBody(b)` | `nil` | 附加不可变请求体字节切片 |
-| `WithBodyMode(mode)` | `BodyBuffer` | 选择整包内存缓冲 `resp.Body` 或 O(1) 内存流式 `anansi.BodyStream` |
+| `WithBodyMode(mode)` | `BodyBuffered` | 选择整包内存缓冲 `resp.Body` 或 O(1) 内存流式 `anansi.BodyStream` |
 | `WithFilterRepeat(bool)` | `true` | 控制该请求是否参与活跃队列与历史 `Filter` 去重 |
 | `WithMaxRetries(n)` | 引擎默认 | 覆盖单条请求的最大重试次数 |
 | `WithTimeout(d)` | 引擎默认 | 覆盖单次下载尝试的超时时间 |

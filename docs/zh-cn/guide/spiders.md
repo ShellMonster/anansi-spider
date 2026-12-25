@@ -10,7 +10,7 @@ Anansi Spider 在四种执行拓扑下保持完全一致的 `Spider` 编写方�
 | :--- | :--- | :--- | :--- |
 | **`AirSpider`** | `NewAirSpider(s, opts...)` | 单进程；内存 Frontier/Dedup + `WithCheckpointDir` 磁盘续爬 | `RuntimeStats` |
 | **分布式 `Engine`** | `NewEngine(opts...)` + `Run(ctx, s)` | 多 Worker 集群；`ext/redis` 或 `ext/sql` Frontier + 租约过期回收 | `RuntimeStats` + `/metrics` |
-| **`TaskCoordinator`** | `NewTaskCoordinator(...)` + `Engine` | 多 Worker + 选主锁；持久化 `TaskStore`（`lease_until` + `ReclaimExpired`） | `SeedTask` 状态（`Pending`/`Running`/`Done`/`Failed`） |
+| **`TaskCoordinator`** | `NewTaskCoordinator(...)` + `Engine` | 多 Worker + 选主锁；持久化 `TaskStore`（`lease_until` + `ReclaimExpired`） | `SeedTask` 状态（`TaskPending`/`TaskRunning`/`TaskDone`/`TaskFailed`） |
 | **`BatchCoordinator`** | `NewBatchCoordinator(...)` + `Engine` | 同 `TaskCoordinator` + `BatchStore`（`batch_version` CAS 围栏） | `BatchProgress`（`ThroughputPerSec`、`ETA`） |
 
 ## 1. `AirSpider`（单机开箱封装）
