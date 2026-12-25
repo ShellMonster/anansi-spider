@@ -177,6 +177,128 @@
        ======================================================================== */
 
     var ANANSI_CJK_RE = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
+    var ANANSI_ASCII_PUNCT_RE = /^[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]$/;
+    var ANANSI_CJK_PUNCT_RE = /^[\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u2014\u2018\u2019\u201c\u201d\u2026]$/;
+
+    function isStrongSpace(ch) {
+      return ch === '' || /\s/.test(ch);
+    }
+
+    function isStrongCJK(ch) {
+      return ch !== '' && ANANSI_CJK_RE.test(ch);
+    }
+
+    function isStrongASCIIPunct(ch) {
+      return ch !== '' && ANANSI_ASCII_PUNCT_RE.test(ch);
+    }
+
+    function isStrongCJKPunct(ch) {
+      return ch !== '' && ANANSI_CJK_PUNCT_RE.test(ch);
+    }
+
+    // CommonMark §6.2 flanking rules relaxed only on CJK boundaries.
+    function computeStrongFlanking(prev, next) {
+      var prevSpace = isStrongSpace(prev);
+      var nextSpace = isStrongSpace(next);
+      var prevPunct = isStrongASCIIPunct(prev);
+      var nextPunct = isStrongASCIIPunct(next);
+      var prevCJK = isStrongCJK(prev);
+      var nextCJK = isStrongCJK(next);
+      return {
+        canOpen: !nextSpace && (!nextPunct || prevSpace || prevPunct || prevCJK),
+        canClose: !prevSpace && (!prevPunct || nextSpace || nextPunct || nextCJK)
+      };
+    }
+
+    // Check whether **/ starts a slash-prefixed path token closed by ** (e.g. **/api/v1**).
+    function hasClosedSlashPathToken(line, startPos, isTableRow) {
+      var len = line.length;
+      var k = startPos + 2;
+      if (k >= len || line.charAt(k) !== '/') {
+        return false;
+      }
+      k++;
+      var tokenStart = k;
+      while (k < len) {
+        var c = line.charAt(k);
+        if (
+          isStrongSpace(c) ||
+          isStrongCJK(c) ||
+          c === '`' ||
+          c === '<' ||
+          c === '>' ||
+          (isTableRow && c === '|')
+        ) {
+          return false;
+        }
+        if (c === '*') {
+          var end = k;
+          while (end < len && line.charAt(end) === '*') {
+            end++;
+          }
+          if (end - k !== 2) {
+            return false;
+          }
+          var closePrev = line.charAt(k - 1);
+          var closeNext = end < len ? line.charAt(end) : '';
+          if (k === tokenStart || closePrev === '/') {
+            return false;
+          }
+          return computeStrongFlanking(closePrev, closeNext).canClose;
+        }
+        k++;
+      }
+      return false;
+    }
+
+    // Skip genuine glob runs (/**/, dist/**, **/foo) while preserving **A**/**B** and **/api/v1**.
+    function isGlobStarRun(line, pos, prev, next, canClose, openCount, isTableRow) {
+      if (prev === '/' && next === '/') {
+        return true;
+      }
+      if (prev === '/') {
+        if (openCount > 0 && canClose) {
+          return false;
+        }
+        if (isStrongSpace(next)) {
+          return true;
+        }
+        if (isStrongASCIIPunct(next) || isStrongCJKPunct(next)) {
+          if (pos >= 3 && line.slice(pos - 3, pos) === '**/') {
+            return false;
+          }
+          var beforeSlash = pos >= 2 ? line.charAt(pos - 2) : '';
+          if (
+            beforeSlash === '' ||
+            /[A-Za-z0-9_.-]/.test(beforeSlash) ||
+            isStrongSpace(beforeSlash)
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }
+      if (next === '/') {
+        if (canClose && openCount > 0) {
+          return false;
+        }
+        if (
+          canClose &&
+          pos + 5 < line.length &&
+          line.slice(pos + 2, pos + 5) === '/**' &&
+          !isStrongSpace(line.charAt(pos + 5)) &&
+          line.charAt(pos + 5) !== '/' &&
+          line.charAt(pos + 5) !== '*'
+        ) {
+          return false;
+        }
+        if (hasClosedSlashPathToken(line, pos, isTableRow)) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    }
 
     function findCodeSpanEnd(str, start) {
       var len = str.length;
@@ -395,6 +517,7 @@
       var len = line.length;
       var segments = [];
       var current = [];
+      var openCount = 0;
       var i = 0;
 
       while (i < len) {
@@ -428,13 +551,21 @@
           }
         }
 
-        // Preserve bare http(s) URLs verbatim
+        // Preserve bare http(s) URLs verbatim (strip trailing *+ when closing an open bold span)
         if ((ch === 'h' || ch === 'H') && /^https?:\/\//i.test(line.slice(i))) {
           var urlMatch = line
             .slice(i)
             .match(/^https?:\/\/[^\s<>"')\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/i);
           if (urlMatch) {
-            i += urlMatch[0].length;
+            var urlLen = urlMatch[0].length;
+            var hasAdjacentOpen =
+              current.length > 0 &&
+              current[current.length - 1].canOpen &&
+              current[current.length - 1].pos + 2 === i;
+            if (openCount > 0 || hasAdjacentOpen) {
+              urlLen = urlMatch[0].replace(/\*+$/, '').length;
+            }
+            i += urlLen;
             continue;
           }
         }
@@ -464,11 +595,12 @@
             segments.push(current);
           }
           current = [];
+          openCount = 0;
           i++;
           continue;
         }
 
-        // Collect standalone ** delimiter candidates (excluding ***+ and glob / boundaries)
+        // Collect standalone ** delimiter candidates (excluding ***+ and genuine glob patterns)
         if (ch === '*') {
           var starEnd = i;
           while (starEnd < len && line.charAt(starEnd) === '*') {
@@ -477,17 +609,30 @@
           if (starEnd - i === 2) {
             var prev = i > 0 ? line.charAt(i - 1) : '';
             var next = starEnd < len ? line.charAt(starEnd) : '';
-            if (prev !== '/' && next !== '/') {
-              var canOpen = next !== '' && !/\s/.test(next);
-              var canClose = prev !== '' && !/\s/.test(prev);
-              if (canOpen || canClose) {
-                current.push({
-                  pos: i,
-                  prev: prev,
-                  next: next,
-                  canOpen: canOpen,
-                  canClose: canClose
-                });
+            var flanking = computeStrongFlanking(prev, next);
+            var canOpen = flanking.canOpen;
+            var canClose = flanking.canClose;
+            if (
+              (canOpen || canClose) &&
+              !isGlobStarRun(line, i, prev, next, canClose, openCount, isTableRow)
+            ) {
+              current.push({
+                pos: i,
+                prev: prev,
+                next: next,
+                canOpen: canOpen,
+                canClose: canClose
+              });
+              if (canOpen && !canClose) {
+                openCount++;
+              } else if (!canOpen && canClose) {
+                if (openCount > 0) {
+                  openCount--;
+                }
+              } else if (openCount > 0) {
+                openCount--;
+              } else {
+                openCount++;
               }
             }
           }
