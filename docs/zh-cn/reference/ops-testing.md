@@ -286,10 +286,10 @@ done
 ```
 
 > [!TIP]
-> 独立 `GOWORK=off` 校验、`./scripts/verify_release_tags.sh` 以及完整 `//go:build integration` 集成测试矩阵见 [模块与接口速查](../recipes.md)。
+> 独立 `GOWORK=off` 校验、`./scripts/verify_release_tags.sh` 以及完整 `//go:build integration` 集成测试矩阵见 [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md)。
 
 ## 下一步
 
-- [模块与接口速查](../recipes.md) — 完整 8 模块索引、预定义错误与集成测试套件
-- [架构设计 v5](../architecture.md) — 六大系统不变量与 AST 架构守卫规则
-- [常见问题](faq.md) — 常见线上排查思路与本地文档预览指南
+- [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md) — 完整 8 模块索引、预定义错误与集成测试套件
+- [架构设计 v5](/zh-cn/reference/architecture.md) — 六大系统不变量与 AST 架构守卫规则
+- [常见问题](/zh-cn/guide/faq.md) — 常见线上排查思路与本地文档预览指南

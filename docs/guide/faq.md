@@ -1,6 +1,6 @@
 # FAQ & Troubleshooting
 
-**Reference:** [Modules & SPI Reference](../recipes.md) · [Architecture v5](../architecture.md)
+**Reference:** [Modules, SPI & Errors](/reference/modules-spi.md) · [Architecture v5](/reference/architecture.md)
 
 Quick answers to the most common design questions and runtime errors in Anansi Spider.
 
@@ -81,5 +81,5 @@ To publish on GitHub Pages with **zero GitHub Actions**:
 ## Next Steps
 
 - [Quickstart](quickstart.md) — Get your first `AirSpider` running in under two minutes
-- [Modules & SPI Reference](../recipes.md) — Full sentinel error disposition table and workspace test commands
-- [Ops, CLI & Testing](ops-testing.md) — Debug DLQs, checkpoints, and VCR cassettes with `cmd/anansi`
+- [Modules, SPI & Errors](/reference/modules-spi.md) — Full sentinel error disposition table and workspace test commands
+- [Ops, CLI & Testing](/reference/ops-testing.md) — Debug DLQs, checkpoints, and VCR cassettes with `cmd/anansi`

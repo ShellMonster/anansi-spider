@@ -12,7 +12,7 @@
   </p>
   <div class="anansi-hero-actions">
     <a class="anansi-btn anansi-btn-primary" href="#/guide/quickstart">Get Started &rarr;</a>
-    <a class="anansi-btn anansi-btn-secondary" href="#/architecture">Architecture v5</a>
+    <a class="anansi-btn anansi-btn-secondary" href="#/reference/architecture">Architecture v5</a>
   </div>
 </div>
 
@@ -50,7 +50,7 @@
     <div class="anansi-card-title">Quickstart</div>
     <div class="anansi-card-desc">Install Go 1.27+, build your first <code>AirSpider</code>, emit typed items, and run self-contained examples.</div>
   </a>
-  <a class="anansi-card" href="#/guide/spiders">
+  <a class="anansi-card" href="#/reference/execution-modes">
     <div class="anansi-card-top">
       <span class="anansi-card-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
@@ -94,10 +94,10 @@ Choose the lightest mode that fits your workload and upgrade without rewriting h
 
 | Mode | Entry Point | State Backend | Best For |
 | :--- | :--- | :--- | :--- |
-| **AirSpider** | `anansi.NewAirSpider` | In-memory (+ optional `WithCheckpointDir`) | Single-node crawls, prototypes, fast local jobs |
-| **Distributed Engine** | `anansi.NewEngine` | `ext/redis` or `ext/sql` (`Frontier`, `CooldownStore`) + `BloomFilter`, `RateLimiter`, `ProxyPool`, `AccountPool` | Multi-worker horizontal crawling with shared pacing, cooldowns & dedup |
-| **TaskCoordinator** | `anansi.NewTaskCoordinator` | `ext/sql` (`PostgresTaskStore` / `MySQLTaskStore`) + `Frontier` | Durable seed task queues with `lease_until` crash recovery & 1:N fan-out tracking |
-| **BatchCoordinator** | `anansi.NewBatchCoordinator` | `TaskStore` + `BatchStore` + `DistributedLock` | Scheduled recurring crawl cycles with `batch_version` fencing & ETA progress |
+| [**AirSpider**](guide/air-spider.md) | `anansi.NewAirSpider` | In-memory (+ optional `WithCheckpointDir`) | Single-node crawls, prototypes, fast local jobs |
+| [**Distributed Engine**](guide/distributed-spider.md) | `anansi.NewEngine` | `ext/redis` or `ext/sql` (`Frontier`, `CooldownStore`) + `BloomFilter`, `RateLimiter`, `ProxyPool`, `AccountPool` | Multi-worker horizontal crawling with shared pacing, cooldowns & dedup |
+| [**TaskCoordinator**](guide/task-spider.md) | `anansi.NewTaskCoordinator` | `ext/sql` (`PostgresTaskStore` / `MySQLTaskStore`) + `Frontier` | Durable seed task queues with `lease_until` crash recovery & 1:N fan-out tracking |
+| [**BatchCoordinator**](guide/batch-spider.md) | `anansi.NewBatchCoordinator` | `TaskStore` + `BatchStore` + `DistributedLock` | Scheduled recurring crawl cycles with `batch_version` fencing & ETA progress |
 
 Need browser-grade outbound HTTP without a spider or frontier? Use the standalone [`anansi.Client`](guide/client.md).
 
@@ -119,9 +119,9 @@ Large-scale local E2E crawl (**`10,001`** unique pages, **`300k`** links, **`16`
 ## Start Reading
 
 1. [Quickstart](guide/quickstart.md) — Install Go 1.27+, build your first `AirSpider`, and run the built-in examples.
-2. [Spiders & Modes](guide/spiders.md) — Compare single-node, distributed Redis, and SQL Control Plane topologies.
-3. [Modules & SPI Reference](recipes.md) — All 8 modules, SPI backend matrix, sentinel errors, and workspace commands.
-4. [Architecture v5](architecture.md) — Data flow diagrams, Redis key/Lua layouts, ADRs, and the Six System Invariants.
+2. [AirSpider Tutorial](guide/air-spider.md) & [Execution Modes](/reference/execution-modes.md) — Step-by-step spider guides from single-node to Redis & SQL Control Plane topologies.
+3. [Modules, SPI & Errors](/reference/modules-spi.md) — All 8 modules, SPI backend matrix, sentinel errors, and workspace commands.
+4. [Architecture v5](/reference/architecture.md) — Data flow diagrams, Redis key/Lua layouts, ADRs, and the Six System Invariants.
 
 ## Local Docs Preview & GitHub Pages
 

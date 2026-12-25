@@ -288,4 +288,4 @@ func savePDFStream(ctx context.Context, resp *anansi.Response) (anansi.BlobMeta,
 
 - [去重与断点续爬](dedup-checkpoint.md) — Ack 后去重、本地断点续爬与抓取预算
 - [页面解析与提取](selector-parsing.md) — 多字符集 CSS/XPath、JSON-LD、Markdown 与 XML 订阅源
-- [模块与接口速查](../recipes.md) — 完整内置后端矩阵与集成测试命令
+- [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md) — 完整内置后端矩阵与集成测试命令

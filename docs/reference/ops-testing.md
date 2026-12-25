@@ -286,10 +286,10 @@ done
 ```
 
 > [!TIP]
-> For standalone `GOWORK=off` checks, `./scripts/verify_release_tags.sh`, and the full `//go:build integration` command matrix, see [Modules & SPI Reference](../recipes.md).
+> For standalone `GOWORK=off` checks, `./scripts/verify_release_tags.sh`, and the full `//go:build integration` command matrix, see [Modules, SPI & Errors](/reference/modules-spi.md).
 
 ## Next Steps
 
-- [Modules & SPI Reference](../recipes.md) — Complete 8-module catalog, sentinel errors, and integration suites
-- [Architecture v5](../architecture.md) — Six System Invariants and AST architecture guard rules
-- [FAQ & Troubleshooting](faq.md) — Common runtime errors and local preview setup
+- [Modules, SPI & Errors](/reference/modules-spi.md) — Complete 8-module catalog, sentinel errors, and integration suites
+- [Architecture v5](/reference/architecture.md) — Six System Invariants and AST architecture guard rules
+- [FAQ & Troubleshooting](/guide/faq.md) — Common runtime errors and local preview setup

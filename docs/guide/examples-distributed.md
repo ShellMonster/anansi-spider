@@ -272,5 +272,5 @@ func buildBatchControlPlane(
 ## Next Steps
 
 - [Dedup & Checkpoints](dedup-checkpoint.md) — BloomAuto vs Native Lua, ExpireFilter, and atomic checkpoint format
-- [Spiders & Modes](spiders.md) — Full `AirSpider`, distributed `Engine`, and Control Plane lifecycle reference
-- [Ops, CLI & Testing](ops-testing.md) — Live Pause/Resume, `/metrics` Admin HTTP, DLQ CLI replay, and `synctest`
+- [Distributed Engine](distributed-spider.md) & [Batch Spider](batch-spider.md) — Step-by-step distributed `Engine` and Control Plane tutorials
+- [Ops, CLI & Testing](/reference/ops-testing.md) — Live Pause/Resume, `/metrics` Admin HTTP, DLQ CLI replay, and `synctest`

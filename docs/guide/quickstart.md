@@ -38,7 +38,7 @@ go get github.com/ShellMonster/anansi-spider/ext/js
 ```
 
 > [!NOTE]
-> Every `ext/*` module is versioned independently in lockstep with root (e.g. `v0.1.0` & `ext/<name>/v0.1.0`). See [Modules & SPI Reference](../recipes.md) for the full module matrix.
+> Every `ext/*` module is versioned independently in lockstep with root (e.g. `v0.1.0` & `ext/<name>/v0.1.0`). See [Modules, SPI & Errors](/reference/modules-spi.md) for the full module matrix.
 
 ## Minimal `AirSpider` Example
 
@@ -248,5 +248,5 @@ go run ./examples/control_plane_pipeline
 ## Next Steps
 
 - [Examples & Cookbook](examples.md) — All 12 runnable core & extension demos plus a single-file starter
-- [Spiders & Modes](spiders.md) — Scale from `AirSpider` to distributed Redis `Engine` & SQL Coordinators
+- [AirSpider (Single-Node)](air-spider.md) & [Distributed Engine](distributed-spider.md) — Step-by-step tutorials from `AirSpider` to distributed Redis `Engine` & SQL Coordinators
 - [Requests & Routing](request-response.md) — Master typed `MetaKey[T]`, `BodyStream`, `Scope`, and error hooks

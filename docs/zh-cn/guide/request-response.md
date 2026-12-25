@@ -396,4 +396,4 @@ func (h HookHandlers) OnException(
 
 - [独立 HTTP 客户端](client.md) — 在爬虫调度循环之外复用下载器与中间件栈
 - [去重与断点续爬](dedup-checkpoint.md) — 配置 Ack 后去重、磁盘断点续爬与抓取预算
-- [模块与接口速查](../recipes.md) — 查看全部预定义错误在 `Engine` 与 `Client` 中的处置策略
+- [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md) — 查看全部预定义错误在 `Engine` 与 `Client` 中的处置策略

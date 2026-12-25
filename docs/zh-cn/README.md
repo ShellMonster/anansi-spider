@@ -12,7 +12,7 @@
   </p>
   <div class="anansi-hero-actions">
     <a class="anansi-btn anansi-btn-primary" href="#/zh-cn/guide/quickstart">快速上手 &rarr;</a>
-    <a class="anansi-btn anansi-btn-secondary" href="#/zh-cn/architecture">架构设计 v5</a>
+    <a class="anansi-btn anansi-btn-secondary" href="#/zh-cn/reference/architecture">架构设计 v5</a>
   </div>
 </div>
 
@@ -50,7 +50,7 @@
     <div class="anansi-card-title">快速上手</div>
     <div class="anansi-card-desc">安装 Go 1.27+，编写你的第一个 <code>AirSpider</code>，产出强类型数据并跑通内置自包含示例。</div>
   </a>
-  <a class="anansi-card" href="#/zh-cn/guide/spiders">
+  <a class="anansi-card" href="#/zh-cn/reference/execution-modes">
     <div class="anansi-card-top">
       <span class="anansi-card-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
@@ -94,10 +94,10 @@
 
 | 模式 | 入口 | 状态后端 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| **AirSpider** | `anansi.NewAirSpider` | 纯内存（可选 `WithCheckpointDir` 开启本地断点续爬） | 单机抓取、快速验证、轻量本地任务 |
-| **分布式 Engine** | `anansi.NewEngine` | `ext/redis` 或 `ext/sql`（`Frontier`、`CooldownStore`）+ `BloomFilter`、`RateLimiter`、`ProxyPool`、`AccountPool` | 多节点水平扩展抓取，共享限速、域名冷却与去重 |
-| **TaskCoordinator** | `anansi.NewTaskCoordinator` | `ext/sql`（`PostgresTaskStore` / `MySQLTaskStore`）+ `Frontier` | 持久化种子任务队列，支持 `lease_until` 宕机自动回收与 1:N 子请求追踪 |
-| **BatchCoordinator** | `anansi.NewBatchCoordinator` | `TaskStore` + `BatchStore` + `DistributedLock` | 周期性批次调度，支持 `batch_version` 版本防冲突推进与 ETA 进度统计 |
+| [**AirSpider**](guide/air-spider.md) | `anansi.NewAirSpider` | 纯内存（可选 `WithCheckpointDir` 开启本地断点续爬） | 单机抓取、快速验证、轻量本地任务 |
+| [**分布式 Engine**](guide/distributed-spider.md) | `anansi.NewEngine` | `ext/redis` 或 `ext/sql`（`Frontier`、`CooldownStore`）+ `BloomFilter`、`RateLimiter`、`ProxyPool`、`AccountPool` | 多节点水平扩展抓取，共享限速、域名冷却与去重 |
+| [**TaskCoordinator**](guide/task-spider.md) | `anansi.NewTaskCoordinator` | `ext/sql`（`PostgresTaskStore` / `MySQLTaskStore`）+ `Frontier` | 持久化种子任务队列，支持 `lease_until` 宕机自动回收与 1:N 子请求追踪 |
+| [**BatchCoordinator**](guide/batch-spider.md) | `anansi.NewBatchCoordinator` | `TaskStore` + `BatchStore` + `DistributedLock` | 周期性批次调度，支持 `batch_version` 版本防冲突推进与 ETA 进度统计 |
 
 如果只需具备浏览器指纹与反爬能力的独立 HTTP 客户端，而不需要爬虫调度循环或队列，可直接使用 [`anansi.Client`](guide/client.md)。
 
@@ -119,9 +119,9 @@
 ## 开始阅读
 
 1. [快速上手](guide/quickstart.md) — 安装 Go 1.27+，写出第一个 `AirSpider` 并运行内置自包含示例。
-2. [爬虫与运行模式](guide/spiders.md) — 对比单机、分布式 Redis 与 SQL 控制面部署拓扑。
-3. [模块与接口速查](recipes.md) — 全部 8 个模块、内置后端矩阵、预定义错误与工作区命令速查。
-4. [架构设计 v5](architecture.md) — 端到端数据流、Redis 键与 Lua 脚本设计、架构决策与六大系统不变量。
+2. [轻量爬虫 AirSpider](guide/air-spider.md) 与 [运行模式与拓扑选型](/zh-cn/reference/execution-modes.md) — 从单机爬虫到 Redis 与 SQL 控制面集群的专题教程与选型矩阵。
+3. [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md) — 全部 8 个模块、内置后端矩阵、预定义错误与工作区命令速查。
+4. [架构设计 v5](/zh-cn/reference/architecture.md) — 端到端数据流、Redis 键与 Lua 脚本设计、架构决策与六大系统不变量。
 
 ## 本地预览与 GitHub Pages 部署
 

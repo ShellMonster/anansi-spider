@@ -224,13 +224,13 @@ func inspectBrowserHeaderHelpers() {
 | `BuiltinUserAgents`, `ProfilePicker` | Curated browser User-Agent sets and coherent browser profile rotation | [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) |
 | `ChromeHeaderOrder`, `FirefoxHeaderOrder`, `SafariHeaderOrder` | Defensive clones of canonical browser HTTP/2 wire header orders (SSOT for root & `ext/tls`) | [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) |
 | `ParseAcceptLanguageTags` | Strict RFC 9110 `Accept-Language` BCP-47 tag extractor | [JS & Headless Browser](browser-rod.md) |
-| `RedactURL` | Redact URL userinfo credentials (`user:pass@` -> `REDACTED:REDACTED@`) before logging | [Ops, CLI & Testing](ops-testing.md) |
+| `RedactURL` | Redact URL userinfo credentials (`user:pass@` -> `REDACTED:REDACTED@`) before logging | [Ops, CLI & Testing](/reference/ops-testing.md) |
 | `ExponentialBackoff`, `SleepContext`, `WorkHoursWait` | Overflow-safe backoff, cancellable sleeps, and account work-hour waits | [Rate Limits & Egress](rate-limit-egress.md) |
-| `Notifier` (`Webhook*`, `Feishu*`, `DingTalk*`, `WeCom*`, `RateLimited*`) | Alert delivery and rate-limited health notifications | [Ops, CLI & Testing](ops-testing.md) |
+| `Notifier` (`Webhook*`, `Feishu*`, `DingTalk*`, `WeCom*`, `RateLimited*`) | Alert delivery and rate-limited health notifications | [Ops, CLI & Testing](/reference/ops-testing.md) |
 | `FSBlobStore` (`NewFSBlobStore`) | O(1)-RAM content-addressed streaming blob storage on disk | [Pipelines, Delta & Blobs](pipelines-storage.md) |
 
 ## Next Steps
 
 - [Selectors & Feeds](selector-parsing.md) — Multi-charset HTML parsing, JSON-LD, and LLM-ready Markdown
-- [Ops, CLI & Testing](ops-testing.md) — Live monitoring, `cmd/anansi` replay, and offline VCR testing
-- [Modules & SPI Reference](../recipes.md) — Complete 8-module catalog and sentinel error reference
+- [Ops, CLI & Testing](/reference/ops-testing.md) — Live monitoring, `cmd/anansi` replay, and offline VCR testing
+- [Modules, SPI & Errors](/reference/modules-spi.md) — Complete 8-module catalog and sentinel error reference

@@ -165,7 +165,6 @@
 
 html {
   font-size: 16px;
-  scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
 }
 
@@ -242,8 +241,9 @@ img {
   justify-content: flex-end;
   padding: 0 20px;
   background: var(--bg-glass);
-  backdrop-filter: saturate(180%) blur(12px);
-  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  backdrop-filter: saturate(180%) blur(8px);
+  -webkit-backdrop-filter: saturate(180%) blur(8px);
+  transform: translateZ(0);
   border-bottom: 1px solid var(--border-color);
   transition: left 0.25s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease;
 }
@@ -402,6 +402,7 @@ body > .app-nav,
   color: var(--accent);
   background: var(--accent-soft);
   font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .app-nav p {
@@ -430,6 +431,7 @@ body > .app-nav,
   overflow-x: hidden;
   padding: 0 0 4.5rem;
   z-index: 45;
+  contain: layout style;
   transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease;
 }
 
@@ -978,6 +980,7 @@ body.close .content {
   overflow-x: hidden;
   z-index: 30;
   padding-bottom: 1rem;
+  contain: layout style;
 }
 
 .anansi-toc-title {
@@ -1463,6 +1466,7 @@ body.close .content {
   background-color: var(--bg-code);
   box-shadow: var(--shadow-xs);
   overflow: hidden;
+  contain: layout style;
 }
 
 .anansi-code-header {
@@ -1646,6 +1650,7 @@ body.close .content {
   border-radius: 10px;
   background: var(--bg-card);
   box-shadow: var(--shadow-xs);
+  contain: layout style;
   transition: box-shadow 0.16s ease;
 }
 
@@ -1852,6 +1857,7 @@ body.close .content {
   box-shadow: var(--shadow-sm);
   text-align: center;
   overflow-x: auto;
+  contain: layout style;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 

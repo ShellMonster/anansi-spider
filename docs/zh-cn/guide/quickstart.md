@@ -38,7 +38,7 @@ go get github.com/ShellMonster/anansi-spider/ext/js
 ```
 
 > [!NOTE]
-> 所有 `ext/*` 子模块均与根模块保持统一版本发布（如 `v0.1.0` 与 `ext/<name>/v0.1.0`）。完整模块能力矩阵见 [模块与接口速查](../recipes.md)。
+> 所有 `ext/*` 子模块均与根模块保持统一版本发布（如 `v0.1.0` 与 `ext/<name>/v0.1.0`）。完整模块能力矩阵见 [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md)。
 
 ## 最小 `AirSpider` 示例
 
@@ -248,5 +248,5 @@ go run ./examples/control_plane_pipeline
 ## 下一步
 
 - [实战示例](examples.md) — 浏览全部 12 个可运行示例与单文件自包含模板
-- [爬虫与运行模式](spiders.md) — 从 `AirSpider` 平滑扩展至分布式 Redis `Engine` 与 SQL 协调器
+- [轻量爬虫 AirSpider](air-spider.md) 与 [分布式爬虫 Engine](distributed-spider.md) — 从 `AirSpider` 平滑扩展至分布式 Redis `Engine` 与 SQL 协调器的专题教程
 - [请求、表单与路由](request-response.md) — 掌握强类型 `MetaKey[T]`、`BodyStream`、`Scope` 与错误钩子

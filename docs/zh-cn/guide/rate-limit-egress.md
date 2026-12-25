@@ -159,4 +159,4 @@ func buildMemoryAccountPool() *anansi.MemoryAccountPool {
 
 - [反爬、会话与 TLS 指纹](anti-bot-sessions.md) — 将软封禁反馈联动至 AIMD 降速、`SessionPool` 与分布式 `CooldownStore`
 - [数据入库与文件下载](pipelines-storage.md) — 配置 PostgreSQL/MySQL 关系型队列与冷却存储
-- [架构设计 v5](../architecture.md) — 查阅 ADR-03、ADR-04 与 Redis Lua 限速设计
+- [架构设计 v5](/zh-cn/reference/architecture.md) — 查阅 ADR-03、ADR-04 与 Redis Lua 限速设计

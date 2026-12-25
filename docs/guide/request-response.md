@@ -396,4 +396,4 @@ func (h HookHandlers) OnException(
 
 - [Standalone Client](client.md) — Reuse the middleware & downloader stack outside a spider
 - [Dedup & Checkpoints](dedup-checkpoint.md) — Configure Post-Ack filters, checkpoints, and depth/crawl budgets
-- [Modules & SPI Reference](../recipes.md) — Full sentinel error disposition table across `Engine` & `Client`
+- [Modules, SPI & Errors](/reference/modules-spi.md) — Full sentinel error disposition table across `Engine` & `Client`

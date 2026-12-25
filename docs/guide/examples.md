@@ -1,6 +1,6 @@
 # Practical Examples Overview
 
-**Modules:** `anansi`, `examples/*` (zero-dep) & `examples/ext/*` · **Reference:** [Modules & SPI Reference](../recipes.md)
+**Modules:** `anansi`, `examples/*` (zero-dep) & `examples/ext/*` · **Reference:** [Modules, SPI & Errors](/reference/modules-spi.md)
 
 Anansi Spider ships both **copy-paste scenario cookbooks** and **12 runnable examples** covering single-node `AirSpider`, standalone `anansi.Client`, SQL/Mongo/file storage pipelines, anti-bot TLS/JS/browser automation, and multi-node distributed clusters.
 
@@ -54,8 +54,8 @@ Extension demos live in a standalone module (`examples/ext/go.mod`, outside root
 | Soft-block detection, sessions, proxies, accounts, TLS fingerprints | `standalone_client`, `softblock_ops`, `tls_fingerprint` | [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) · [Rate Limits & Proxies](rate-limit-egress.md) |
 | Pure-Go JS sandbox & headless Chromium SPA rendering | `rod_spa` | [JS Sandbox & Browser](browser-rod.md) |
 | CSS/XPath/JSON-LD/Markdown, Sitemaps, incremental `DeltaPipeline` | `delta_sitemap`, `selector_markdown` | [Selectors & Parsing](selector-parsing.md) · [Pipelines & File Blobs](pipelines-storage.md) |
-| Distributed Redis clusters, SQL/Mongo pipelines, Control Plane | `control_plane_pipeline`, `distributed_redis`, `sql_mongo_pipelines` | [Spiders & Modes](spiders.md) · [Modules & SPI Reference](../recipes.md) |
-| Pause/Resume, `/metrics` Admin HTTP, VCR unit tests, CLI replay | `softblock_ops` | [Ops, CLI & Testing](ops-testing.md) |
+| Distributed Redis clusters, SQL/Mongo pipelines, Control Plane | `control_plane_pipeline`, `distributed_redis`, `sql_mongo_pipelines` | [Distributed Engine](distributed-spider.md) · [Execution Modes](/reference/execution-modes.md) · [Modules, SPI & Errors](/reference/modules-spi.md) |
+| Pause/Resume, `/metrics` Admin HTTP, VCR unit tests, CLI replay | `softblock_ops` | [Ops, CLI & Testing](/reference/ops-testing.md) |
 
 ## Copy-Paste Starter (`main.go`)
 

@@ -272,5 +272,5 @@ func buildBatchControlPlane(
 ## 下一步
 
 - [去重与断点续爬](dedup-checkpoint.md) — 了解 BloomAuto 与 Native Lua 双模、ExpireFilter 与检查点原子落盘
-- [爬虫与运行模式](spiders.md) — 完整了解 `AirSpider`、分布式 `Engine` 与控制面生命周期
-- [运维、CLI 与测试](ops-testing.md) — 在线暂停/恢复、`/metrics` 运维接口、死信队列重放与 `synctest`
+- [分布式爬虫 Engine](distributed-spider.md) 与 [批次爬虫 BatchCoordinator](batch-spider.md) — 分布式 `Engine` 与控制面专题教程
+- [运维、CLI 与混沌测试](/zh-cn/reference/ops-testing.md) — 在线暂停/恢复、`/metrics` 运维接口、死信队列重放与 `synctest`

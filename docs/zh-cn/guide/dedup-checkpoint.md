@@ -241,4 +241,4 @@ func buildSpiderWithOptInRobots(spider anansi.Spider, pipe anansi.Pipeline) (*an
 
 - [数据入库与文件下载](pipelines-storage.md) — 搭配幂等 SQL/Mongo Upsert 与 `DeltaPipeline`
 - [限速与代理池](rate-limit-egress.md) — 配置 GCRA 限速、代理池与登录态账号租约
-- [运维、CLI 与测试](ops-testing.md) — 使用 `cmd/anansi inspect` 检查断点文件并验证离线续爬
+- [运维、CLI 与混沌测试](/zh-cn/reference/ops-testing.md) — 使用 `cmd/anansi inspect` 检查断点文件并验证离线续爬

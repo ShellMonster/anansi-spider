@@ -202,12 +202,12 @@ stateDiagram-v2
 
 ## 8. Deep-Dive Guides
 
-- [Spiders & Modes](guide/spiders.md) — Spider modes, lifecycle hooks, `Pause`/`Resume`, and Control Plane coordinators.
+- [Execution Modes & Topology](reference/execution-modes.md) — Spider modes, lifecycle hooks, `Pause`/`Resume`, and Control Plane coordinators.
 - [Rate Limits & Egress](guide/rate-limit-egress.md) — `RateRule`, `EgressPlanner`, `ProxyPool`, `AccountPool`, and `HostBreaker`.
 - [Dedup & Checkpoints](guide/dedup-checkpoint.md) — Active vs. historical dedup, `BloomAuto`, disk checkpoints, depth, robots, and `CrawlBudget`.
 - [Anti-Bot, Sessions & TLS](guide/anti-bot-sessions.md) — `*SoftBlockError`, `SessionPool`, `IdentityMiddleware`, `SafeDialer`, and `ext/tls`.
 - [JS & Headless Browser](guide/browser-rod.md) — 3-tier JS stack (`ext/js` `sobek` sandbox, `WithLightweightCDP`, stealth Chromium `RenderDownloader`, `RenderSpec`, XHR, `StorageState`, `ssrfGuardProxy`).
 - [Selectors & Feeds](guide/selector-parsing.md) — `ext/selector` CSS/XPath/JSON/Regex, `JSONLD`, `MetaMap`, `Markdown`, Sitemap/RSS/Atom.
 - [Pipelines, Delta & Blobs](guide/pipelines-storage.md) — `ext/sql`, `ext/mongo`, `StreamPipeline`, `DeltaPipeline`, CSV/JSONL rotation, `BlobStore`.
-- [Ops, CLI & Testing](guide/ops-testing.md) — `NewAdminHandler`, latency histograms, `cmd/anansi`, `testkit` VCR, `e2e/`, and `benchmarks/soak`.
+- [Ops, CLI & Testing](reference/ops-testing.md) — `NewAdminHandler`, latency histograms, `cmd/anansi`, `testkit` VCR, `e2e/`, and `benchmarks/soak`.
 - [Modules & SPI Reference](recipes.md) — All 8 modules, SPI backend matrix, sentinel errors, and workspace commands.

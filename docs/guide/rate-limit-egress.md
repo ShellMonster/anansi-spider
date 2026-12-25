@@ -159,4 +159,4 @@ Attach `anansi.BreakerMiddleware(breaker)` to trip exponential host cooldowns (`
 
 - [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) — Feed `SoftBlockError` signals into AIMD backoff, `SessionPool`, and distributed `CooldownStore`
 - [Pipelines, Delta & Blobs](pipelines-storage.md) — Wire PostgreSQL/MySQL relational frontiers & cooldown stores
-- [Architecture v5](../architecture.md) — Review ADR-03, ADR-04, and Redis Lua rate-limit layouts
+- [Architecture v5](/reference/architecture.md) — Review ADR-03, ADR-04, and Redis Lua rate-limit layouts
