@@ -1467,8 +1467,6 @@ body.close .content {
   box-shadow: var(--shadow-xs);
   overflow: hidden;
   contain: layout style;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 180px;
 }
 
 .anansi-code-header {
@@ -1859,8 +1857,7 @@ body.close .content {
   box-shadow: var(--shadow-sm);
   text-align: center;
   overflow-x: auto;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 180px;
+  contain: layout style;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 

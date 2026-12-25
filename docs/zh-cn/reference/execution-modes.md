@@ -2,14 +2,14 @@
 
 **模块：** `anansi`、`ext/redis`、`ext/sql` · **GoDoc：** [pkg.go.dev/anansi](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
-无论从单机脚本起步，还是演进到多节点控制面/数据面集群，Anansi Spider 的 `Spider` 业务实现（`Name`、`Seed`、`Register`）始终保持完全一致，无需重写任何解析逻辑（ADR-09）。
+无论从单机脚本起步，还是演进到多节点控制面/数据面集群，Anansi Spider 的 `Spider` 解析逻辑（`Name`、`Register`）在四种运行拓扑下始终保持完全一致，无需重写任何解析代码（ADR-09）；仅在接入 `TaskCoordinator` 或 `BatchCoordinator` 时将 `Seed` 留空（返回 `nil`），改由协调器从 `TaskStore` 持续泵入种子任务。
 
 ## 运行模式选型矩阵
 
 | 模式 | 入口函数 | 状态与扩展 | 故障恢复与进度 | 专题使用教程 |
 | :--- | :--- | :--- | :--- | :--- |
 | **`AirSpider`** | `anansi.NewAirSpider(s, opts...)` | 单进程运行；纯内存 `Frontier` 与 `Filter` | 可选 `WithCheckpointDir` 磁盘续爬；`RuntimeStats` | [轻量爬虫 AirSpider](/zh-cn/guide/air-spider.md) |
-| **分布式 `Engine`** | `anansi.NewEngine(opts...)` | 多 Worker 集群；`ext/redis` 或 `ext/sql` `Frontier` + `BloomFilter` + `RateLimiter` | 租约令牌防冲突 + 超时自动回收；`RuntimeStats` + `/metrics` | [分布式爬虫 Engine](/zh-cn/guide/distributed-spider.md) |
+| **分布式 `Engine`** | `anansi.NewEngine(opts...)` | 多 Worker 集群；`ext/redis`（`Frontier`、`BloomFilter`、`RateLimiter`）或 `ext/sql`（`Frontier`、`CooldownStore`） | 租约令牌防冲突 + 超时自动回收；`RuntimeStats` + `/metrics` | [分布式爬虫 Engine](/zh-cn/guide/distributed-spider.md) |
 | **`TaskCoordinator`** | `anansi.NewTaskCoordinator(...)` + `Engine` | 多 Worker + 选主锁；持久化 SQL `TaskStore` | `lease_until` + `ReclaimExpired` + 1:N `TaskChildTracker` | [任务爬虫 TaskCoordinator](/zh-cn/guide/task-spider.md) |
 | **`BatchCoordinator`** | `anansi.NewBatchCoordinator(...)` + `Engine` | `TaskCoordinator` + SQL `BatchStore` + 选主锁 | `batch_version` CAS 版本防冲突；`BatchProgress`（吞吐与 `ETA`） | [批次爬虫 BatchCoordinator](/zh-cn/guide/batch-spider.md) |
 
@@ -49,11 +49,11 @@ flowchart LR
 
 - **严格职责边界**：数据面 `Engine` 节点从不直接查询 `TaskStore` 或 `BatchStore`，只负责从 `Frontier` 消费租约、执行 `Spider` 回调、刷新列式 `ItemBatch`，并通过 `anansi.WithEventListener(coord)` 回传 `TaskEvent`（`TaskCommitted` / `TaskDeadLettered`）。
 - **单主控制循环**：`TaskCoordinator` 与 `BatchCoordinator` 共享同一把 `DistributedLock` 租约（每 `LockTTL / 3` 自动续约），统一执行 `PumpOnce`、`ExtendClaimed`、`ReclaimExpired` 与 `SyncAndMaybeAdvance`，杜绝脑裂。
-- **零 Redis 轻量化部署**：仅依赖 MySQL 或 PostgreSQL 即可搭建完整的多机控制面 + 数据面集群（`ext/sql` 提供 `MySQLFrontier`/`PostgresFrontier`、`TaskStore`、`BatchStore`、`CooldownStore`，MySQL 侧还提供 `NewMySQLDistributedLock`）。
+- **零 Redis 轻量化部署**：仅依赖 MySQL 或 PostgreSQL 即可搭建完整的多机控制面 + 数据面集群（`ext/sql` 提供 `MySQLFrontier`/`PostgresFrontier`、`TaskStore`、`BatchStore` 与 `CooldownStore`）。内置的 SQL `DistributedLock`（`NewMySQLDistributedLock`）仅适用于 MySQL；纯 PostgreSQL 集群请以单主模式运行协调器（`lock = nil`），或提供自定义的 `anansi.DistributedLock` 实现（例如基于 `pg_advisory_lock`）。
 
 ## 平滑升级：业务代码不变，仅切换装配
 
-由于 `Spider` 只声明**抓什么**（`Seed`）与**怎么解析**（`Register`），从本地单机切换到分布式集群只需调整 `main()` 装配逻辑：
+由于 `Spider` 将解析路由（`Register`）与基础设施装配彻底解耦，从本地单机切换到分布式或协调器驱动集群时所有解析处理函数均无需改动（接入 `TaskCoordinator` / `BatchCoordinator` 时将 `Seed` 留空返回 `nil`，改由协调器从 `TaskStore` 泵入任务），仅需调整 `main()` 装配逻辑：
 
 ```go
 package main

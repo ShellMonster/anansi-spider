@@ -135,7 +135,7 @@ import (
 )
 
 type HookedSpider struct {
-	anansi.Spider
+	QuoteSpider
 }
 
 func (HookedSpider) OnStart(_ context.Context) error { return nil }

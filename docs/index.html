@@ -116,6 +116,8 @@
     var anansiMermaidObserver = null;
 
     var ANANSI_LEGACY_ROUTE_MAP = {
+      '#/reference': '#/reference/architecture',
+      '#/zh-cn/reference': '#/zh-cn/reference/architecture',
       '#/architecture': '#/reference/architecture',
       '#/zh-cn/architecture': '#/zh-cn/reference/architecture',
       '#/recipes': '#/reference/modules-spi',
@@ -804,7 +806,7 @@
       return last;
     }
 
-    var ANANSI_CJK_CACHE_MAX = 48;
+    var ANANSI_CJK_CACHE_MAX = 96;
     var anansiCjkCache = new Map();
 
     function preprocessCJKStrong(markdown) {
@@ -922,6 +924,11 @@
       var len = line.length;
       while (i < len) {
         var ch = line.charAt(i);
+        if (ch === '\\' && i + 1 < len) {
+          out += line.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
         if (ch === '`') {
           var codeEnd = findCodeSpanEnd(line, i);
           if (codeEnd !== -1) {
@@ -929,6 +936,11 @@
             i = codeEnd;
             continue;
           }
+          while (i < len && line.charAt(i) === '`') {
+            out += '`';
+            i++;
+          }
+          continue;
         }
         if (ch === ']' && i + 1 < len && line.charAt(i + 1) === '(') {
           var destEnd = findLinkDestEnd(line, i + 1);
@@ -947,6 +959,8 @@
               rewritten = prefix + 'reference/architecture.md' + dest.slice('architecture.md'.length);
             } else if (/^recipes\.md(?:[#?].*)?$/i.test(dest)) {
               rewritten = prefix + 'reference/modules-spi.md' + dest.slice('recipes.md'.length);
+            } else if (/^README\.md(?:[#?].*)?$/i.test(dest)) {
+              rewritten = prefix + dest;
             }
             out += '](' + rewritten + ')';
             i = destEnd;
@@ -962,9 +976,9 @@
     function rewriteAliasedReferenceLinks(markdown) {
       var norm = normalizeRouteForMatch(window.location.hash || '#/');
       var prefix = null;
-      if (norm === '#/reference/architecture' || norm === '#/reference/modules-spi') {
+      if (norm === '#/reference' || norm === '#/reference/architecture' || norm === '#/reference/modules-spi') {
         prefix = '/';
-      } else if (norm === '#/zh-cn/reference/architecture' || norm === '#/zh-cn/reference/modules-spi') {
+      } else if (norm === '#/zh-cn/reference' || norm === '#/zh-cn/reference/architecture' || norm === '#/zh-cn/reference/modules-spi') {
         prefix = '/zh-cn/';
       }
       if (!prefix || !markdown || markdown.indexOf('](') === -1) {
@@ -974,8 +988,14 @@
       var inFence = false;
       var fenceChar = '';
       var fenceLen = 0;
+      var inPre = false;
+      var inIndentedCode = false;
+      var prevBlank = true;
+
       for (var idx = 0; idx < lines.length; idx++) {
         var line = lines[idx];
+
+        // Inside fenced code block: only a matching CommonMark closing fence exits.
         if (inFence) {
           var closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
           if (closeMatch && closeMatch[1].charAt(0) === fenceChar && closeMatch[1].length >= fenceLen) {
@@ -983,8 +1003,40 @@
             fenceChar = '';
             fenceLen = 0;
           }
+          prevBlank = false;
+          inIndentedCode = false;
           continue;
         }
+
+        // Inside raw multi-line <pre>...</pre> HTML block.
+        if (inPre) {
+          var closePreIdx = lastMatchIndex(line, /<\/pre>/gi);
+          if (closePreIdx !== -1) {
+            var reopenPreIdx = lastMatchIndex(line, /<pre(?:\s|>)/gi);
+            if (reopenPreIdx < closePreIdx) {
+              inPre = false;
+            }
+          }
+          prevBlank = false;
+          inIndentedCode = false;
+          continue;
+        }
+
+        // Blank lines arm 4-space/tab indented code detection for the next line.
+        if (/^\s*$/.test(line)) {
+          prevBlank = true;
+          continue;
+        }
+
+        // 4-space / tab indented code blocks (only after a blank line or continuing one).
+        if (/^(?: {4}|\t)/.test(line) && (prevBlank || inIndentedCode)) {
+          inIndentedCode = true;
+          prevBlank = false;
+          continue;
+        }
+        inIndentedCode = false;
+
+        // CommonMark opening fences: backtick fences forbid backticks in info string.
         var btOpen = line.match(/^ {0,3}(`{3,})[^`]*$/);
         var tildeOpen = btOpen ? null : line.match(/^ {0,3}(~{3,})/);
         if (btOpen || tildeOpen) {
@@ -992,8 +1044,23 @@
           inFence = true;
           fenceChar = m.charAt(0);
           fenceLen = m.length;
+          prevBlank = false;
           continue;
         }
+
+        // Raw HTML <pre>...</pre> blocks (single-line or multi-line).
+        var tagScanLine = stripInlineCodeForTagScan(line);
+        var openPreIdx = lastMatchIndex(tagScanLine, /<pre(?:\s|>)/gi);
+        if (openPreIdx !== -1) {
+          var sameLineClosePreIdx = lastMatchIndex(tagScanLine, /<\/pre>/gi);
+          if (sameLineClosePreIdx < openPreIdx) {
+            inPre = true;
+          }
+          prevBlank = false;
+          continue;
+        }
+
+        prevBlank = false;
         lines[idx] = rewriteReferenceLinksInLine(line, prefix);
       }
       return lines.join('\n');
@@ -1562,11 +1629,21 @@
       }
     }
 
+    function resetMermaidNode(el, src) {
+      el.removeAttribute('data-processed');
+      el.removeAttribute('data-mermaid-theme');
+      el.classList.remove('mermaid-interactive');
+      el.removeAttribute('role');
+      el.removeAttribute('tabindex');
+      el.textContent = src;
+    }
+
     function renderMermaidNodes(targets) {
       if (!targets || !targets.length) {
         return Promise.resolve();
       }
       anansiMermaidQueue = anansiMermaidQueue.then(function () {
+        var theme = getAnansiTheme();
         var liveTargets = [];
         for (var i = 0; i < targets.length; i++) {
           var el = targets[i];
@@ -1578,9 +1655,11 @@
             src = el.textContent || '';
             el.setAttribute('data-mermaid-src', src);
           }
-          if (el.getAttribute('data-processed') !== 'true') {
-            el.removeAttribute('data-processed');
-            el.textContent = src;
+          if (
+            el.getAttribute('data-processed') !== 'true' ||
+            el.getAttribute('data-mermaid-theme') !== theme
+          ) {
+            resetMermaidNode(el, src);
             liveTargets.push(el);
           }
         }
@@ -1594,8 +1673,14 @@
           if (!connected.length) {
             return;
           }
-          initMermaidForTheme(getAnansiTheme());
+          var renderTheme = getAnansiTheme();
+          initMermaidForTheme(renderTheme);
           return window.mermaid.run({ nodes: connected }).then(function () {
+            connected.forEach(function (el) {
+              if (el && el.isConnected && findDirectSVG(el)) {
+                el.setAttribute('data-mermaid-theme', renderTheme);
+              }
+            });
             enhanceMermaidNodes(connected);
             if (anansiLightbox && anansiLightbox.isOpen()) {
               anansiLightbox.refreshFromSource();
@@ -1614,6 +1699,7 @@
       if (!nodes.length) {
         return Promise.resolve();
       }
+      var theme = getAnansiTheme();
       var pending = [];
       nodes.forEach(function (el) {
         var src = el.getAttribute('data-mermaid-src');
@@ -1622,10 +1708,12 @@
           el.setAttribute('data-mermaid-src', src);
         }
         if (forceRerender) {
-          el.removeAttribute('data-processed');
-          el.textContent = src;
+          resetMermaidNode(el, src);
           pending.push(el);
-        } else if (el.getAttribute('data-processed') !== 'true') {
+        } else if (
+          el.getAttribute('data-processed') !== 'true' ||
+          el.getAttribute('data-mermaid-theme') !== theme
+        ) {
           pending.push(el);
         }
       });
@@ -2041,14 +2129,13 @@
         return chosen;
       }
 
-      var rafPending = false;
+      var rafId = 0;
       function syncScrollSpy() {
-        if (rafPending) {
+        if (rafId) {
           return;
         }
-        rafPending = true;
-        window.requestAnimationFrame(function () {
-          rafPending = false;
+        rafId = window.requestAnimationFrame(function () {
+          rafId = 0;
           setActive(computeActiveHeadingId());
         });
       }
@@ -2073,6 +2160,10 @@
       syncScrollSpy();
 
       anansiTocCleanup = function () {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         if (observer) {
           observer.disconnect();
           observer = null;
@@ -2583,6 +2674,10 @@
     }
 
     var ANANSI_ALIAS_DOC_SOURCE = {
+      'reference/README.md': 'docs/architecture.md',
+      'zh-cn/reference/README.md': 'docs/zh-cn/architecture.md',
+      'reference.md': 'docs/architecture.md',
+      'zh-cn/reference.md': 'docs/zh-cn/architecture.md',
       'reference/architecture.md': 'docs/architecture.md',
       'zh-cn/reference/architecture.md': 'docs/zh-cn/architecture.md',
       'reference/modules-spi.md': 'docs/recipes.md',
@@ -2662,11 +2757,15 @@
        ======================================================================== */
 
     var anansiPrefetch = (function createMarkdownCacheAndPrefetcher() {
-      var MAX_MD_CACHE = 48;
+      var MAX_MD_CACHE = 96;
       var mdCache = new Map();
       var inFlight = new Set();
 
       var PREFETCH_ALIAS_MAP = {
+        'reference/README.md': 'architecture.md',
+        'zh-cn/reference/README.md': 'zh-cn/architecture.md',
+        'reference.md': 'architecture.md',
+        'zh-cn/reference.md': 'zh-cn/architecture.md',
         'reference/architecture.md': 'architecture.md',
         'zh-cn/reference/architecture.md': 'zh-cn/architecture.md',
         'reference/modules-spi.md': 'recipes.md',
@@ -2731,11 +2830,35 @@
         var origOpen = proto.open;
         var origSend = proto.send;
         var origAbort = proto.abort;
+        var origSetRequestHeader = proto.setRequestHeader;
+        var OVERRIDE_PROPS = [
+          'readyState',
+          'status',
+          'statusText',
+          'responseText',
+          'response',
+          'responseURL',
+          'getResponseHeader',
+          'getAllResponseHeaders'
+        ];
+
+        function clearOwnOverrides(xhr) {
+          for (var i = 0; i < OVERRIDE_PROPS.length; i++) {
+            var prop = OVERRIDE_PROPS[i];
+            if (Object.prototype.hasOwnProperty.call(xhr, prop)) {
+              delete xhr[prop];
+            }
+          }
+        }
 
         proto.open = function (method, url, async) {
+          clearOwnOverrides(this);
+          this._anansiReqSeq = (this._anansiReqSeq || 0) + 1;
           this._anansiCacheKey = null;
           this._anansiFromCache = false;
+          this._anansiCustomHeaders = false;
           this._anansiAborted = false;
+          this._anansiCachePending = false;
           var isAsync = async !== false;
           if (isAsync && String(method || 'GET').toUpperCase() === 'GET') {
             this._anansiCacheKey = normalizeSameOriginMdURL(url);
@@ -2743,7 +2866,41 @@
           return origOpen.apply(this, arguments);
         };
 
+        if (typeof origSetRequestHeader === 'function') {
+          proto.setRequestHeader = function () {
+            this._anansiCustomHeaders = true;
+            return origSetRequestHeader.apply(this, arguments);
+          };
+        }
+
         proto.abort = function () {
+          if (this._anansiCachePending) {
+            this._anansiAborted = true;
+            this._anansiCachePending = false;
+            try {
+              Object.defineProperties(this, {
+                readyState: { value: 0, configurable: true },
+                status: { value: 0, configurable: true },
+                statusText: { value: '', configurable: true },
+                responseText: { value: '', configurable: true },
+                response: { value: '', configurable: true }
+              });
+            } catch (_) {
+              // Ignore property override errors.
+            }
+            this.dispatchEvent(new Event('readystatechange'));
+            var abortEv =
+              typeof ProgressEvent === 'function'
+                ? new ProgressEvent('abort', { loaded: 0, total: 0 })
+                : new Event('abort');
+            var endEv =
+              typeof ProgressEvent === 'function'
+                ? new ProgressEvent('loadend', { loaded: 0, total: 0 })
+                : new Event('loadend');
+            this.dispatchEvent(abortEv);
+            this.dispatchEvent(endEv);
+            return;
+          }
           if (this._anansiFromCache) {
             this._anansiAborted = true;
             return;
@@ -2753,42 +2910,51 @@
 
         proto.send = function () {
           var key = this._anansiCacheKey;
-          if (!key) {
+          var cacheEligible =
+            !!key &&
+            (this.responseType === '' || this.responseType === 'text') &&
+            !this._anansiCustomHeaders;
+          if (!cacheEligible) {
             return origSend.apply(this, arguments);
           }
 
+          var reqSeq = this._anansiReqSeq;
           var cached = cacheGet(key);
           if (cached !== null) {
-            var xhr = this;
-            xhr._anansiFromCache = true;
-            try {
-              Object.defineProperties(xhr, {
-                readyState: { value: 4, configurable: true },
-                status: { value: 200, configurable: true },
-                statusText: { value: 'OK', configurable: true },
-                responseText: { value: cached, configurable: true },
-                response: { value: cached, configurable: true },
-                responseURL: { value: key, configurable: true }
-              });
-              xhr.getResponseHeader = function (name) {
-                if (String(name || '').toLowerCase() === 'content-type') {
-                  return 'text/markdown; charset=utf-8';
-                }
-                return null;
-              };
-              xhr.getAllResponseHeaders = function () {
-                return 'content-type: text/markdown; charset=utf-8\r\n';
-              };
-            } catch (_) {
-              xhr._anansiFromCache = false;
-              return origSend.apply(xhr, arguments);
-            }
+            var self = this;
+            self._anansiFromCache = true;
+            self._anansiCachePending = true;
 
             Promise.resolve().then(function () {
-              if (xhr._anansiAborted) {
+              if (self._anansiAborted || self._anansiReqSeq !== reqSeq) {
                 return;
               }
-              xhr.dispatchEvent(new Event('readystatechange'));
+              self._anansiCachePending = false;
+              try {
+                Object.defineProperties(self, {
+                  readyState: { value: 4, configurable: true },
+                  status: { value: 200, configurable: true },
+                  statusText: { value: 'OK', configurable: true },
+                  responseText: { value: cached, configurable: true },
+                  response: { value: cached, configurable: true },
+                  responseURL: { value: key, configurable: true }
+                });
+                self.getResponseHeader = function (name) {
+                  if (String(name || '').toLowerCase() === 'content-type') {
+                    return 'text/markdown; charset=utf-8';
+                  }
+                  return null;
+                };
+                self.getAllResponseHeaders = function () {
+                  return 'content-type: text/markdown; charset=utf-8\r\n';
+                };
+              } catch (_) {
+                self._anansiFromCache = false;
+                clearOwnOverrides(self);
+                origSend.apply(self);
+                return;
+              }
+              self.dispatchEvent(new Event('readystatechange'));
               var loaded = cached.length;
               var loadEv =
                 typeof ProgressEvent === 'function'
@@ -2798,8 +2964,8 @@
                 typeof ProgressEvent === 'function'
                   ? new ProgressEvent('loadend', { loaded: loaded, total: loaded })
                   : new Event('loadend');
-              xhr.dispatchEvent(loadEv);
-              xhr.dispatchEvent(endEv);
+              self.dispatchEvent(loadEv);
+              self.dispatchEvent(endEv);
               if (/\/_navbar\.md$/i.test(key)) {
                 window.requestAnimationFrame(enhanceNavbarActive);
               }
@@ -2811,7 +2977,15 @@
           selfXhr.addEventListener(
             'load',
             function () {
-              if (selfXhr.status === 200 && typeof selfXhr.responseText === 'string') {
+              if (selfXhr._anansiReqSeq !== reqSeq) {
+                return;
+              }
+              if (
+                (selfXhr.responseType === '' || selfXhr.responseType === 'text') &&
+                !selfXhr._anansiCustomHeaders &&
+                selfXhr.status === 200 &&
+                typeof selfXhr.responseText === 'string'
+              ) {
                 cacheSet(key, selfXhr.responseText);
               }
               if (/\/_navbar\.md$/i.test(key)) {
@@ -3159,6 +3333,8 @@
         '/zh-cn/reference/.*/_sidebar.md': '/zh-cn/reference/_sidebar.md',
         '/reference/_sidebar.md': '/reference/_sidebar.md',
         '/reference/.*/_sidebar.md': '/reference/_sidebar.md',
+        '/zh-cn/reference/(?:README\\.md)?': '/zh-cn/architecture.md',
+        '/reference/(?:README\\.md)?': '/architecture.md',
         '/zh-cn/reference/architecture(?:\\.md)?': '/zh-cn/architecture.md',
         '/reference/architecture(?:\\.md)?': '/architecture.md',
         '/zh-cn/reference/modules-spi(?:\\.md)?': '/zh-cn/recipes.md',
@@ -3175,7 +3351,58 @@
       fallbackLanguages: ['zh-cn'],
       search: {
         maxAge: 86400000,
-        paths: 'auto',
+        paths: [
+          '/',
+          '/guide/quickstart',
+          '/guide/air-spider',
+          '/guide/distributed-spider',
+          '/guide/task-spider',
+          '/guide/batch-spider',
+          '/guide/client',
+          '/guide/request-response',
+          '/guide/selector-parsing',
+          '/guide/pipelines-storage',
+          '/guide/dedup-checkpoint',
+          '/guide/rate-limit-egress',
+          '/guide/anti-bot-sessions',
+          '/guide/browser-rod',
+          '/guide/utilities',
+          '/guide/examples',
+          '/guide/examples-crawling',
+          '/guide/examples-storage',
+          '/guide/examples-antibot-js',
+          '/guide/examples-distributed',
+          '/guide/faq',
+          '/reference/architecture',
+          '/reference/execution-modes',
+          '/reference/modules-spi',
+          '/reference/ops-testing',
+          '/zh-cn/',
+          '/zh-cn/guide/quickstart',
+          '/zh-cn/guide/air-spider',
+          '/zh-cn/guide/distributed-spider',
+          '/zh-cn/guide/task-spider',
+          '/zh-cn/guide/batch-spider',
+          '/zh-cn/guide/client',
+          '/zh-cn/guide/request-response',
+          '/zh-cn/guide/selector-parsing',
+          '/zh-cn/guide/pipelines-storage',
+          '/zh-cn/guide/dedup-checkpoint',
+          '/zh-cn/guide/rate-limit-egress',
+          '/zh-cn/guide/anti-bot-sessions',
+          '/zh-cn/guide/browser-rod',
+          '/zh-cn/guide/utilities',
+          '/zh-cn/guide/examples',
+          '/zh-cn/guide/examples-crawling',
+          '/zh-cn/guide/examples-storage',
+          '/zh-cn/guide/examples-antibot-js',
+          '/zh-cn/guide/examples-distributed',
+          '/zh-cn/guide/faq',
+          '/zh-cn/reference/architecture',
+          '/zh-cn/reference/execution-modes',
+          '/zh-cn/reference/modules-spi',
+          '/zh-cn/reference/ops-testing'
+        ],
         depth: 4,
         placeholder: {
           '/zh-cn/': '搜索文档...',
@@ -3185,7 +3412,7 @@
           '/zh-cn/': '未找到结果',
           '/': 'No results'
         },
-        namespace: 'anansi-spider-docs'
+        namespace: 'anansi-spider-docs-v2'
       },
       pagination: {
         crossChapter: true,
