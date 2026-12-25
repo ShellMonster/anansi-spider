@@ -119,9 +119,9 @@ Large-scale local E2E crawl (**`10,001`** unique pages, **`300k`** links, **`16`
 ## Start Reading
 
 1. [Quickstart](guide/quickstart.md) — Install Go 1.27+, build your first `AirSpider`, and run the built-in examples.
-2. [AirSpider, Engine & Coordinators](guide/spiders.md) — Compare single-node, distributed Redis, and SQL Control Plane topologies.
-3. [Architecture v5](architecture.md) — Data flow diagrams, Redis key/Lua layouts, ADRs, and the Six System Invariants.
-4. [Production Recipes](recipes.md) — Copy-paste production setups for `Client`, anti-bot, `ext/rod`, `ext/selector`, SQL/Mongo/Redis, and Day-2 ops.
+2. [Spiders & Modes](guide/spiders.md) — Compare single-node, distributed Redis, and SQL Control Plane topologies.
+3. [Modules & SPI Reference](recipes.md) — All 8 modules, SPI backend matrix, sentinel errors, and workspace commands.
+4. [Architecture v5](architecture.md) — Data flow diagrams, Redis key/Lua layouts, ADRs, and the Six System Invariants.
 
 ## Local Docs Preview & GitHub Pages
 

@@ -126,7 +126,7 @@ graph TD
 | **`FreshnessStore` / `RobotsStore`** | `{anansi:<spider>:freshness}:<sha256>`、`{anansi:<spider>:robots}:<sha256(origin)>` | 条件/增量新鲜度（`ETag`/`ContentHash`）与 RFC 9309 robots 缓存（`<= 512 KiB`） |
 | **`StreamPipeline` / DLQ / Policy** | `{anansi:<spider>:items}:<tableName>`、`{anansi:<spider>:dlq}:stream`、`{anansi:<spider>:policy}:{rules,reload}` | 列式 `XADD`（`MAXLEN ~`）、`WireEnvelope` 死信流（字段 `w`）、Pub/Sub 热加载 `PolicyRegistry` |
 
-## 4. SQL 与 MongoDB 持久化（`ext/sql`、`ext/mongo`）
+## 4. SQL 与 MongoDB 持久化
 
 - **PostgreSQL（`pgx/v5`）**：按类型编译的 `internal/schema` 提取器将列式 `ItemBatch` 经泛型 `encodePGNullableSlice` + `UNNEST($1::...)` 批量写入，内置批内唯一键去重与 `ON CONFLICT (...) DO UPDATE` / `DO NOTHING`（**不变量 5**）。
 - **MySQL 与 `MySQLDistributedLock`**：遵守 `max_allowed_packet` 与 `65535` 占位符上限的分块多行 `ON DUPLICATE KEY UPDATE` / `INSERT IGNORE`（支持死锁重试）；零 Redis `MySQLDistributedLock` 绑定独占 `*sql.Conn` 执行 `GET_LOCK`，经 `driver.ErrBadConn` 驱逐污染连接并在 `Renew` 取消时故障拒绝（`ErrLeaseLost`）。
@@ -134,7 +134,7 @@ graph TD
 - **SQL 控制面存储**：`PostgresTaskStore` / `MySQLTaskStore`（`lease_until` 回收、`TaskLeaseExtender`、1:N `TaskChildTracker`）、`PostgresBatchStore` / `MySQLBatchStore`（`batch_version` CAS 围栏）及建表迁移助手（`migrations.go`）。
 - **MongoDB（`ext/mongo`）**：MongoDB v2 分块 `BulkWrite` 列式 `MongoPipeline`，默认幂等 `ConflictUpsert` / `ConflictIgnore` 并提供环安全的 `bson:",inline"` 遍历。
 
-## 5. 控制面 / 数据面与两阶段优雅关停（ADR-09、不变量 6）
+## 5. 控制面与两阶段优雅关停
 
 ```mermaid
 stateDiagram-v2
@@ -151,7 +151,7 @@ stateDiagram-v2
 - **批次围栏与门禁**：`BatchCoordinator` 结合 `DistributedLock`、CAS 围栏 `AdvanceBatch(spider, prevVersion)`、可选 `DependencyChecker` 与滚动 `Progress()` / `ETA`。
 - **两阶段优雅关停（不变量 6）**：**阶段 1** 取消 `fetchCtx`（`SIGINT`/`SIGTERM`、`Engine.Stop` 或 `CrawlBudget` 触发），立即停止出队、投种与新下载；**阶段 2** 派生 `drainCtx := context.WithTimeout(context.WithoutCancel(ctx), ShutdownTimeout)` 完成在途解析、`ItemBuffer` 刷盘、`CommitBarrier` 结算（`AckBatch` -> Ack 后 `Filter.AddBatch`），并通过 `NackDefer` 退回未启动租约。
 
-## 6. 线协议、SSOT 边界与热路径预算（ADR-08、ADR-12）
+## 6. 线协议、SSOT 与热路径预算
 
 - **线协议与身份**：带版本 `WireEnvelope{Version: 1}` + 共享 `anansi.JSONMarshalOptions()`/`JSONUnmarshalOptions()`（`encoding/json/v2`）、`uuid.NewV7()`、`net/http.Header`、干净 URL 零分配 `fp1:` SHA-256 指纹（`fpCache`）、`ChromiumSecCHUA` GREASE 对齐以及 `SessionIDMetaKey` 会话隔离。
 - **SSOT 安全与协议归属**：全部跨模块原语归属于零依赖根包 `anansi`（`RedactURL`、`DeriveProxyID`、`SanitizeURLError`、`SameOrigin`、`CanonicalOrigin`、`IsSensitiveAuthHeader`、`AccountHeaderKeys`、`StripSensitiveRedirectHeaders`、`CheckResponseContentType`、`CheckAllowedHost`、`ValidateHTTPURL`、`ResolveSafeDialer`、`IsCacheableRequest`/`IsCacheableResponse`/`ResponseCacheKey`、`StricterRateRule`/`EffectiveAdaptiveBounds` 及共享关闭/策略哨兵），杜绝跨模块复制粘贴。
@@ -166,7 +166,7 @@ stateDiagram-v2
 | 字符串与映射 | `unique.Make` 驻留 + 64 分片 `sync.RWMutex` 映射 | 极低堆常驻；线性扩展 |
 | Redis 与 DB 写入 | `EVALSHA` 批处理 + 本地 `ProxyPool` 快照；PG `UNNEST` / MySQL / Mongo 分块 Upsert | < 1 RTT/批；单 Worker 10k+ rows/s |
 
-## 7. ADR、系统不变量与 AST 架构守卫
+## 7. ADR、不变量与 AST 架构守卫
 
 ### 12 条架构决策记录（ADRs）
 - **ADR-01**：`go.work` 多模块工作区；根模块 `anansi` 零重型外部依赖。
@@ -202,11 +202,12 @@ stateDiagram-v2
 
 ## 8. 深入专题指南
 
-- [AirSpider、Engine 与协调器](guide/spiders.md) — 运行模式、生命周期钩子、`Pause`/`Resume` 与控制面协调器。
-- [限速、代理池与账号池](guide/rate-limit-egress.md) — `RateRule`、`EgressPlanner`、`ProxyPool`、`AccountPool` 与 `HostBreaker`。
-- [去重、检查点与抓取预算](guide/dedup-checkpoint.md) — 活跃去重与历史去重、`BloomAuto`、磁盘检查点、深度、Robots 与 `CrawlBudget`。
-- [软封禁、会话与 TLS 指纹](guide/anti-bot-sessions.md) — `*SoftBlockError`、`SessionPool`、`IdentityMiddleware`、`SafeDialer` 与 `ext/tls`。
-- [JS 执行与无头浏览器（ext/js、ext/rod）](guide/browser-rod.md) — 三层 JS 栈（`ext/js` `sobek` 沙箱、`WithLightweightCDP`、隐身 Chromium `RenderDownloader`、`RenderSpec`、XHR、`StorageState` 与 `ssrfGuardProxy`）。
-- [解析、Selector 与订阅源](guide/selector-parsing.md) — `ext/selector` CSS/XPath/JSON/正则、`JSONLD`、`MetaMap`、`Markdown` 与 Sitemap/RSS/Atom。
-- [管线、增量与 Blob 存储](guide/pipelines-storage.md) — `ext/sql`、`ext/mongo`、`StreamPipeline`、`DeltaPipeline`、CSV/JSONL 轮转与 `BlobStore`。
+- [爬虫与运行模式](guide/spiders.md) — 运行模式、生命周期钩子、`Pause`/`Resume` 与控制面协调器。
+- [限速与出口调度](guide/rate-limit-egress.md) — `RateRule`、`EgressPlanner`、`ProxyPool`、`AccountPool` 与 `HostBreaker`。
+- [去重与检查点](guide/dedup-checkpoint.md) — 活跃去重与历史去重、`BloomAuto`、磁盘检查点、深度、Robots 与 `CrawlBudget`。
+- [反爬、会话与 TLS](guide/anti-bot-sessions.md) — `*SoftBlockError`、`SessionPool`、`IdentityMiddleware`、`SafeDialer` 与 `ext/tls`。
+- [JS 与无头浏览器](guide/browser-rod.md) — 三层 JS 栈（`ext/js` `sobek` 沙箱、`WithLightweightCDP`、隐身 Chromium `RenderDownloader`、`RenderSpec`、XHR、`StorageState` 与 `ssrfGuardProxy`）。
+- [选择器与 Feed](guide/selector-parsing.md) — `ext/selector` CSS/XPath/JSON/正则、`JSONLD`、`MetaMap`、`Markdown` 与 Sitemap/RSS/Atom。
+- [管线、增量与 Blob](guide/pipelines-storage.md) — `ext/sql`、`ext/mongo`、`StreamPipeline`、`DeltaPipeline`、CSV/JSONL 轮转与 `BlobStore`。
 - [运维、CLI 与测试](guide/ops-testing.md) — `NewAdminHandler`、延迟直方图、`cmd/anansi`、`testkit` VCR、`e2e/` 与 `benchmarks/soak`。
+- [模块与 SPI 速查](recipes.md) — 全部 8 个模块、SPI 后端矩阵、哨兵错误与工作区命令。

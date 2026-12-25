@@ -1,20 +1,25 @@
-# Standalone HTTP Client
+# Standalone Client
+
+**Modules:** `anansi`, `ext/tls` · **GoDoc:** [pkg.go.dev/anansi](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
 `anansi.Client` brings Anansi Spider's browser TLS impersonation, SSRF protection, middleware stack, sticky `SessionPool`, and `EgressPlanner` to standalone services — without creating a `Spider`, `Frontier`, or `Engine`.
 
 ## Basic & Adapter Usage
 
-`Client` provides requests-style helpers (`Get`, `Post`, `PostJSON`, `Do`) plus `http.RoundTripper` and `*http.Client` adapters so any Go SDK or library can run over Anansi's downloader stack:
+`Client` provides requests-style helpers (`Get`, `Post`, `PostForm`, `PostJSON`, `Do`) plus `http.RoundTripper` and `*http.Client` adapters so any Go SDK or library can run over Anansi's downloader stack:
 
-- `client.Get(ctx, rawURL, callOpts...)`
-- `client.Post(ctx, rawURL, contentType, body, callOpts...)`
-- `client.PostJSON(ctx, rawURL, payload, callOpts...)` (uses Go 1.27 `encoding/json/v2`)
-- `client.Do(ctx, req)` (never mutates `req`)
-- `client.RoundTripper()` / `client.HTTPClient()`
+| Method | Behavior |
+| :--- | :--- |
+| `client.Get(ctx, rawURL, callOpts...)` | Executes a `GET` request with optional per-call overrides |
+| `client.Post(ctx, rawURL, contentType, body, callOpts...)` | Sends a raw `POST` body with explicit `Content-Type` |
+| `client.PostJSON(ctx, rawURL, payload, callOpts...)` | Marshals `payload` via Go 1.27 `encoding/json/v2` and sets `application/json` |
+| `client.PostForm(ctx, rawURL, values, callOpts...)` | Encodes `url.Values` as `application/x-www-form-urlencoded` |
+| `client.Do(ctx, req)` | Runs an `*anansi.Request` without mutating the caller's struct |
+| `client.RoundTripper()` / `client.HTTPClient()` | Adapts `anansi.Client` to standard `net/http` libraries |
 
 Per-call options (`CallHeader`, `CallHeaders`, `CallQuery`, `CallTimeout`, `CallProxy`, `CallSessionID`, `CallStreamBody`, `CallMeta`) override defaults for a single call.
 
-## Production Client: `SafeDialer` + `FallbackDownloader` + Middlewares
+## Production Stack & Fallback
 
 Combine `ext/tls` with stdlib `HTTPDownloader` via `FallbackDownloader`, enforce SSRF boundaries with `SafeDialer`, guard target hosts with `AllowedHostsMiddleware`, isolate failing origins with `HostBreaker`, and inject trace headers with `BeforeRequest`:
 
@@ -98,10 +103,12 @@ func buildClient() (*anansi.Client, func(), error) {
 
 ## Security & Isolation Guarantees
 
-- **`SafeDialer` SSRF containment**: Blocks loopback, RFC 1918 private CIDRs, link-local / cloud metadata (`169.254.169.254`), unspecified, and multicast IPs by default. Performs TOCTOU-free IP-pinned dialing with RFC 8305 Happy Eyeballs (`WithHappyEyeballsDelay`), validates every 3xx redirect hop and `TargetIP` override, rejects `%`-zone suffixes on non-IPv6 hostnames, and optionally blocks internal DNS suffixes (`WithBlockPrivateHostSuffixes(true)` — `.internal`, `.local`, `.localhost`, `.corp`, `.lan`, etc.).
-- **DNS negative caching**: For `ScopeTargetIP` rate limiting in `EgressPlanner`, the built-in cached DNS resolver coalesces lookups via `singleflight` and caches NXDOMAIN responses to prevent lookup storms.
+> [!WARNING]
+> **`SafeDialer` SSRF Containment:** Blocks loopback, RFC 1918 private CIDRs, link-local / cloud metadata (`169.254.169.254`), unspecified, and multicast IPs by default. Performs TOCTOU-free IP-pinned dialing with RFC 8305 Happy Eyeballs, validates every 3xx redirect hop and `TargetIP` override, rejects `%`-zone suffixes on non-IPv6 hostnames, and optionally blocks internal DNS suffixes (`WithBlockPrivateHostSuffixes(true)`).
+
+- **DNS negative caching**: For `ScopeTargetIP` rate limiting in `EgressPlanner`, the built-in cached DNS resolver coalesces lookups via `singleflight` and caches NXDOMAIN responses.
 - **Policy & short-circuit error isolation**: Policy rejections (`ErrBlockedAddress`, `ErrHostNotAllowed`, `ErrDisallowedContentType`, `ErrRobotsDisallowed`), closed-component sentinels (`ErrDownloaderClosed`, `ErrClientClosed`), and local breaker short-circuits (`ErrHostCoolingDown`) **never** trigger `FallbackDownloader` cascades, retry loops, or egress failure penalties.
-- **Drop-in `net/http` adapter**: Pass `client.HTTPClient()` to existing Go libraries that expect `*http.Client`:
+- **Drop-in `net/http` adapter**: Pass `client.HTTPClient()` to existing Go libraries expecting `*http.Client`:
 
 ```go
 package main
@@ -123,4 +130,10 @@ func useStdlibAdapter(ctx context.Context, client *anansi.Client) (*http.Respons
 }
 ```
 
-See the full runnable demo in [`examples/standalone_client/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go) and session/soft-block wiring in [Soft-Block, Sessions & TLS](anti-bot-sessions.md).
+See the full runnable demo in [`examples/standalone_client/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go).
+
+## Next Steps
+
+- [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) — Add `SoftBlock` classification, `SessionPool`, and custom JA3 profiles
+- [Rate Limits & Egress](rate-limit-egress.md) — Wire `EgressPlanner`, `ProxyPool`, and `AccountPool`
+- [Utilities & Helpers](utilities.md) — Replay browser DevTools cURL commands via `ParseCURL`

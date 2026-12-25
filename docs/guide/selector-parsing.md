@@ -1,21 +1,21 @@
-# Parsing, Selector & Feeds
+# Selectors & Feeds
+
+**Modules:** `anansi`, `ext/selector` · **GoDoc:** [ext/selector](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/selector)
 
 Anansi Spider separates **zero-dependency core parsers** (JSON v2, links, regex, XML sitemaps, RSS/Atom feeds) from **`ext/selector`** (multi-charset HTML decoding, shared lazy DOM for CSS/XPath, `gjson`, JSON-LD, meta tags, and LLM-ready GFM Markdown).
 
-## Multi-Charset Parsing with `ext/selector`
+## Multi-Charset Parsing (`ext/selector`)
 
 `selector.New(resp, opts...)` wraps an `*anansi.Response` in a concurrency-safe `*selector.Document`:
 
-- **Automatic multi-charset decoding**: Lazily sniffs HTTP `Content-Type`, HTML `<meta charset>`, and BOM/heuristic signals for `utf-8`, `gbk`, `gb18030`, `big5`, `shift_jis`, etc., bounded by `WithMaxDecodeBytes` (default `64 MiB`).
+- **Automatic multi-charset decoding**: Lazily sniffs HTTP `Content-Type`, HTML `<meta charset>`, and BOM/heuristic signals for `utf-8`, `gbk`, `gb18030`, `big5`, `shift_jis`, etc., bounded by `WithMaxDecodeBytes` (`64 MiB` default).
 - **Shared lazy DOM**: Parses the `golang.org/x/net/html` tree at most once via `sync.Once` and reuses it across CSS (`goquery`), XPath (`htmlquery`), `JSONLD()`, `MetaMap()`, and `Markdown()`.
 - **Bounded absolute link rewriting**: `selector.WithMakeAbsoluteLinks(true)` rewrites relative `href`/`src` attributes against the document base URL (WHATWG-compliant, capped within `MaxDecodeBytes` to prevent expansion amplification).
 - **JSONPath (`gjson`) & Regex**: `doc.JSON(path)`, `doc.JSONString(path)`, `doc.JSONInt(path)`, `doc.JSONArray(path)`, `doc.Re(pattern)`, and `doc.ReFirst(pattern)` backed by bounded caches.
 
 ### Structured Metadata & LLM-Ready Markdown
 
-`ext/selector` extracts structured data and clean Markdown with zero extra dependencies:
-
-- **`doc.JSONLD()`**: Extracts validated `<script type="application/ld+json">` JSON blocks (bounded to `64` blocks, `2 MiB`/block, `4 MiB` total).
+- **`doc.JSONLD()`**: Extracts validated `<script type="application/ld+json">` JSON blocks (capped at `64` blocks, `2 MiB`/block, `4 MiB` total).
 - **`doc.MetaMap()`**: Single `<head>` pass returning `"title"`, safe base-resolved `"canonical"`, and lowercased `<meta name/property>` values (up to `512` entries, `16 KiB`/value).
 - **`doc.Markdown(opts...)`**: Converts HTML to byte-bounded GFM Markdown (`DefaultMarkdownMaxBytes = 1 MiB`, hard cap `16 MiB`, UTF-8 rune-safe truncation), stripping `<script>`/`<style>` and unsafe schemes (`javascript:`, `vbscript:`, `data:`). Tune with `WithMarkdownMainContentOnly(true)`, `WithMarkdownKeepChrome(true)`, `WithMarkdownSkipSelectors(...)`, `WithMarkdownIncludeImages(false)`, and `WithMarkdownMaxBytes(n)`.
 
@@ -55,9 +55,10 @@ func parseArticle(resp *anansi.Response) (title string, links []string, md strin
 }
 ```
 
+> [!TIP]
 > At 26 KiB HTML, `ext/selector` CSS (`166.19 µs`, `2,805` allocs) and XPath (`169.02 µs`) are **2.57x faster** than Python `feapder`/`lxml`, and `gjson` (`4.59 µs`) is **2.33x faster** than Python's C `_json` — see [`benchmarks/RESULTS.md`](https://github.com/ShellMonster/anansi-spider/blob/main/benchmarks/RESULTS.md).
 
-## Zero-Dependency Sitemaps & RSS/Atom Feeds
+## Sitemaps & RSS/Atom Feeds
 
 Root `package anansi` streams XML sitemaps and syndication feeds directly as `iter.Seq2` iterators with **zero external dependencies** and a default `50 MiB` size cap:
 
@@ -95,3 +96,9 @@ func seedFromSitemapAndFeed(_ context.Context, sitemapBytes, feedBytes []byte) i
 	}
 }
 ```
+
+## Next Steps
+
+- [Pipelines, Delta & Blobs](pipelines-storage.md) — Persist parsed structs into columnar SQL/Mongo/CSV/JSONL sinks
+- [JS & Headless Browser](browser-rod.md) — Extract SSR `window.__INITIAL_STATE__` with `ext/js` or render SPAs with `ext/rod`
+- [Utilities & Helpers](utilities.md) — Clean scraped text (`CleanText`), parse dates (`ParseWebTime`), and strip tracking params

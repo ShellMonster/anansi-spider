@@ -1,4 +1,6 @@
-# Dedup, Checkpoints & Budgets
+# Dedup & Checkpoints
+
+**Modules:** `anansi`, `ext/redis`, `ext/sql` · **GoDoc:** [pkg.go.dev/anansi](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
 Anansi Spider is designed for crash-safe, resumable, bounded crawling — pairing Post-Ack deduplication with atomic `WireEnvelope` checkpoints, depth controls, crawl budgets, and strictly opt-in `robots.txt` governance.
 
@@ -18,9 +20,10 @@ Deduplication operates at two layers:
 | `ext/redis.BloomFilter` (`anansi.BloomRedisStack`) | Distributed | Native RedisBloom `BF.*` commands on isolated `:bf:stack` key |
 | `ext/redis.ExpireFilter` | Distributed | Sliding-window TTL ZSET dedup for periodic re-crawls |
 
-> **Database row-level deduplication (`ext/sql` & `ext/mongo`)**: Because Post-Ack Dedup guarantees at-least-once delivery under crashes or dense concurrent fan-in, all built-in SQL/Mongo pipelines default to idempotent Upsert/Ignore (Invariant 5) and perform intra-chunk unique-key deduplication (`ext/sql` prevents PostgreSQL `SQLSTATE 21000` / duplicate MySQL keys within a single batch). For content-change suppression across crawls, add [`DeltaPipeline`](pipelines-storage.md).
+> [!NOTE]
+> Because Post-Ack Dedup guarantees at-least-once delivery under crashes or dense concurrent fan-in, all built-in `ext/sql` and `ext/mongo` pipelines default to idempotent Upsert/Ignore (Invariant 5) with intra-chunk unique-key deduplication. For content-change suppression across crawls, add [`DeltaPipeline`](pipelines-storage.md).
 
-### Choosing a Custom `Filter` (Set, Bloom, Redis BloomAuto & ExpireFilter)
+### Selecting a Custom `Filter`
 
 Pass any `anansi.Filter` via `anansi.WithFilter(...)` (last option wins over `WithMemoryDedup` / `WithMemoryBloomDedup`):
 
@@ -40,15 +43,10 @@ import (
 func selectDedupFilter(ctx context.Context, mode string, rdb goredis.UniversalClient) (anansi.Filter, error) {
 	switch mode {
 	case "memory-set":
-		// Exact 64-shard in-memory set (ideal for <= 500k URLs)
 		return anansi.NewMemorySetFilter(), nil
-
 	case "memory-bloom":
-		// Compact 64-shard pure-Go Bloom filter (~2.09 MiB for 1M URLs @ fp=0.001)
 		return anansi.NewMemoryBloomFilter(1_000_000, 0.001)
-
 	case "redis-bloom":
-		// Distributed dual-mode Bloom: detects RedisBloom once and pins in :dedup:meta (ADR-11)
 		return extredis.NewBloomFilter(ctx, extredis.BloomConfig{
 			Client:        rdb,
 			Spider:        "catalog",
@@ -56,40 +54,36 @@ func selectDedupFilter(ctx context.Context, mode string, rdb goredis.UniversalCl
 			ExpectedItems: 5_000_000,
 			FPRate:        0.001,
 		})
-
 	case "redis-expire":
-		// Sliding-window TTL ZSET dedup so URLs automatically become eligible again after 24h
 		return extredis.NewExpireFilter(extredis.ExpireFilterConfig{
 			Client: rdb,
 			Spider: "catalog",
 			TTL:    24 * time.Hour,
 		})
-
 	default:
 		return nil, fmt.Errorf("unknown dedup filter mode %q", mode)
 	}
 }
 ```
 
-## Single-Node Resumable Checkpoints (`WithCheckpointDir`)
+## Resumable Checkpoints
 
-Persist `MemoryFrontier` pending URLs, active bucket cooldowns, and `MemorySetFilter` / `MemoryBloomFilter` state to `<dir>/checkpoint.json` as an atomic `WireEnvelope` file (`0700`/`0600` permissions, temp-file + `fsync` + rename):
+`anansi.WithCheckpointDir(dir)` persists `MemoryFrontier` pending URLs, active bucket cooldowns, and `MemorySetFilter` / `MemoryBloomFilter` state to `<dir>/checkpoint.json` as an atomic `WireEnvelope` file (`0700`/`0600` permissions, temp-file + `fsync` + rename):
 
 - Captured periodically (`WithCheckpointInterval`, default `30s`) and automatically on graceful shutdown.
-- Exports `CheckpointFrontier.ExportPending()` and optional `CheckpointCooldownFrontier.ExportBucketCooldowns(now)` (persisted in `CheckpointSnapshot.BucketCooldowns`) **before** `CheckpointFilter.ExportCheckpoints()` so concurrent `InFlight -> Ack -> Filter.AddBatch` transitions can never fall through the gap.
-- On restart with the same `WithCheckpointDir`, `Engine` automatically restores pending requests, dedup state, and any unexpired `CheckpointSnapshot.BucketCooldowns` via `Frontier.CooldownBucket` so cooled-down domains are never hammered immediately after pause/resume.
+- Exports `CheckpointFrontier.ExportPending()` and `CheckpointCooldownFrontier.ExportBucketCooldowns(now)` **before** `CheckpointFilter.ExportCheckpoints()` so concurrent `InFlight -> Ack -> Filter.AddBatch` transitions can never fall through the gap.
+- On restart with the same `WithCheckpointDir`, `Engine` restores pending requests, dedup state, and any unexpired `BucketCooldowns` via `Frontier.CooldownBucket`.
 
 For **distributed resume**, `ext/redis.Frontier` + `ext/redis.BloomFilter` and relational `ext/sql` frontiers (`PostgresFrontier` / `MySQLFrontier`) persist both queued URLs and bucket cooldowns durably; restarting workers reclaim expired leases automatically.
 
-## Depth Bounds, Priority & `CrawlBudget`
+## Depth Bounds & `CrawlBudget`
 
 - **`WithMaxDepth(n)`**: Rejects seeds and emitted child requests whose `RequestDepth(req) > n` at the emit boundary **before** `Frontier.PushBatch` or `Filter`.
-- **`WithDepthPriority(delta)`**: Adjusts child `Priority` by `childDepth * delta` (positive `delta` = BFS, negative `delta` = DFS, since lower `Priority` runs first).
+- **`WithDepthPriority(delta)`**: Adjusts child `Priority` by `childDepth * delta` (positive = BFS, negative = DFS, since lower `Priority` runs first).
 - **`WithCrawlBudget(CrawlBudget{MaxRequests, MaxItems, MaxDuration})`**: Enforces production stop limits at full concurrency. Once any positive threshold triggers, `Engine` initiates **Phase 1 graceful shutdown** (`Engine.Stop()`, Invariant 6) so in-flight work drains cleanly while unpopped URLs remain intact in `Frontier` for later resume.
 
-### Complete Two-Run Resumable Crawl (`WithCheckpointDir` + `WithCrawlBudget` + `WithMaxDepth`)
-
-In this two-run workflow, Run 1 stops cleanly when `CrawlBudget{MaxRequests: 2}` triggers — saving both the remaining pending URLs and the post-Ack Bloom dedup state into `<checkpointDir>/checkpoint.json`. Run 2 opens the same `WithCheckpointDir`, skips already-acked URLs, and finishes the rest of the crawl:
+<details class="anansi-fold">
+<summary>Expand full two-run resumable crawl example (102 lines)</summary>
 
 ```go
 package main
@@ -196,13 +190,16 @@ func runTwoPhaseResumableCrawl(ctx context.Context, checkpointDir, outDir string
 }
 ```
 
-## Opt-In `robots.txt` Governance (OFF by Default)
+</details>
 
+## Opt-In `robots.txt` (OFF by Default)
+
+> [!IMPORTANT]
 > **`RobotsGuard` is strictly OFF by default.** Anansi Spider sends **zero** `/robots.txt` requests unless you explicitly attach `anansi.WithRobotsGuard(...)`.
 
 When opted in, `RobotsGuard` evaluates RFC 9309 rules **before** `AccountPool.Acquire`, `SessionPool.Acquire`, `EgressPlanner.Plan`, and `AcquireSlot`:
 
-- Singleflight-coalesced `/robots.txt` fetches capped at `500 KiB` (RFC 9309 §2.5), cached in `MemoryRobotsStore` (default bounded 4,096 origins) or `ext/redis.RobotsStore`.
+- Singleflight-coalesced `/robots.txt` fetches capped at `500 KiB` (RFC 9309 §2.5), cached in `MemoryRobotsStore` (4,096 origins default) or `ext/redis.RobotsStore`.
 - Fails open on transient fetch errors by default (`WithRobotsFailOpen(true)`), while always failing closed on SSRF `ErrBlockedAddress`.
 - Optional `WithRobotsRespectCrawlDelay(true)` enforces `Crawl-delay` pre-slot. Disallowed URLs return `ErrRobotsDisallowed` without burning retries or poisoning egress pools.
 
@@ -216,8 +213,6 @@ import (
 )
 
 func buildSpiderWithOptInRobots(spider anansi.Spider, pipe anansi.Pipeline) (*anansi.Engine, error) {
-	// RobotsGuard is strictly OFF by default; instantiate and pass WithRobotsGuard
-	// only when you explicitly want RFC 9309 /robots.txt enforcement.
 	robots := anansi.NewRobotsGuard(
 		anansi.WithRobotsUserAgent("AnansiBot/1.0"),
 		anansi.WithRobotsTTL(time.Hour),
@@ -241,3 +236,9 @@ func buildSpiderWithOptInRobots(spider anansi.Spider, pipe anansi.Pipeline) (*an
 	)
 }
 ```
+
+## Next Steps
+
+- [Pipelines, Delta & Blobs](pipelines-storage.md) — Combine Post-Ack dedup with idempotent SQL/Mongo upserts and `DeltaPipeline`
+- [Rate Limits & Egress](rate-limit-egress.md) — Configure GCRA pacing, proxy pools, and account leasing
+- [Ops, CLI & Testing](ops-testing.md) — Inspect checkpoints with `cmd/anansi inspect` and verify resumes offline

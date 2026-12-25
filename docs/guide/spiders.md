@@ -1,20 +1,21 @@
-# AirSpider, Engine & Coordinators
+# Spiders & Modes
+
+**Modules:** `anansi`, `ext/redis`, `ext/sql` · **GoDoc:** [pkg.go.dev/anansi](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
 Anansi Spider keeps your `Spider` handlers identical across four execution topologies — from an in-process script to a multi-node Redis + SQL cluster (ADR-09).
 
 ## Mode Comparison
 
-| Capability | `AirSpider` | Distributed `Engine` | `TaskCoordinator` | `BatchCoordinator` |
-| :--- | :--- | :--- | :--- | :--- |
-| **Entry Point** | `NewAirSpider(s, opts...)` | `NewEngine(opts...)` + `Run(ctx, s)` | `NewTaskCoordinator(...)` + `Engine` | `NewBatchCoordinator(...)` + `Engine` |
-| **Frontier / Dedup** | In-memory (+ disk checkpoint) | `ext/redis` `Frontier` & `BloomFilter` | `Frontier` fed from durable `TaskStore` | Same + `BatchStore` cycle resets |
-| **Horizontal Scaling** | Single process | Multi-worker cluster | Multi-worker + leader lock | Multi-worker + leader lock |
-| **Crash Recovery** | `WithCheckpointDir` | Redis lease expiry (`:inflight`) | `lease_until` + `ReclaimExpired` | `lease_until` + `batch_version` CAS |
-| **Progress & Cycles** | `RuntimeStats` | `RuntimeStats` + `/metrics` | `SeedTask` states (`Pending/Running/Done/Failed`) | `BatchProgress` (`ThroughputPerSec`, `ETA`) |
+| Mode | Entry Point | State, Scaling & Recovery | Progress & Cycles |
+| :--- | :--- | :--- | :--- |
+| **`AirSpider`** | `NewAirSpider(s, opts...)` | Single process; in-memory Frontier/Dedup + `WithCheckpointDir` disk resume | `RuntimeStats` |
+| **Distributed `Engine`** | `NewEngine(opts...)` + `Run(ctx, s)` | Multi-worker cluster; `ext/redis` or `ext/sql` Frontier + lease expiry recovery | `RuntimeStats` + `/metrics` |
+| **`TaskCoordinator`** | `NewTaskCoordinator(...)` + `Engine` | Multi-worker + leader lock; durable `TaskStore` (`lease_until` + `ReclaimExpired`) | `SeedTask` states (`TaskPending`/`TaskRunning`/`TaskDone`/`TaskFailed`) |
+| **`BatchCoordinator`** | `NewBatchCoordinator(...)` + `Engine` | Same as `TaskCoordinator` + `BatchStore` (`batch_version` CAS fencing) | `BatchProgress` (`ThroughputPerSec`, `ETA`) |
 
-## 1. `AirSpider` (Single-Node Convenience)
+## 1. `AirSpider` (Single-Node)
 
-`anansi.NewAirSpider` pre-configures `NewEngine` with in-memory defaults (`MemoryFrontier`, `HTTPDownloader`), validates configuration upfront, and exposes `eng.Start(ctx)` (which calls `eng.Run(ctx, spider)`). Pair with `WithCheckpointDir("./checkpoints")` for resumable single-node runs.
+`anansi.NewAirSpider` pre-configures `NewEngine` with in-memory defaults (`MemoryFrontier`, `HTTPDownloader`), validates configuration upfront, and exposes `eng.Start(ctx)` (calling `eng.Run(ctx, spider)`). Pair with `WithCheckpointDir("./checkpoints")` for crash-safe single-node resumes.
 
 ## 2. Distributed `Engine` (`ext/redis`)
 
@@ -82,9 +83,10 @@ func buildDistributedEngine(ctx context.Context, rdb goredis.UniversalClient, pi
 }
 ```
 
-> Use `anansi.WithKeepAlive(true)` on long-running distributed workers so the `Engine` stays alive waiting for new work instead of exiting when `Frontier` is temporarily empty.
+> [!TIP]
+> Enable `anansi.WithKeepAlive(true)` on long-running distributed workers so the `Engine` stays alive waiting for new work instead of exiting when `Frontier` is temporarily empty.
 
-## 3. Control Plane: `TaskCoordinator` & `BatchCoordinator`
+## 3. Control Plane Coordinators
 
 In ADR-09, the **Control Plane** manages durable seed tasks and recurring crawl batches while the **Data Plane** (`Engine`) only fetches, parses, persists, and emits `TaskEvent` (`TaskCommitted` / `TaskDeadLettered`) via `anansi.WithEventListener(coord)`.
 
@@ -147,4 +149,10 @@ func buildBatchCoordinator(
 }
 ```
 
-Pass `anansi.WithEventListener(coord)` to `anansi.NewEngine` and run `coord.Run(ctx)` alongside `eng.Run(ctx, spider)`. See the full runnable wiring in [`examples/control_plane_pipeline/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go) and the state machine in [Architecture v5](../architecture.md).
+Pass `anansi.WithEventListener(coord)` to `anansi.NewEngine` and run `coord.Run(ctx)` alongside `eng.Run(ctx, spider)`. See the full runnable wiring in [`examples/control_plane_pipeline/main.go`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go).
+
+## Next Steps
+
+- [Requests & Routing](request-response.md) — Configure priorities, `MetaKey[T]`, `Scope`, and spider hooks
+- [Dedup & Checkpoints](dedup-checkpoint.md) — Add Post-Ack Bloom filters, checkpoints, and crawl budgets
+- [Architecture v5](../architecture.md) — Control Plane / Data Plane diagrams and Six System Invariants

@@ -1,53 +1,57 @@
-# Examples Gallery
+# Examples & Cookbook
 
-Anansi Spider ships **12 runnable examples** covering single-node `AirSpider`, standalone `anansi.Client`, Control Plane `BatchCoordinator`, typed pagination, crash-safe checkpoints, incremental delta feeds, anti-bot observability, and all 6 extension submodules (`ext/selector`, `ext/tls`, `ext/rod`, `ext/redis`, `ext/sql`, `ext/mongo`).
+**Modules:** `examples/*` (zero-dep) & `examples/ext/*` · **Reference:** [Modules & SPI Reference](../recipes.md)
 
-## Core Examples (`examples/*`, Zero External Services)
+Anansi Spider ships **12 runnable examples** covering single-node `AirSpider`, standalone `anansi.Client`, Control Plane `BatchCoordinator`, typed pagination, crash-safe checkpoints, incremental delta feeds, anti-bot ops, and extension submodules (`ext/selector`, `ext/tls`, `ext/rod`, `ext/redis`, `ext/sql`, `ext/mongo`).
 
-Every core example depends **only on the Go 1.27 standard library** and spins up its own local `127.0.0.1` HTTP server so you can run it offline right after cloning:
+## Core Examples (`examples/*`)
 
-| # | Example | Scenario & Key APIs | Run Command | Source |
-| :--- | :--- | :--- | :--- | :--- |
-| 1 | **`air_spider`** | Minimal single-node `AirSpider`, `SeedURLs`, `ExtractLinks`, `Response.JSON[T]`, `WithMemoryDedup`, `RateRule`, `JSONLPipeline` | `go run ./examples/air_spider` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/air_spider/main.go) |
-| 2 | **`standalone_client`** | Requests-style `anansi.Client`, `SafeDialer`, `IdentityMiddleware`, `BreakerMiddleware`, `SoftBlock` WAF classification, `SessionPool` eviction | `go run ./examples/standalone_client` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go) |
-| 3 | **`control_plane_pipeline`** | Control Plane `BatchCoordinator` + `TaskCoordinator` pumping `SeedTask`s into Data Plane `Engine` writing dual `CSVPipeline` + `JSONLPipeline` | `go run ./examples/control_plane_pipeline` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go) |
-| 4 | **`pagination_meta`** | Multi-level category → paginated list → detail crawling with typed `MetaKey[T]` (`SetMeta[T]`/`Meta[T]`), `BodyStream` + `FSBlobStore`, `ExceptionHandler`/`FailedHandler` | `go run ./examples/pagination_meta` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/pagination_meta/main.go) |
-| 5 | **`resumable_checkpoint`** | Two-run crash-safe resume with `WithCheckpointDir`, `WithMemoryBloomDedup`, `WithMaxDepth`, `WithDepthPriority`, `WithCrawlBudget`, and opt-in `WithRobotsGuard` | `go run ./examples/resumable_checkpoint` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/resumable_checkpoint/main.go) |
-| 6 | **`delta_sitemap`** | Incremental crawling with `SeedSitemap`/`SeedRSS`, `ConditionalFetchMiddleware` (`ETag`/`Last-Modified` → `304`), `DeltaPipeline`, and `MemoryFreshnessStore` | `go run ./examples/delta_sitemap` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/delta_sitemap/main.go) |
-| 7 | **`softblock_ops`** | Anti-bot `SoftBlock` + `SessionPool` + `HostBreaker`, `HealthMonitor` + `RateLimitedNotifier`, live `Engine.Pause`/`Resume`, and read-only `NewAdminHandler` (`/metrics`) | `go run ./examples/softblock_ops` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/softblock_ops/main.go) |
+Every core example depends **only on the Go 1.27 standard library** and spins up an in-process `127.0.0.1` HTTP server so you can run it offline immediately after cloning:
 
-## Extension Submodule Examples (`examples/ext/*`)
+| Example | Scenario & Key APIs | Run Command |
+| :--- | :--- | :--- |
+| [**`air_spider` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/air_spider/main.go) | Minimal single-node `AirSpider`, `SeedURLs`, `ExtractLinks`, `Response.JSON[T]`, `WithMemoryDedup`, `RateRule`, `JSONLPipeline` | `go run ./examples/air_spider` |
+| [**`standalone_client` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go) | Requests-style `anansi.Client`, `SafeDialer`, `IdentityMiddleware`, `BreakerMiddleware`, `SoftBlock` WAF classification, `SessionPool` eviction | `go run ./examples/standalone_client` |
+| [**`control_plane_pipeline` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/control_plane_pipeline/main.go) | Control Plane `BatchCoordinator` + `TaskCoordinator` pumping `SeedTask`s into Data Plane `Engine` writing dual `CSVPipeline` + `JSONLPipeline` | `go run ./examples/control_plane_pipeline` |
+| [**`pagination_meta` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/pagination_meta/main.go) | Multi-level category → paginated list → detail crawling with typed `MetaKey[T]`, `BodyStream` + `FSBlobStore`, `ExceptionHandler`/`FailedHandler` | `go run ./examples/pagination_meta` |
+| [**`resumable_checkpoint` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/resumable_checkpoint/main.go) | Two-run crash-safe resume with `WithCheckpointDir`, `WithMemoryBloomDedup`, `WithMaxDepth`, `WithDepthPriority`, `WithCrawlBudget`, opt-in `WithRobotsGuard` | `go run ./examples/resumable_checkpoint` |
+| [**`delta_sitemap` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/delta_sitemap/main.go) | Incremental crawling with `ParseSitemap`/`ParseFeed`, `ConditionalFetchMiddleware` (`ETag`/`Last-Modified` → `304`), `DeltaPipeline`, `MemoryFreshnessStore` | `go run ./examples/delta_sitemap` |
+| [**`softblock_ops` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/softblock_ops/main.go) | Anti-bot `SoftBlock` + `SessionPool` + `HostBreaker`, `HealthMonitor` + `RateLimitedNotifier`, live `Engine.Pause`/`Resume`, read-only `NewAdminHandler` | `go run ./examples/softblock_ops` |
 
-Extension examples live in a standalone Go module (`examples/ext/go.mod`, outside root `go.work`) so root `go.mod` keeps its zero-dependency guarantee (ADR-01). Run them from inside `examples/ext` with `GOWORK=off` (or with `GOWORK=off go -C examples/ext run ./<name>`):
+## Extension Examples (`examples/ext/*`)
 
-| # | Example | Extension & Capabilities | Prerequisites | Run Command | Source |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 8 | **`ext/selector_markdown`** | `ext/selector`: multi-charset (GBK/UTF-8) CSS, XPath, JSONPath, Regex, JSON-LD, `MetaMap`, and LLM-ready GFM `Markdown` | None (self-contained local server) | `(cd examples/ext && GOWORK=off go run ./selector_markdown)` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/selector_markdown/main.go) |
-| 9 | **`ext/tls_fingerprint`** | `ext/tls`: Chrome/Firefox/Safari TLS & HTTP/2 fingerprint impersonation, `FallbackDownloader` (`IsTLSHandshakeError`), `SafeDialer`, `SessionEvictor` | None (self-contained local TLS server) | `(cd examples/ext && GOWORK=off go run ./tls_fingerprint)` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/tls_fingerprint/main.go) |
-| 10 | **`ext/rod_spa`** | `ext/rod`: pooled headless Chromium, `RenderSpec` scroll/click actions, `StorageState` login reuse, XHR capture, PNG screenshot, localhost `SafeDialer` SSRF guard proxy | Local Chromium / Chrome binary | `(cd examples/ext && GOWORK=off go run ./rod_spa)` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/rod_spa/main.go) |
-| 11 | **`ext/distributed_redis`** | `ext/redis`: sharded Mercator `Frontier`, dual-mode `BloomFilter` (`BloomAuto`), GCRA + TTL-slot `RateLimiter`, `ProxyPool`, `AccountPool`, `StreamPipeline` | Redis (`-redis`, default `127.0.0.1:6379`) | `(cd examples/ext && GOWORK=off go run ./distributed_redis -redis 127.0.0.1:6379)` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/distributed_redis/main.go) |
-| 12 | **`ext/sql_mongo_pipelines`** | `ext/sql` & `ext/mongo`: PostgreSQL `UNNEST` Upsert, MySQL chunked Upsert, and MongoDB v2 `BulkWrite` Upsert pipelines (Invariant 5) | Postgres / MySQL / MongoDB (`-backend` & `-dsn`) | `(cd examples/ext && GOWORK=off go run ./sql_mongo_pipelines -backend postgres -dsn "...")` | [main.go ↗](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/sql_mongo_pipelines/main.go) |
+Extension demos live in a standalone module (`examples/ext/go.mod`, outside root `go.work`) so root `go.mod` preserves its zero-dependency guarantee (ADR-01):
 
-> `examples/ext` is intentionally kept out of root `go.work` so root builds stay zero-dependency. Always run extension examples with `GOWORK=off` inside `examples/ext` (or `GOWORK=off go -C examples/ext run ./<name>`); pass `-help` to `sql_mongo_pipelines` to view `postgres` / `mysql` / `mongo` flag usage.
+| Example | Capabilities | Prerequisites | Run Command |
+| :--- | :--- | :--- | :--- |
+| [**`selector_markdown` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/selector_markdown/main.go) | `ext/selector`: multi-charset (GBK/UTF-8) CSS, XPath, JSONPath, Regex, JSON-LD, `MetaMap`, GFM `Markdown` | None (local server) | `(cd examples/ext && GOWORK=off go run ./selector_markdown)` |
+| [**`tls_fingerprint` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/tls_fingerprint/main.go) | `ext/tls`: Chrome/Firefox/Safari TLS & HTTP/2 profiles, `FallbackDownloader`, `SafeDialer`, `SessionEvictor` | None (local TLS server) | `(cd examples/ext && GOWORK=off go run ./tls_fingerprint)` |
+| [**`rod_spa` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/rod_spa/main.go) | `ext/rod`: pooled headless Chromium, `RenderSpec` actions, `StorageState` login reuse, XHR capture, PNG screenshot, SSRF proxy | Local Chromium / Chrome | `(cd examples/ext && GOWORK=off go run ./rod_spa)` |
+| [**`distributed_redis` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/distributed_redis/main.go) | `ext/redis`: sharded Mercator `Frontier`, `BloomAuto`, GCRA + TTL-slot `RateLimiter`, `ProxyPool`, `AccountPool`, `StreamPipeline` | Redis (`-redis`, default `127.0.0.1:6379`) | `(cd examples/ext && GOWORK=off go run ./distributed_redis -redis 127.0.0.1:6379)` |
+| [**`sql_mongo_pipelines` ↗**](https://github.com/ShellMonster/anansi-spider/blob/main/examples/ext/sql_mongo_pipelines/main.go) | `ext/sql` & `ext/mongo`: Postgres `UNNEST` Upsert, MySQL chunked Upsert, MongoDB v2 `BulkWrite` Upsert (Invariant 5) | Postgres / MySQL / Mongo (`-backend`, `-dsn`) | `(cd examples/ext && GOWORK=off go run ./sql_mongo_pipelines -backend postgres -dsn "...")` |
+
+> [!TIP]
+> Always run `examples/ext/*` with `GOWORK=off` inside `examples/ext` (or `GOWORK=off go -C examples/ext run ./<name>`). Pass `-help` to `sql_mongo_pipelines` for `postgres` / `mysql` / `mongo` flags.
 
 ## Scenario-to-Guide Index
-
-Jump straight to the deep-dive guide and copy-paste snippets for your use case:
 
 | What You Need | Matching Example(s) | Deep-Dive Guide |
 | :--- | :--- | :--- |
 | First crawler, POST JSON/Form, custom headers | `air_spider`, `standalone_client` | [Quickstart](quickstart.md) · [Standalone Client](client.md) |
-| Multi-level pagination, `MetaKey[T]`, `BodyStream`, error hooks | `pagination_meta` | [Request, Response & Routing](request-response.md) |
-| Resumable checkpoints, Bloom/Expire dedup, budgets, opt-in `robots.txt` | `resumable_checkpoint` | [Dedup, Checkpoints & Budgets](dedup-checkpoint.md) |
-| Soft-block detection, sessions, proxies, accounts, TLS fingerprints | `standalone_client`, `softblock_ops`, `ext/tls_fingerprint` | [Soft-Block, Sessions & TLS](anti-bot-sessions.md) · [Rate Limiting & Egress](rate-limit-egress.md) |
-| Headless Chromium SPA login, XHR capture, screenshots, SSRF guard | `ext/rod_spa` | [Headless Browser (`ext/rod`)](browser-rod.md) |
-| CSS/XPath/JSON-LD/Markdown, Sitemaps, incremental `DeltaPipeline` | `delta_sitemap`, `ext/selector_markdown` | [Parsing, Selector & Feeds](selector-parsing.md) · [Pipelines, Delta & Blobs](pipelines-storage.md) |
-| Distributed Redis clusters, SQL/Mongo pipelines, Control Plane | `control_plane_pipeline`, `ext/distributed_redis`, `ext/sql_mongo_pipelines` | [AirSpider, Engine & Coordinators](spiders.md) · [Production Recipes](../recipes.md) |
+| Multi-level pagination, `MetaKey[T]`, `BodyStream`, error hooks | `pagination_meta` | [Requests & Routing](request-response.md) |
+| Resumable checkpoints, Bloom/Expire dedup, budgets, opt-in `robots.txt` | `resumable_checkpoint` | [Dedup & Checkpoints](dedup-checkpoint.md) |
+| Soft-block detection, sessions, proxies, accounts, TLS fingerprints | `standalone_client`, `softblock_ops`, `tls_fingerprint` | [Anti-Bot, Sessions & TLS](anti-bot-sessions.md) · [Rate Limits & Egress](rate-limit-egress.md) |
+| Pure-Go JS sandbox & headless Chromium SPA rendering | `rod_spa` | [JS & Headless Browser](browser-rod.md) |
+| CSS/XPath/JSON-LD/Markdown, Sitemaps, incremental `DeltaPipeline` | `delta_sitemap`, `selector_markdown` | [Selectors & Feeds](selector-parsing.md) · [Pipelines, Delta & Blobs](pipelines-storage.md) |
+| Distributed Redis clusters, SQL/Mongo pipelines, Control Plane | `control_plane_pipeline`, `distributed_redis`, `sql_mongo_pipelines` | [Spiders & Modes](spiders.md) · [Modules & SPI Reference](../recipes.md) |
 | Pause/Resume, `/metrics` Admin HTTP, VCR unit tests, CLI replay | `softblock_ops` | [Ops, CLI & Testing](ops-testing.md) |
 
-## Self-Contained Copy-Paste Starter
+## Copy-Paste Starter (`main.go`)
 
-Want a single file you can save as `main.go` and run immediately with `go run main.go`? This self-contained demo launches an in-process HTTP server, crawls JSON endpoints with post-Ack deduplication and rate limiting, and prints the written JSONL records:
+Save the single file below as `main.go` and run `go run main.go`. It spins up an in-process HTTP server, crawls JSON endpoints with post-Ack deduplication and GCRA rate limiting, and prints the written JSONL records:
+
+<details class="anansi-fold">
+<summary>Expand full self-contained starter (<code>main.go</code>, 111 lines)</summary>
 
 ```go
 package main
@@ -163,8 +167,10 @@ func main() {
 }
 ```
 
+</details>
+
 ## Next Steps
 
-- Walk through installation, POST JSON/Form, and headers: [Quickstart](quickstart.md)
-- Explore production multi-module configs & CLI commands: [Production Recipes](../recipes.md)
-- Read the SPI contracts and Six System Invariants: [Architecture v5](../architecture.md)
+- [Quickstart](quickstart.md) — Install Go 1.27+ and run your first `AirSpider`
+- [Modules & SPI Reference](../recipes.md) — All 8 modules, SPI matrix, sentinel errors, and test commands
+- [Architecture v5](../architecture.md) — Deep dive into ADRs and the Six System Invariants

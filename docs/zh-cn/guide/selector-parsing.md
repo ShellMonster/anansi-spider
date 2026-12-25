@@ -1,8 +1,10 @@
-# 解析、Selector 与订阅源
+# 选择器与 Feed
+
+**模块：** `anansi`、`ext/selector` · **GoDoc：** [ext/selector](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/ext/selector)
 
 Anansi Spider 将**零依赖核心解析工具**（JSON v2、链接提取、正则、XML Sitemap、RSS/Atom 订阅源）与 **`ext/selector`**（多字符集 HTML 解码、共享惰性 DOM 的 CSS/XPath、`gjson`、JSON-LD、Meta 标签及 LLM 友好的 GFM Markdown）清晰分离。
 
-## 使用 `ext/selector` 进行多字符集解析
+## 多字符集解析（`ext/selector`）
 
 `selector.New(resp, opts...)` 将 `*anansi.Response` 包装为并发安全的 `*selector.Document`：
 
@@ -13,11 +15,9 @@ Anansi Spider 将**零依赖核心解析工具**（JSON v2、链接提取、正�
 
 ### 结构化元数据与 LLM 友好 Markdown
 
-`ext/selector` 零新增外部依赖即可提取结构化元数据与干净 Markdown：
-
 - **`doc.JSONLD()`**：提取经校验的 `<script type="application/ld+json">` JSON 块（上限 `64` 块、单块 `2 MiB`、总计 `4 MiB`）。
 - **`doc.MetaMap()`**：单次遍历 `<head>` 返回 `"title"`、安全解析后的 `"canonical"` 与小写键名的 `<meta name/property>` 值（上限 `512` 项、单值 `16 KiB`）。
-- **`doc.Markdown(opts...)`**：将 HTML 转换为字节有界的 GFM Markdown（`DefaultMarkdownMaxBytes = 1 MiB`，硬上限 `16 MiB`，UTF-8 字符安全截断），自动剔除 `<script>`/`<style>` 与危险协议（`javascript:`、`vbscript:`、`data:`）。支持 `WithMarkdownMainContentOnly(true)`、`WithMarkdownKeepChrome(true)`、`WithMarkdownSkipSelectors(...)`、`WithMarkdownIncludeImages(false)` 与 `WithMarkdownMaxBytes(n)` 细粒度调优。
+- **`doc.Markdown(opts...)`**：将 HTML 转换为字节有界的 GFM Markdown（`DefaultMarkdownMaxBytes = 1 MiB`，硬上限 `16 MiB`，UTF-8 字符安全截断），自动剔除 `<script>`/`<style>` 与危险协议（`javascript:`、`vbscript:`、`data:`）。支持 `WithMarkdownMainContentOnly(true)`、`WithMarkdownKeepChrome(true)`、`WithMarkdownSkipSelectors(...)`、`WithMarkdownIncludeImages(false)` 与 `WithMarkdownMaxBytes(n)` 调优。
 
 ```go
 package main
@@ -55,9 +55,10 @@ func parseArticle(resp *anansi.Response) (title string, links []string, md strin
 }
 ```
 
+> [!TIP]
 > 在 26 KiB HTML 样本上，`ext/selector` CSS（`166.19 µs`，`2,805` 次分配）与 XPath（`169.02 µs`）均比 Python `feapder`/`lxml` 快 **2.57 倍**，`gjson`（`4.59 µs`）比 Python 的 C `_json` 快 **2.33 倍** —— 完整报告见 [`benchmarks/RESULTS.md`](https://github.com/ShellMonster/anansi-spider/blob/main/benchmarks/RESULTS.md)。
 
-## 零依赖 Sitemap 与 RSS/Atom 订阅源解析
+## Sitemap 与 RSS/Atom 订阅源
 
 核心包 `package anansi` 零外部依赖直接将 XML Sitemap 与订阅源流式解析为 `iter.Seq2` 迭代器，默认带 `50 MiB` 体积上限保护：
 
@@ -95,3 +96,9 @@ func seedFromSitemapAndFeed(_ context.Context, sitemapBytes, feedBytes []byte) i
 	}
 }
 ```
+
+## 下一步
+
+- [管线、增量与 Blob](pipelines-storage.md) — 将解析出的强类型结构体批量写入 SQL/Mongo/CSV/JSONL 管线
+- [JS 与无头浏览器](browser-rod.md) — 使用 `ext/js` 提取 SSR 状态或使用 `ext/rod` 渲染 SPA
+- [常用工具](utilities.md) — 清洗脏文本（`CleanText`）、解析日期（`ParseWebTime`）与剥离追踪参数

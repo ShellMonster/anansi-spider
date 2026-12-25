@@ -1,6 +1,11 @@
 # Quickstart
 
+**Module:** `github.com/ShellMonster/anansi-spider/anansi` · **GoDoc:** [pkg.go.dev](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
+
 Get your first Anansi Spider crawler running in under two minutes with **Go 1.27+**.
+
+> [!IMPORTANT]
+> **Go 1.27+ required** (uses stdlib `encoding/json/v2`, `uuid.NewV7()`, and generic methods). **`robots.txt` is strictly OFF by default** — zero `/robots.txt` requests are sent unless you explicitly pass `anansi.WithRobotsGuard(...)`.
 
 ## Installation
 
@@ -10,15 +15,30 @@ Root `package anansi` has **zero external dependencies**. Install only the indep
 # Core runtime (pure Go 1.27 stdlib)
 go get github.com/ShellMonster/anansi-spider
 
-# Optional extension modules
-go get github.com/ShellMonster/anansi-spider/ext/redis     # Distributed Frontier, Bloom, RateLimiter, Pools
-go get github.com/ShellMonster/anansi-spider/ext/sql       # PostgreSQL (pgx/v5) & MySQL pipelines + Control Plane stores
-go get github.com/ShellMonster/anansi-spider/ext/mongo     # MongoDB v2 chunked BulkWrite pipeline
-go get github.com/ShellMonster/anansi-spider/ext/tls       # Browser TLS/HTTP2/HTTP3 fingerprint impersonation
-go get github.com/ShellMonster/anansi-spider/ext/rod       # Pooled headless Chromium renderer
-go get github.com/ShellMonster/anansi-spider/ext/selector  # Multi-charset CSS, XPath, JSON, Regex, JSON-LD, Markdown
-go get github.com/ShellMonster/anansi-spider/ext/js        # Pure-Go zero-CGO sandboxed JS evaluator (sobek)
+# Distributed Frontier, Bloom, RateLimiter & Pools
+go get github.com/ShellMonster/anansi-spider/ext/redis
+
+# PostgreSQL (pgx/v5) & MySQL pipelines + Control Plane
+go get github.com/ShellMonster/anansi-spider/ext/sql
+
+# MongoDB v2 chunked BulkWrite pipeline
+go get github.com/ShellMonster/anansi-spider/ext/mongo
+
+# Browser TLS / HTTP/2 / HTTP/3 impersonation
+go get github.com/ShellMonster/anansi-spider/ext/tls
+
+# Pooled headless Chromium renderer
+go get github.com/ShellMonster/anansi-spider/ext/rod
+
+# Multi-charset CSS, XPath, JSON, Regex, JSON-LD, Markdown
+go get github.com/ShellMonster/anansi-spider/ext/selector
+
+# Pure-Go zero-CGO sandboxed JS evaluator (sobek)
+go get github.com/ShellMonster/anansi-spider/ext/js
 ```
+
+> [!NOTE]
+> Every `ext/*` module is versioned independently in lockstep with root (e.g. `v0.1.0` & `ext/<name>/v0.1.0`). See [Modules & SPI Reference](../recipes.md) for the full module matrix.
 
 ## Minimal `AirSpider` Example
 
@@ -102,13 +122,12 @@ func main() {
 
 ### Key Defaults to Know
 
-- **Post-Ack Deduplication**: Historical deduplication is opt-in (`WithMemoryDedup()`, `WithMemoryBloomDedup(...)`, or `WithFilter(...)`) and writes to the `Filter` strictly **after** `Frontier.AckBatch` succeeds (Invariant 4).
-- **`robots.txt` is OFF by default**: Zero `/robots.txt` requests are sent unless you explicitly pass `anansi.WithRobotsGuard(...)`.
-- **Two-phase shutdown**: Canceling `ctx` or calling `eng.Stop()` stops popping new work immediately while draining in-flight parses, item flushes, and acks under `ShutdownTimeout`.
+- **Post-Ack Deduplication**: Historical dedup is opt-in (`WithMemoryDedup()`, `WithMemoryBloomDedup(...)`, or `WithFilter(...)`) and writes strictly **after** `Frontier.AckBatch` succeeds (Invariant 4).
+- **Two-Phase Shutdown**: Canceling `ctx` or calling `eng.Stop()` halts new downloads immediately while draining in-flight parses, item flushes, and acks under `ShutdownTimeout` (Invariant 6).
 
-## POST JSON / Form Submission & Typed `Response.JSON[T]`
+## POST JSON & `Response.JSON[T]`
 
-Real-world APIs often require `POST` JSON payloads, URL-encoded HTML forms, custom headers, and per-request timeout/retry budgets. `anansi.NewRequest` accepts `WithMethod`, `WithBody`, `WithHeader`/`WithHeaders`, `WithTimeout`, and `WithMaxRetries`, while `resp.JSON[T]()` decodes structured responses via Go 1.27 `encoding/json/v2`:
+Pass `WithMethod`, `WithHeader`, `WithBody`, and `WithTimeout` to `anansi.NewRequest`, then decode structured payloads with `resp.JSON[T]()` (or use `client.PostJSON` / `client.PostForm` for standalone calls):
 
 ```go
 package main
@@ -116,106 +135,41 @@ package main
 import (
 	"context"
 	json "encoding/json/v2"
-	"iter"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/ShellMonster/anansi-spider/anansi"
 )
 
-type SearchHit struct {
-	SKU   string  `anansi:"sku,unique"`
-	Title string  `anansi:"title,update"`
-	Price float64 `anansi:"price,update"`
+type apiResp struct {
+	OK    bool   `json:"ok"`
+	Token string `json:"token"`
 }
 
-func (SearchHit) TableName() string { return "search_hits" }
-
-type searchAPIResp struct {
-	Items []struct {
-		SKU   string  `json:"sku"`
-		Title string  `json:"title"`
-		Price float64 `json:"price"`
-	} `json:"items"`
-}
-
-type SearchSpider struct {
-	apiToken string
-}
-
-func (SearchSpider) Name() string { return "search-api" }
-
-func (s SearchSpider) Seed(_ context.Context) iter.Seq2[*anansi.Request, error] {
-	jsonBody, err := json.Marshal(map[string]any{
-		"query": "mechanical keyboard",
-		"page":  1,
-		"limit": 20,
-	}, anansi.JSONMarshalOptions())
+func newSearchPostRequest(apiToken string) (*anansi.Request, error) {
+	body, err := json.Marshal(map[string]any{"query": "anansi", "page": 1}, anansi.JSONMarshalOptions())
 	if err != nil {
-		return func(yield func(*anansi.Request, error) bool) {
-			yield(nil, err)
-		}
+		return nil, err
 	}
-
-	headers := http.Header{
-		"Content-Type":    []string{"application/json"},
-		"Accept":          []string{"application/json"},
-		"X-Client-Locale": []string{"en-US"},
-	}
-
-	jsonReq := anansi.NewRequest(
+	return anansi.NewRequest(
 		"https://api.example.com/v1/search",
 		anansi.WithMethod(http.MethodPost),
-		anansi.WithHeaders(headers),
-		anansi.WithHeader("Authorization", "Bearer "+s.apiToken),
-		anansi.WithBody(jsonBody),
+		anansi.WithHeader("Content-Type", "application/json"),
+		anansi.WithHeader("Authorization", "Bearer "+apiToken),
+		anansi.WithBody(body),
 		anansi.WithTimeout(12*time.Second),
-		anansi.WithMaxRetries(3),
 		anansi.WithHandler("search_json"),
-	)
-
-	form := url.Values{
-		"category": []string{"accessories"},
-		"sort":     []string{"newest"},
-	}
-	formReq := anansi.NewRequest(
-		"https://api.example.com/v1/filter",
-		anansi.WithMethod(http.MethodPost),
-		anansi.WithHeader("Content-Type", "application/x-www-form-urlencoded"),
-		anansi.WithBody([]byte(form.Encode())),
-		anansi.WithTimeout(10*time.Second),
-		anansi.WithMaxRetries(2),
-		anansi.WithHandler("search_json"),
-	)
-
-	return anansi.SeedRequests(jsonReq, formReq)
+	), nil
 }
 
-func (SearchSpider) Register(r *anansi.Router) {
-	r.Handle("search_json", func(_ context.Context, scope *anansi.Scope, resp *anansi.Response) error {
-		resp.SetMaxJSONBytes(4 << 20)
-		payload, err := resp.JSON[searchAPIResp]()
-		if err != nil {
-			return err
-		}
-		for _, item := range payload.Items {
-			if err := scope.EmitItem[SearchHit](SearchHit{
-				SKU:   item.SKU,
-				Title: item.Title,
-				Price: item.Price,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+func decodeAPIResp(_ context.Context, resp *anansi.Response) (apiResp, error) {
+	resp.SetMaxJSONBytes(4 << 20)
+	return resp.JSON[apiResp]()
 }
 ```
 
-### Quick POST JSON & Form Calls with `anansi.Client`
-
-For one-off API calls outside a spider loop, `anansi.Client` offers convenience helpers (`PostJSON`, `PostForm`) with per-call `CallHeader` and `CallTimeout` options:
+<details class="anansi-fold">
+<summary>Expand standalone <code>anansi.Client</code> PostJSON &amp; PostForm example</summary>
 
 ```go
 package main
@@ -229,7 +183,7 @@ import (
 	"github.com/ShellMonster/anansi-spider/anansi"
 )
 
-type apiResult struct {
+type sessionResult struct {
 	OK    bool   `json:"ok"`
 	Token string `json:"token"`
 }
@@ -244,7 +198,6 @@ func submitForms(ctx context.Context) error {
 	}
 	defer client.Close()
 
-	// 1. POST JSON payload with custom header and per-call timeout
 	resp, err := client.PostJSON(
 		ctx,
 		"https://api.example.com/v1/session",
@@ -255,13 +208,12 @@ func submitForms(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	res, err := resp.JSON[apiResult]()
+	res, err := resp.JSON[sessionResult]()
 	_ = resp.Close()
 	if err != nil {
 		return err
 	}
 
-	// 2. POST application/x-www-form-urlencoded body
 	form := url.Values{"token": []string{res.Token}, "action": []string{"refresh"}}
 	formResp, err := client.PostForm(ctx, "https://api.example.com/v1/refresh", form)
 	if err != nil {
@@ -274,26 +226,27 @@ func submitForms(ctx context.Context) error {
 }
 ```
 
-## Run the Built-In Self-Contained Examples
+</details>
 
-The repository ships **12 runnable examples** across core `examples/*` (7 zero-external-service demos with built-in local servers) and `examples/ext/*` (5 extension demos):
+See [Requests & Routing](request-response.md) for typed `MetaKey[T]` pagination and [Standalone Client](client.md) (plus [`examples/standalone_client`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go)) for full client stacks.
+
+## Run Built-In Examples
+
+The repository ships **12 runnable examples** across zero-dep `examples/*` (7 self-contained local-server demos) and `examples/ext/*` (5 extension demos):
 
 ```bash
 # Single-node AirSpider writing columnar JSONL output
 go run ./examples/air_spider
 
-# Standalone anansi.Client with SafeDialer, IdentityMiddleware, SoftBlock & SessionPool
+# Standalone Client with SafeDialer, IdentityMiddleware & SoftBlock
 go run ./examples/standalone_client
 
-# Control Plane BatchCoordinator + Data Plane Engine writing CSV & JSONL
+# Control Plane BatchCoordinator + Data Plane Engine
 go run ./examples/control_plane_pipeline
 ```
 
-Explore all 12 examples with run commands and source links in the [Examples Gallery](examples.md) or browse [`examples/`](https://github.com/ShellMonster/anansi-spider/tree/main/examples).
-
 ## Next Steps
 
-- Browse all 12 runnable core & extension demos: [Examples Gallery](examples.md)
-- Scale from single-node to distributed clusters: [AirSpider, Engine & Coordinators](spiders.md)
-- Master typed metadata, streaming bodies, and `Scope`: [Request, Response & Routing](request-response.md)
-- Use Anansi outside a spider loop: [Standalone HTTP Client](client.md)
+- [Examples & Cookbook](examples.md) — All 12 runnable core & extension demos plus a single-file starter
+- [Spiders & Modes](spiders.md) — Scale from `AirSpider` to distributed Redis `Engine` & SQL Coordinators
+- [Requests & Routing](request-response.md) — Master typed `MetaKey[T]`, `BodyStream`, `Scope`, and error hooks

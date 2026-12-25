@@ -1,13 +1,15 @@
 # 运维、CLI 与测试
 
+**模块：** `anansi`、`cmd/anansi`、`testkit` · **GoDoc：** [testkit](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/testkit)
+
 Anansi Spider 内置 Day-2 运行时控制、无锁延迟直方图观测、只读运维 HTTP 端点、面向 DLQ/检查点/VCR 的命令行工具、确定性 SPI 一致性/VCR 测试套件以及混沌长稳压测工具。
 
-## 暂停/恢复、`HealthMonitor` 与只读 Admin HTTP（`/metrics`）
+## 暂停恢复、健康监控与 Admin HTTP
 
 - **运行时流控**：`eng.Pause()` 挂起 `Frontier.PopBatch`，同时让在途下载、解析、数据刷盘与 Ack 安全完成；`eng.Resume()` 唤醒 Worker 并重置 `HealthMonitor` 停滞检测计时；`eng.Paused()` 返回当前状态。
 - **无锁延迟直方图**：`eng.Stats()` 返回 `StatsSnapshot`，包含下载/数据/死信计数以及零分配 32 桶对数延迟直方图（`DownloadLatencyP50`、`DownloadLatencyP95`、`DownloadLatencyP99`、`LatencyBuckets`）。
 - **`HealthMonitor` 与 `Notifier`**：周期评估失败率、死信阈值与队列停滞窗口（暂停期间自动抑制误报），支持通过 `WebhookNotifier`、`FeishuNotifier`、`DingTalkNotifier`、`WeComNotifier` 与 `RateLimitedNotifier` 发送告警。
-- **只读 `NewAdminHandler`**：零依赖的只读（仅 `GET`/`HEAD`）`http.Handler`，提供 `/healthz`、`/stats`、`/batch` 与 Prometheus `/metrics` 端点，并支持常量时间比较的 Bearer Token 鉴权（`WithAdminBearerToken`）。
+- **只读 `NewAdminHandler`**：零依赖只读（仅 `GET`/`HEAD`）`http.Handler`，提供 `/healthz`、`/stats`、`/batch` 与 Prometheus `/metrics` 端点，并支持常量时间比较的 Bearer Token 鉴权（`WithAdminBearerToken`）。
 
 ```go
 package main
@@ -92,7 +94,7 @@ curl -H "Authorization: Bearer $ANANSI_ADMIN_TOKEN" http://127.0.0.1:9090/metric
 curl -H "Authorization: Bearer $ANANSI_ADMIN_TOKEN" http://127.0.0.1:9090/stats
 ```
 
-## 命令行工具（`cmd/anansi`）运维工作流
+## CLI（`cmd/anansi`）运维工作流
 
 使用 `cmd/anansi` 检查死信文件、磁盘检查点或 VCR 磁带（自动经 `RedactURL` 脱敏），并在故障恢复期间安全重放失败请求：
 
@@ -100,14 +102,14 @@ curl -H "Authorization: Bearer $ANANSI_ADMIN_TOKEN" http://127.0.0.1:9090/stats
 # 0. 检查 CLI 版本与 Go 运行时
 go run ./cmd/anansi version
 
-# 1. 检查 DLQ 文件、磁盘检查点或 testkit VCR 磁带（输出脱敏摘要与样本）
+# 1. 检查 DLQ 文件、磁盘检查点或 testkit VCR 磁带
 go run ./cmd/anansi inspect -file ./deadletters.jsonl -kind dlq -limit 10
 go run ./cmd/anansi inspect -file ./checkpoints/checkpoint.json -kind checkpoint -limit 10
 
-# 2. 执行任何重放前，先按规范化 fp1: 指纹做只读校验与去重预演
+# 2. 按规范化 fp1: 指纹做只读校验与去重预演
 go run ./cmd/anansi replay -input ./deadletters.jsonl -validate-only
 
-# 3. 按爬虫名过滤、分配全新 UUIDv7 请求 ID，并导出规范化 WireEnvelope 重放批次
+# 3. 按爬虫名过滤、分配全新 UUIDv7 请求 ID，并导出 WireEnvelope 重放批次
 go run ./cmd/anansi replay \
   -input ./deadletters.jsonl \
   -spider catalog \
@@ -116,7 +118,7 @@ go run ./cmd/anansi replay \
   -wire \
   -output ./replay.wire.jsonl
 
-# 4. 以受控并发与超时通过 AirSpider 实际执行重放并落盘结果
+# 4. 通过 AirSpider 执行已校验的重放请求
 go run ./cmd/anansi replay \
   -input ./replay.wire.jsonl \
   -execute \
@@ -126,15 +128,14 @@ go run ./cmd/anansi replay \
   -log-level info
 ```
 
-## 确定性测试、VCR 磁带与混沌长稳压测
+## 测试、VCR 与混沌长稳压测
 
 - **SPI 一致性测试套件（`testkit`）**：使用 `RunFrontierConformance`、`RunFilterConformance`、`RunRateLimiterConformance`、`RunProxyPoolConformance`、`RunAccountPoolConformance`、`RunDownloaderSecurityConformance`、`RunPipelineConformance`、`RunTaskStoreConformance` 与 `RunBatchStoreConformance` 校验自定义 SPI 实现。
 - **混沌与故障注入（`testkit`）**：内置 `NewChaosServer(t)`、`FaultyFrontier`、`FaultyDownloader`、`FaultyFilter`、`FaultyPipeline` 及 `AssertNoGoroutineLeak`。
-- **SSOT 脱敏 VCR 磁带（`testkit.OpenCassette`）**：按 `fp1:` 指纹录制并回放确定性离线测试（`VCRReplayOnly`、`VCRRecord`、`VCRRecordMissing`），自动脱敏 URL 凭证与敏感认证请求头。
+- **SSOT 脱敏 VCR 磁带（`testkit.OpenCassette`）**：用 `VCRRecord` / `VCRRecordMissing` 录制一次夹具，随后在 CI 中严格以 `testkit.VCRReplayOnly` 离线回放（未录制 URL 快速失败返回 `testkit.ErrVCRMiss`）。
 
-### 完整 `testkit` VCR 录制/回放单元测试（`OpenCassette` + `VCRReplayOnly`）
-
-先录制一次夹具（使用 `VCRRecord` / `VCRRecordMissing`），随后在 CI 中严格以 `testkit.VCRReplayOnly` 离线回放——任何未录制 URL 均快速失败返回 `testkit.ErrVCRMiss`，同时用 `testkit.AssertNoGoroutineLeak` 校验零 Goroutine 泄漏：
+<details class="anansi-fold">
+<summary>展开完整 <code>testkit</code> VCR 录制/回放单元测试（130 行）</summary>
 
 ```go
 package main
@@ -269,24 +270,26 @@ func TestCatalogSpiderVCRRecordAndReplay(t *testing.T) {
 }
 ```
 
-### 运行单元测试、长稳压测与集成测试
+</details>
+
+### 运行单元测试与长稳压测
 
 ```bash
-# 根模块 + 全部 6 个 ext/* 扩展模块（包含 AST arch_guard_test.go）
+# 根模块 + 全部 7 个 ext/* 扩展模块（含 AST arch_guard_test.go）
 go vet ./... && go test -race -count=1 ./...
-for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+for mod in ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
   (cd "$mod" && go vet ./... && go test -race -count=1 ./...)
 done
 
 # 混沌长稳压测（覆盖 429/WAF/慢速响应/连接重置/重定向/gzip 及 Goroutine/堆内存/FD 上限）
 (cd benchmarks && GOWORK=off go run ./soak -duration 10s -concurrency 8)
-
-# 集成测试套件（//go:build integration）
-(cd ext/redis && go test -race -tags=integration -count=1 ./...)
-(cd ext/sql   && go test -race -tags=integration -count=1 ./...) # ANANSI_TEST_PG_DSN / ANANSI_TEST_MYSQL_DSN
-(cd ext/mongo && go test -race -tags=integration -count=1 ./...) # ANANSI_TEST_MONGO_URI
-(cd ext/rod   && go test -race -tags=integration -count=1 ./...) # 本机 Chromium/Chrome
-(cd ext/tls   && go test -race -tags=integration -count=1 ./...) # 实网 TLS 指纹校验
 ```
 
-完整的 `GOWORK=off` 校验与发布标签校验命令详见 [生产级实践示例](../recipes.md)。
+> [!TIP]
+> 独立 `GOWORK=off` 校验、`./scripts/verify_release_tags.sh` 以及完整 `//go:build integration` 集成测试矩阵见 [模块与 SPI 速查](../recipes.md)。
+
+## 下一步
+
+- [模块与 SPI 速查](../recipes.md) — 完整 8 模块目录、哨兵错误与集成测试套件
+- [架构设计 v5](../architecture.md) — 六大系统不变量与 AST 架构守卫规则
+- [常见问题](faq.md) — 常见运行时错误与本地文档预览指南
