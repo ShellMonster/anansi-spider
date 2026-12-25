@@ -1,6 +1,7 @@
 package anansi
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 )
@@ -11,6 +12,7 @@ import (
 // arrays.
 var (
 	chromeHeaderOrder = []string{
+		"content-length",
 		"sec-ch-ua",
 		"sec-ch-ua-mobile",
 		"sec-ch-ua-platform",
@@ -22,9 +24,11 @@ var (
 		"sec-ch-ua-platform-version",
 		"sec-ch-ua-wow64",
 		"sec-ch-ua-form-factors",
+		"content-type",
 		"upgrade-insecure-requests",
 		"user-agent",
 		"accept",
+		"origin",
 		"sec-fetch-site",
 		"sec-fetch-mode",
 		"sec-fetch-user",
@@ -42,6 +46,9 @@ var (
 		"accept-language",
 		"accept-encoding",
 		"referer",
+		"content-type",
+		"content-length",
+		"origin",
 		"upgrade-insecure-requests",
 		"sec-fetch-dest",
 		"sec-fetch-mode",
@@ -53,6 +60,8 @@ var (
 	}
 
 	safariHeaderOrder = []string{
+		"content-type",
+		"origin",
 		"accept",
 		"sec-fetch-site",
 		"sec-fetch-dest",
@@ -60,6 +69,7 @@ var (
 		"sec-fetch-mode",
 		"user-agent",
 		"referer",
+		"content-length",
 		"accept-encoding",
 		"cookie",
 		"priority",
@@ -83,6 +93,110 @@ func FirefoxHeaderOrder() []string {
 // wire header order, including Fetch Metadata, Referer, Cookie, and Priority.
 func SafariHeaderOrder() []string {
 	return slices.Clone(safariHeaderOrder)
+}
+
+// multiLabelPublicSuffixes lists common multi-label effective TLDs used by
+// DeriveSecFetchSite to determine schemefully same-site registrable domains
+// (eTLD+1) without external dependencies (ADR-01).
+var multiLabelPublicSuffixes = map[string]struct{}{
+	"co.uk": {}, "org.uk": {}, "ac.uk": {}, "gov.uk": {},
+	"com.cn": {}, "net.cn": {}, "org.cn": {}, "gov.cn": {}, "edu.cn": {},
+	"com.au": {}, "net.au": {}, "org.au": {},
+	"co.jp": {}, "ne.jp": {}, "or.jp": {}, "ac.jp": {}, "go.jp": {},
+	"com.br": {}, "com.tw": {}, "com.hk": {}, "com.sg": {},
+	"co.kr": {}, "co.in": {}, "co.nz": {}, "com.mx": {}, "com.tr": {},
+	"co.za": {}, "com.ua": {}, "com.pl": {}, "com.ar": {}, "com.my": {},
+	"com.vn": {}, "co.id": {}, "co.th": {}, "com.ph": {},
+}
+
+// DeriveSecFetchSite computes the W3C Fetch Metadata Sec-Fetch-Site header
+// value ("none", "same-origin", "same-site", or "cross-site") for a request
+// initiated from sourceURL (e.g., Origin or Referer) to targetURL.
+//
+// It returns "none" when sourceURL is empty/whitespace-only, "cross-site" when
+// sourceURL is non-empty but either URL is opaque or fails CanonicalOrigin
+// (e.g., "null", "data:", "file:", "ftp://", or malformed URLs), "same-origin"
+// when canonical origins match, "same-site" when schemes match and both hosts
+// resolve to the same WHATWG HTML §7.1.5 site (registrable domain eTLD+1, or
+// falling back to the canonical host/normalized IP literal when no registrable
+// domain exists, ignoring port), and "cross-site" otherwise.
+func DeriveSecFetchSite(sourceURL, targetURL string) string {
+	if strings.TrimSpace(sourceURL) == "" {
+		return "none"
+	}
+	srcOrigin, ok1 := CanonicalOrigin(sourceURL)
+	dstOrigin, ok2 := CanonicalOrigin(targetURL)
+	if !ok1 || !ok2 {
+		return "cross-site"
+	}
+	if srcOrigin == dstOrigin {
+		return "same-origin"
+	}
+	srcScheme, srcHost := splitCanonicalOrigin(srcOrigin)
+	dstScheme, dstHost := splitCanonicalOrigin(dstOrigin)
+	if srcScheme != dstScheme {
+		return "cross-site"
+	}
+	srcSite := siteForHost(srcHost)
+	dstSite := siteForHost(dstHost)
+	if srcSite != "" && srcSite == dstSite {
+		return "same-site"
+	}
+	return "cross-site"
+}
+
+func siteForHost(host string) string {
+	if site := registrableSite(host); site != "" {
+		return site
+	}
+	host = CanonicalHost(host)
+	if host == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.String()
+	}
+	return host
+}
+
+func splitCanonicalOrigin(origin string) (scheme, host string) {
+	scheme, rest, _ := strings.Cut(origin, "://")
+	if strings.HasPrefix(rest, "[") {
+		if end := strings.IndexByte(rest, ']'); end > 1 {
+			return scheme, rest[1:end]
+		}
+		return scheme, ""
+	}
+	host, _, _ = strings.Cut(rest, ":")
+	return scheme, host
+}
+
+func registrableSite(host string) string {
+	host = CanonicalHost(host)
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return ""
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return ""
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return ""
+	}
+	for _, lbl := range labels {
+		if lbl == "" {
+			return ""
+		}
+	}
+	n := len(labels)
+	last2 := labels[n-2] + "." + labels[n-1]
+	if _, multi := multiLabelPublicSuffixes[last2]; multi {
+		if n < 3 {
+			return ""
+		}
+		return labels[n-3] + "." + last2
+	}
+	return last2
 }
 
 // ParseAcceptLanguageTags parses an RFC 9110 Accept-Language header value into

@@ -155,6 +155,11 @@ func IdentityMiddleware(picker *ProfilePicker, opts ...IdentityOption) Middlewar
 						(strings.EqualFold(k, "Accept") || strings.EqualFold(k, "Priority")) {
 						continue
 					}
+					if mode == ModeDocument && profile.Kind != ProfileCrawler && strings.EqualFold(k, "Sec-Fetch-Site") {
+						if site, ok := deriveRequestSecFetchSite(req.Headers, req.URL); ok && strings.EqualFold(strings.TrimSpace(v), "none") {
+							v = site
+						}
+					}
 					if applyHeader(k, v) && strings.EqualFold(k, "Accept-Encoding") {
 						attempt.profileStampedAcceptEncoding = true
 					}
@@ -169,14 +174,7 @@ func IdentityMiddleware(picker *ProfilePicker, opts ...IdentityOption) Middlewar
 						applyHeader("Priority", "u=1, i")
 						applyHeader("Sec-Fetch-Dest", "empty")
 						applyHeader("Sec-Fetch-Mode", "cors")
-						site := "none"
-						if ref := req.Headers.Get("Referer"); ref != "" {
-							refOrigin, ok1 := CanonicalOrigin(ref)
-							reqOrigin, ok2 := CanonicalOrigin(req.URL)
-							if ok1 && ok2 && refOrigin == reqOrigin {
-								site = "same-origin"
-							}
-						}
+						site, _ := deriveRequestSecFetchSite(req.Headers, req.URL)
 						applyHeader("Sec-Fetch-Site", site)
 					}
 				}
@@ -232,6 +230,20 @@ func IsFetchOverrideHeader(key string) bool {
 	return strings.EqualFold(key, "Sec-Fetch-Dest") ||
 		strings.EqualFold(key, "Sec-Fetch-Mode") ||
 		strings.EqualFold(key, "Sec-Fetch-Site")
+}
+
+func deriveRequestSecFetchSite(headers http.Header, targetURL string) (string, bool) {
+	if headers == nil {
+		return "none", false
+	}
+	src := strings.TrimSpace(headers.Get("Origin"))
+	if src == "" {
+		src = strings.TrimSpace(headers.Get("Referer"))
+	}
+	if src == "" {
+		return "none", false
+	}
+	return DeriveSecFetchSite(src, targetURL), true
 }
 
 // RandomUAMiddleware returns a convenience Middleware backed by built-in

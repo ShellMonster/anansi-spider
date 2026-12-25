@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -131,8 +132,16 @@ func (e *tlsClientEngine) getClient(
 	}
 
 	// QUIC/UDP dials in tls-client bypass custom DialContext, SafeDialer, and
-	// TargetIP routing. Force HTTP/3 off whenever any of those are active.
-	enableH3 := !e.cfg.DisableHTTP3 && e.safeDialer == nil && e.cfg.DialContext == nil && boundIP == ""
+	// TargetIP routing; DisableHTTP2 forces HTTP/1.1 (incompatible with HTTP/3
+	// protocol racing); and non-SOCKS5 proxies (HTTP/HTTPS/SOCKS4) only support
+	// TCP and cannot tunnel QUIC/UDP. Force HTTP/3 off whenever any of those
+	// are active.
+	enableH3 := !e.cfg.DisableHTTP3 &&
+		!e.cfg.DisableHTTP2 &&
+		e.safeDialer == nil &&
+		e.cfg.DialContext == nil &&
+		boundIP == "" &&
+		proxySupportsHTTP3(proxyURLStr)
 	if !enableH3 && profile.hasOnlyH3ALPN {
 		return nil, "", nil, fmt.Errorf("%w: ALPNProtocols must contain at least one non-h3 protocol when HTTP/3 is disabled", ErrInvalidFingerprint)
 	}
@@ -272,6 +281,8 @@ func (e *tlsClientEngine) newClient(
 
 	if !enableH3 {
 		opts = append(opts, tls_client.WithDisableHttp3())
+	} else {
+		opts = append(opts, tls_client.WithProtocolRacing())
 	}
 	if e.cfg.DisableHTTP2 {
 		opts = append(opts, tls_client.WithForceHttp1())
@@ -313,4 +324,20 @@ func (e *tlsClientEngine) newClient(
 		return nil, nil, fmt.Errorf("anansi/tls: create tls-client: %w", anansi.SanitizeURLError(err, proxyURL))
 	}
 	return client, dialFn, nil
+}
+
+// proxySupportsHTTP3 reports whether proxyURL can tunnel QUIC/UDP traffic for
+// tls-client HTTP/3 protocol racing: direct connections (empty proxyURL) and
+// SOCKS5/SOCKS5h proxies support UDP ASSOCIATE, whereas TCP-only HTTP, HTTPS,
+// and SOCKS4 proxies do not.
+func proxySupportsHTTP3(proxyURL string) bool {
+	if proxyURL == "" {
+		return true
+	}
+	u, err := url.Parse(proxyURL)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	return scheme == "socks5" || scheme == "socks5h"
 }
