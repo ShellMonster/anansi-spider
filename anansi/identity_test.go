@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -488,6 +489,302 @@ func TestRandomUAMiddleware(t *testing.T) {
 		if _, err := dl(context.Background(), &anansi.Attempt{Request: req}); err != nil {
 			t.Fatalf("download failed: %v", err)
 		}
+	}
+}
+
+func TestParseAcceptLanguageTags(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		header string
+		want   []string
+	}{
+		{
+			name:   "english_default",
+			header: "en-US,en;q=0.9",
+			want:   []string{"en-US", "en"},
+		},
+		{
+			name:   "chinese_and_english",
+			header: "zh-CN,zh;q=0.9,en;q=0.8",
+			want:   []string{"zh-CN", "zh", "en"},
+		},
+		{
+			name:   "wildcard_and_case_insensitive_dedup",
+			header: "en-US, *;q=0.1, EN-us;q=0.5",
+			want:   []string{"en-US"},
+		},
+		{
+			name:   "underscore_ows_and_multiple_params",
+			header: "fr_FR, \t de-DE;q=0.8;level=1 , ja ",
+			want:   []string{"fr_FR", "de-DE", "ja"},
+		},
+		{
+			name:   "control_char_injection_rejected",
+			header: "en-US\r\nX-Injected: 1",
+			want:   nil,
+		},
+		{
+			name:   "control_char_in_param_rejected",
+			header: "en-US;q=0.9\r\nX-Injected: 1",
+			want:   nil,
+		},
+		{
+			name:   "mixed_valid_and_control_or_invalid_chars",
+			header: "en-US, bad\x00tag, zh-CN, evil\ntag, <script>, fr-FR;q=0.5\r\n, de",
+			want:   []string{"en-US", "zh-CN", "de"},
+		},
+		{
+			name:   "empty_input",
+			header: "",
+			want:   nil,
+		},
+		{
+			name:   "whitespace_and_wildcards_only",
+			header: " , *;q=0.5, ;q=0.1 ",
+			want:   nil,
+		},
+		{
+			name:   "q_zero_variants_rejected",
+			header: "en-US, fr;q=0, de;q=0., es;q=0.0, it;q=0.00, pt;q=0.000, nl;Q=0, sv;Q=0.000, ja;q=0.5",
+			want:   []string{"en-US", "ja"},
+		},
+		{
+			name:   "multi_param_q_zero_and_duplicate_q_rejected",
+			header: "fr;foo=1;q=0.000, de;q=0.5;q=0, zh-CN;level=1;q=0.8",
+			want:   []string{"zh-CN"},
+		},
+		{
+			name:   "valid_rfc9110_qvalue_boundaries",
+			header: "en;q=1, fr;q=1., de;q=1.0, es;q=1.00, it;q=1.000, pt;q=0.5, nl;q=0.95, ja;q=0.123, ko;q=0.001, sv;Q=0.8",
+			want:   []string{"en", "fr", "de", "es", "it", "pt", "nl", "ja", "ko", "sv"},
+		},
+		{
+			name:   "malformed_qvalues_rejected",
+			header: "en;q=abc, fr;q=1.5, de;q=-0.2, es;q=, it;q=0.1234, pt;q=1.0000, nl;q=1.01, sv;q=.5, no;q=+0.5, fi;q, da;q=2, pl;q=00.5, ok-OK;q=0.7",
+			want:   []string{"ok-OK"},
+		},
+		{
+			name:   "structurally_invalid_bcp47_tags_rejected",
+			header: "---, ___, -en, _en, en-, en_, en--US, en__US, en-_US, 123, 1en, en1, abcdefghi, en-123456789, es-419, zh-Hans-CN, abcdefgh-12345678",
+			want:   []string{"es-419", "zh-Hans-CN", "abcdefgh-12345678"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := anansi.ParseAcceptLanguageTags(tc.header)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("ParseAcceptLanguageTags(%q) = %#v, want %#v", tc.header, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCanonicalHeaderOrdersAndDocumentPriority(t *testing.T) {
+	t.Parallel()
+
+	// Clone isolation & lowercase uniqueness invariants.
+	orders := []struct {
+		name string
+		fn   func() []string
+		must []string
+	}{
+		{
+			name: "chrome",
+			fn:   anansi.ChromeHeaderOrder,
+			must: []string{
+				"sec-ch-ua",
+				"sec-ch-ua-arch",
+				"sec-ch-ua-full-version",
+				"sec-ch-ua-full-version-list",
+				"upgrade-insecure-requests",
+				"user-agent",
+				"accept",
+				"sec-fetch-site",
+				"referer",
+				"accept-encoding",
+				"accept-language",
+				"cookie",
+				"priority",
+			},
+		},
+		{
+			name: "firefox",
+			fn:   anansi.FirefoxHeaderOrder,
+			must: []string{
+				"user-agent",
+				"accept",
+				"accept-language",
+				"accept-encoding",
+				"referer",
+				"upgrade-insecure-requests",
+				"sec-fetch-dest",
+				"sec-fetch-mode",
+				"sec-fetch-site",
+				"sec-fetch-user",
+				"cookie",
+				"priority",
+				"te",
+			},
+		},
+		{
+			name: "safari",
+			fn:   anansi.SafariHeaderOrder,
+			must: []string{
+				"accept",
+				"sec-fetch-site",
+				"sec-fetch-dest",
+				"accept-language",
+				"sec-fetch-mode",
+				"user-agent",
+				"referer",
+				"accept-encoding",
+				"cookie",
+				"priority",
+			},
+		},
+	}
+
+	for _, tc := range orders {
+		got := tc.fn()
+		if len(got) == 0 {
+			t.Fatalf("%s header order is empty", tc.name)
+		}
+		seen := make(map[string]struct{}, len(got))
+		for _, h := range got {
+			if h != strings.ToLower(h) {
+				t.Errorf("%s header order entry %q is not lowercase", tc.name, h)
+			}
+			if _, dup := seen[h]; dup {
+				t.Errorf("%s header order has duplicate entry %q", tc.name, h)
+			}
+			seen[h] = struct{}{}
+		}
+		lastIdx := -1
+		for _, want := range tc.must {
+			idx := slices.Index(got, want)
+			if idx == -1 {
+				t.Errorf("%s header order missing %q: %v", tc.name, want, got)
+				continue
+			}
+			if idx <= lastIdx {
+				t.Errorf("%s header %q at index %d out of order (prev=%d): %v", tc.name, want, idx, lastIdx, got)
+			}
+			lastIdx = idx
+		}
+
+		// Verify mutating returned slice does not mutate backing SSOT slice.
+		orig0 := got[0]
+		got[0] = "mutated"
+		if fresh := tc.fn(); fresh[0] != orig0 {
+			t.Fatalf("%s header order leaked caller mutation: got %q, want %q", tc.name, fresh[0], orig0)
+		}
+	}
+
+	// Verify built-in browser profiles use canonical SSOT HeaderOrder and Priority: u=0, i.
+	for _, cat := range []anansi.BrowserCategory{
+		anansi.CategoryChrome,
+		anansi.CategoryMobileChrome,
+		anansi.CategoryFirefox,
+		anansi.CategorySafari,
+		anansi.CategoryEdge,
+		anansi.CategoryCrawler,
+	} {
+		for _, p := range anansi.BuiltinProfiles(cat) {
+			if cat == anansi.CategoryCrawler {
+				if p.Headers["Priority"] != "" {
+					t.Errorf("crawler profile %q should not set Priority, got %q", p.Name, p.Headers["Priority"])
+				}
+				continue
+			}
+			if got := p.Headers["Priority"]; got != "u=0, i" {
+				t.Errorf("profile %q ModeDocument Priority = %q, want %q", p.Name, got, "u=0, i")
+			}
+			var wantOrder []string
+			switch {
+			case p.Browser == anansi.BrowserFirefox:
+				wantOrder = anansi.FirefoxHeaderOrder()
+			case p.Browser == anansi.BrowserSafari || (p.Browser == anansi.BrowserChrome && p.OS == "ios"):
+				wantOrder = anansi.SafariHeaderOrder()
+			default:
+				wantOrder = anansi.ChromeHeaderOrder()
+			}
+			if !slices.Equal(p.HeaderOrder, wantOrder) {
+				t.Errorf("profile %q HeaderOrder = %v, want %v", p.Name, p.HeaderOrder, wantOrder)
+			}
+		}
+	}
+}
+
+func TestIdentityMiddlewarePriorityAndModeFetchSemantics(t *testing.T) {
+	t.Parallel()
+
+	picker := anansi.NewProfilePicker(
+		anansi.WithBrowserCategories(anansi.CategoryChrome),
+		anansi.WithOS("macos"),
+	)
+	mw := anansi.IdentityMiddleware(picker)
+
+	var lastHeaders http.Header
+	dl := mw(func(_ context.Context, attempt *anansi.Attempt) (*anansi.Response, error) {
+		lastHeaders = attempt.Request.Headers.Clone()
+		return &anansi.Response{StatusCode: http.StatusOK, Request: attempt.Request}, nil
+	})
+
+	// 1. ModeDocument defaults to Priority: u=0, i and HTML Accept.
+	reqDoc := anansi.NewRequest("https://example.com/page")
+	if _, err := dl(context.Background(), &anansi.Attempt{Request: reqDoc}); err != nil {
+		t.Fatalf("ModeDocument request failed: %v", err)
+	}
+	if got := lastHeaders.Get("Priority"); got != "u=0, i" {
+		t.Fatalf("ModeDocument Priority = %q, want %q", got, "u=0, i")
+	}
+	if got := lastHeaders.Get("Accept"); !strings.Contains(got, "text/html") {
+		t.Fatalf("ModeDocument Accept = %q, want text/html document Accept", got)
+	}
+
+	// 2. ModeFetch defaults to Accept: */* and Priority: u=1, i.
+	reqFetch := anansi.NewRequest("https://example.com/api/items")
+	_ = reqFetch.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+	if _, err := dl(context.Background(), &anansi.Attempt{Request: reqFetch}); err != nil {
+		t.Fatalf("ModeFetch request failed: %v", err)
+	}
+	if got := lastHeaders.Get("Accept"); got != "*/*" {
+		t.Fatalf("ModeFetch Accept = %q, want %q", got, "*/*")
+	}
+	if got := lastHeaders.Get("Priority"); got != "u=1, i" {
+		t.Fatalf("ModeFetch Priority = %q, want %q", got, "u=1, i")
+	}
+
+	// 3. ModeFetch preserves caller-explicit Accept and Priority headers.
+	reqExplicit := anansi.NewRequest(
+		"https://example.com/api/items",
+		anansi.WithHeader("Accept", "application/json"),
+		anansi.WithHeader("Priority", "u=3"),
+	)
+	_ = reqExplicit.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+	if _, err := dl(context.Background(), &anansi.Attempt{Request: reqExplicit}); err != nil {
+		t.Fatalf("ModeFetch explicit request failed: %v", err)
+	}
+	if got := lastHeaders.Get("Accept"); got != "application/json" {
+		t.Fatalf("ModeFetch clobbered explicit Accept: got %q, want application/json", got)
+	}
+	if got := lastHeaders.Get("Priority"); got != "u=3" {
+		t.Fatalf("ModeFetch clobbered explicit Priority: got %q, want u=3", got)
+	}
+
+	// 4. ModeDocument preserves caller-explicit Priority.
+	reqDocExplicit := anansi.NewRequest(
+		"https://example.com/page",
+		anansi.WithHeader("Priority", "u=2, i"),
+	)
+	if _, err := dl(context.Background(), &anansi.Attempt{Request: reqDocExplicit}); err != nil {
+		t.Fatalf("ModeDocument explicit Priority request failed: %v", err)
+	}
+	if got := lastHeaders.Get("Priority"); got != "u=2, i" {
+		t.Fatalf("ModeDocument clobbered explicit Priority: got %q, want u=2, i", got)
 	}
 }
 

@@ -1,35 +1,6 @@
 package anansi
 
-import "slices"
-
 const chromiumAcceptHeader = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
-
-var (
-	chromiumHeaderOrder = []string{
-		"Sec-Ch-Ua",
-		"Sec-Ch-Ua-Mobile",
-		"Sec-Ch-Ua-Platform",
-		"Upgrade-Insecure-Requests",
-		"User-Agent",
-		"Accept",
-		"Sec-Fetch-Site",
-		"Sec-Fetch-Mode",
-		"Sec-Fetch-User",
-		"Sec-Fetch-Dest",
-		"Accept-Encoding",
-		"Accept-Language",
-	}
-
-	safariHeaderOrder = []string{
-		"Accept",
-		"Sec-Fetch-Site",
-		"Sec-Fetch-Mode",
-		"User-Agent",
-		"Sec-Fetch-Dest",
-		"Accept-Language",
-		"Accept-Encoding",
-	}
-)
 
 func chromeDesktopProfile(osName, major, fullVersion string, weight int) BrowserProfile {
 	var uaOS, platform, platformVer, arch, wow64 string
@@ -77,6 +48,7 @@ func chromeDesktopProfile(osName, major, fullVersion string, weight int) Browser
 			"Sec-Fetch-Dest":            "document",
 			"Accept-Encoding":           "gzip, deflate, br, zstd",
 			"Accept-Language":           "en-US,en;q=0.9",
+			"Priority":                  "u=0, i",
 		},
 		HighEntropyHints: map[string]string{
 			"Sec-Ch-Ua-Arch":              arch,
@@ -87,7 +59,7 @@ func chromeDesktopProfile(osName, major, fullVersion string, weight int) Browser
 			"Sec-Ch-Ua-Platform-Version":  platformVer,
 			"Sec-Ch-Ua-WoW64":             wow64,
 		},
-		HeaderOrder: slices.Clone(chromiumHeaderOrder),
+		HeaderOrder: ChromeHeaderOrder(),
 		Weight:      weight,
 	}
 }
@@ -114,6 +86,7 @@ func chromeMobileAndroidProfile(name, model, androidVer, major, fullVersion stri
 			"Sec-Fetch-Dest":            "document",
 			"Accept-Encoding":           "gzip, deflate, br, zstd",
 			"Accept-Language":           "en-US,en;q=0.9",
+			"Priority":                  "u=0, i",
 		},
 		HighEntropyHints: map[string]string{
 			"Sec-Ch-Ua-Arch":              `""`,
@@ -124,7 +97,7 @@ func chromeMobileAndroidProfile(name, model, androidVer, major, fullVersion stri
 			"Sec-Ch-Ua-Platform-Version":  `"` + androidVer + `"`,
 			"Sec-Ch-Ua-WoW64":             "?0",
 		},
-		HeaderOrder: slices.Clone(chromiumHeaderOrder),
+		HeaderOrder: ChromeHeaderOrder(),
 		Weight:      weight,
 	}
 }
@@ -146,8 +119,9 @@ func chromeMobileIOSProfile(name, iosUA, major, fullVersion string, weight int) 
 			"Sec-Fetch-Dest":  "document",
 			"Accept-Encoding": "gzip, deflate, br",
 			"Accept-Language": "en-US,en;q=0.9",
+			"Priority":        "u=0, i",
 		},
-		HeaderOrder: slices.Clone(safariHeaderOrder),
+		HeaderOrder: SafariHeaderOrder(),
 		Weight:      weight,
 	}
 }
@@ -184,19 +158,8 @@ func firefoxDesktopProfile(osName, major string, weight int) BrowserProfile {
 			"Sec-Fetch-User":            "?1",
 			"Priority":                  "u=0, i",
 		},
-		HeaderOrder: []string{
-			"User-Agent",
-			"Accept",
-			"Accept-Language",
-			"Accept-Encoding",
-			"Upgrade-Insecure-Requests",
-			"Sec-Fetch-Dest",
-			"Sec-Fetch-Mode",
-			"Sec-Fetch-Site",
-			"Sec-Fetch-User",
-			"Priority",
-		},
-		Weight: weight,
+		HeaderOrder: FirefoxHeaderOrder(),
+		Weight:      weight,
 	}
 }
 
@@ -238,6 +201,7 @@ func edgeDesktopProfile(osName, major, fullVersion string, weight int) BrowserPr
 			"Sec-Fetch-Dest":            "document",
 			"Accept-Encoding":           "gzip, deflate, br, zstd",
 			"Accept-Language":           "en-US,en;q=0.9",
+			"Priority":                  "u=0, i",
 		},
 		HighEntropyHints: map[string]string{
 			"Sec-Ch-Ua-Arch":              arch,
@@ -248,7 +212,7 @@ func edgeDesktopProfile(osName, major, fullVersion string, weight int) BrowserPr
 			"Sec-Ch-Ua-Platform-Version":  platformVer,
 			"Sec-Ch-Ua-WoW64":             "?0",
 		},
-		HeaderOrder: slices.Clone(chromiumHeaderOrder),
+		HeaderOrder: ChromeHeaderOrder(),
 		Weight:      weight,
 	}
 }
@@ -270,8 +234,9 @@ func safariProfile(name string, kind ProfileKind, osName, version, ua, tlsKey st
 			"Sec-Fetch-Dest":  "document",
 			"Accept-Language": "en-US,en;q=0.9",
 			"Accept-Encoding": "gzip, deflate, br",
+			"Priority":        "u=0, i",
 		},
-		HeaderOrder: slices.Clone(safariHeaderOrder),
+		HeaderOrder: SafariHeaderOrder(),
 		Weight:      weight,
 	}
 }
@@ -292,10 +257,10 @@ func crawlerProfile(name, version, ua, acceptLang string, weight int) BrowserPro
 			"Accept-Language": acceptLang,
 		},
 		HeaderOrder: []string{
-			"User-Agent",
-			"Accept",
-			"Accept-Encoding",
-			"Accept-Language",
+			"user-agent",
+			"accept",
+			"accept-encoding",
+			"accept-language",
 		},
 		Weight: weight,
 	}

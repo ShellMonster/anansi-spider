@@ -21,69 +21,13 @@ const (
 	acceptEncodingStandard = "gzip, deflate"
 )
 
-var (
-	chromeHeaderOrder = []string{
-		"sec-ch-ua",
-		"sec-ch-ua-mobile",
-		"sec-ch-ua-platform",
-		"sec-ch-ua-arch",
-		"sec-ch-ua-bitness",
-		"sec-ch-ua-full-version-list",
-		"sec-ch-ua-model",
-		"sec-ch-ua-platform-version",
-		"sec-ch-ua-wow64",
-		"sec-ch-ua-form-factors",
-		"upgrade-insecure-requests",
-		"user-agent",
-		"accept",
-		"sec-fetch-site",
-		"sec-fetch-mode",
-		"sec-fetch-user",
-		"sec-fetch-dest",
-		"referer",
-		"accept-encoding",
-		"accept-language",
-		"cookie",
-		"priority",
-	}
-
-	firefoxHeaderOrder = []string{
-		"user-agent",
-		"accept",
-		"accept-language",
-		"accept-encoding",
-		"referer",
-		"upgrade-insecure-requests",
-		"sec-fetch-dest",
-		"sec-fetch-mode",
-		"sec-fetch-site",
-		"sec-fetch-user",
-		"cookie",
-		"priority",
-		"te",
-	}
-
-	safariHeaderOrder = []string{
-		"accept",
-		"sec-fetch-site",
-		"sec-fetch-dest",
-		"accept-language",
-		"sec-fetch-mode",
-		"user-agent",
-		"referer",
-		"accept-encoding",
-		"cookie",
-		"priority",
-	}
-
-	androidOkHttpHeaderOrder = []string{
-		"user-agent",
-		"accept",
-		"accept-encoding",
-		"accept-language",
-		"cookie",
-	}
-)
+var androidOkHttpHeaderOrder = []string{
+	"user-agent",
+	"accept",
+	"accept-encoding",
+	"accept-language",
+	"cookie",
+}
 
 func makeChromeProfileWithKey(name, tlsKey, version string) Profile {
 	ua := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + version + ".0.0.0 Safari/537.36"
@@ -94,11 +38,12 @@ func makeChromeProfileWithKey(name, tlsKey, version string) Profile {
 		Mobile:       false,
 		TLSClientKey: tlsKey,
 		UserAgent:    ua,
-		HeaderOrder:  slices.Clone(chromeHeaderOrder),
+		HeaderOrder:  anansi.ChromeHeaderOrder(),
 		DefaultHeaders: http.Header{
 			"Accept":                    {acceptHTMLChrome},
 			"Accept-Encoding":           {acceptEncodingModern},
 			"Accept-Language":           {acceptLangDefault},
+			"Priority":                  {"u=0, i"},
 			"Sec-Ch-Ua":                 {secCHUA},
 			"Sec-Ch-Ua-Mobile":          {"?0"},
 			"Sec-Ch-Ua-Platform":        {`"macOS"`},
@@ -127,11 +72,12 @@ func makeFirefoxProfile(version string) Profile {
 		Mobile:       false,
 		TLSClientKey: key,
 		UserAgent:    ua,
-		HeaderOrder:  slices.Clone(firefoxHeaderOrder),
+		HeaderOrder:  anansi.FirefoxHeaderOrder(),
 		DefaultHeaders: http.Header{
 			"Accept":                    {acceptHTMLFirefox},
 			"Accept-Encoding":           {acceptEncodingModern},
 			"Accept-Language":           {acceptLangDefault},
+			"Priority":                  {"u=0, i"},
 			"Sec-Fetch-Dest":            {"document"},
 			"Sec-Fetch-Mode":            {"navigate"},
 			"Sec-Fetch-Site":            {"none"},
@@ -151,11 +97,12 @@ func makeSafariDesktopProfile(key, safariVersion, osToken string) Profile {
 		Mobile:       false,
 		TLSClientKey: key,
 		UserAgent:    ua,
-		HeaderOrder:  slices.Clone(safariHeaderOrder),
+		HeaderOrder:  anansi.SafariHeaderOrder(),
 		DefaultHeaders: http.Header{
 			"Accept":          {acceptHTMLSafari},
 			"Accept-Encoding": {acceptEncodingSafari},
 			"Accept-Language": {acceptLangDefault},
+			"Priority":        {"u=0, i"},
 			"Sec-Fetch-Dest":  {"document"},
 			"Sec-Fetch-Mode":  {"navigate"},
 			"Sec-Fetch-Site":  {"none"},
@@ -173,11 +120,12 @@ func makeSafariIOSProfile(key, iosToken, safariVersion string) Profile {
 		Mobile:       true,
 		TLSClientKey: key,
 		UserAgent:    ua,
-		HeaderOrder:  slices.Clone(safariHeaderOrder),
+		HeaderOrder:  anansi.SafariHeaderOrder(),
 		DefaultHeaders: http.Header{
 			"Accept":          {acceptHTMLSafari},
 			"Accept-Encoding": {acceptEncodingSafari},
 			"Accept-Language": {acceptLangDefault},
+			"Priority":        {"u=0, i"},
 			"Sec-Fetch-Dest":  {"document"},
 			"Sec-Fetch-Mode":  {"navigate"},
 			"Sec-Fetch-Site":  {"none"},

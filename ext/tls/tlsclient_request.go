@@ -89,17 +89,25 @@ func buildFHTTPRequestForAttempt(
 				if explicitFetchMode && (anansi.IsNavOnlyHeader(k) || anansi.IsFetchOverrideHeader(k)) {
 					continue
 				}
+				if explicitFetchMode && browserProfile.Kind != anansi.ProfileCrawler &&
+					(strings.EqualFold(k, "Accept") || strings.EqualFold(k, "Priority")) {
+					continue
+				}
 				freq.Header[fhttp.CanonicalHeaderKey(k)] = []string{v}
 			}
 			if browserProfile.UA != "" {
 				freq.Header["User-Agent"] = []string{browserProfile.UA}
 			}
 		} else {
+			browserFetch := profile.isBrowserFetchProfile()
 			for k, vals := range profile.DefaultHeaders {
 				if len(vals) == 0 {
 					continue
 				}
 				if explicitFetchMode && (anansi.IsNavOnlyHeader(k) || anansi.IsFetchOverrideHeader(k)) {
+					continue
+				}
+				if explicitFetchMode && browserFetch && (strings.EqualFold(k, "Accept") || strings.EqualFold(k, "Priority")) {
 					continue
 				}
 				for _, v := range vals {
@@ -140,7 +148,7 @@ func buildFHTTPRequestForAttempt(
 			}
 			continue
 		}
-		if applyDefaults && overriddenProfile != nil && isStampedByOverriddenProfile(k, vals, overriddenProfile) {
+		if applyDefaults && overriddenProfile != nil && isStampedByOverriddenProfile(k, vals, overriddenProfile, explicitFetchMode) {
 			continue
 		}
 		ck := fhttp.CanonicalHeaderKey(k)
@@ -152,9 +160,25 @@ func buildFHTTPRequestForAttempt(
 		recordExtra(ck)
 	}
 
-	// For fetch/XHR requests on non-crawler profiles, fill default Sec-Fetch-*
-	// headers only when absent on the outgoing request (matching IdentityMiddleware).
-	if applyDefaults && explicitFetchMode && (browserProfile == nil || browserProfile.Kind != anansi.ProfileCrawler) {
+	// For fetch/XHR requests on browser profiles, fill default Accept,
+	// Priority, and Sec-Fetch-* headers only when absent on the outgoing
+	// request (matching IdentityMiddleware). Non-browser profiles (e.g.,
+	// crawlers or native Android OkHttp4) skip browser Fetch Metadata/Priority.
+	emitBrowserFetchDefaults := false
+	if browserProfile != nil {
+		emitBrowserFetchDefaults = browserProfile.Kind != anansi.ProfileCrawler
+	} else {
+		emitBrowserFetchDefaults = profile.isBrowserFetchProfile()
+	}
+	if applyDefaults && explicitFetchMode && emitBrowserFetchDefaults {
+		if freq.Header.Get("Accept") == "" {
+			freq.Header["Accept"] = []string{"*/*"}
+			recordExtra("Accept")
+		}
+		if freq.Header.Get("Priority") == "" {
+			freq.Header["Priority"] = []string{"u=1, i"}
+			recordExtra("Priority")
+		}
 		if freq.Header.Get("Sec-Fetch-Dest") == "" {
 			freq.Header["Sec-Fetch-Dest"] = []string{"empty"}
 			recordExtra("Sec-Fetch-Dest")
@@ -222,7 +246,7 @@ func applyDynamicHeaderOrder(freq *fhttp.Request, browserProfile *anansi.Browser
 	case len(profile.HeaderOrder) > 0:
 		order = profile.HeaderOrder
 	default:
-		order = chromeHeaderOrder
+		order = anansi.ChromeHeaderOrder()
 	}
 
 	ordered := make([]string, 0, len(order)+len(freq.Header)+2)
@@ -270,13 +294,29 @@ func applyDynamicHeaderOrder(freq *fhttp.Request, browserProfile *anansi.Browser
 	}
 }
 
-func isStampedByOverriddenProfile(key string, vals []string, overridden *anansi.BrowserProfile) bool {
+func isStampedByOverriddenProfile(key string, vals []string, overridden *anansi.BrowserProfile, explicitFetchMode bool) bool {
 	if overridden == nil || len(vals) != 1 {
 		return false
 	}
 	val := vals[0]
 	if strings.EqualFold(key, "User-Agent") && overridden.UA != "" && val == overridden.UA {
 		return true
+	}
+	if explicitFetchMode && overridden.Kind != anansi.ProfileCrawler {
+		switch {
+		case strings.EqualFold(key, "Accept"):
+			return val == "*/*"
+		case strings.EqualFold(key, "Priority"):
+			return val == "u=1, i"
+		case strings.EqualFold(key, "Sec-Fetch-Dest"):
+			return val == "empty"
+		case strings.EqualFold(key, "Sec-Fetch-Mode"):
+			return val == "cors"
+		case strings.EqualFold(key, "Sec-Fetch-Site"):
+			return val == "none" || val == "same-origin"
+		case anansi.IsNavOnlyHeader(key):
+			return false
+		}
 	}
 	if expected, ok := overridden.LookupHeader(key); ok && val == expected {
 		return true

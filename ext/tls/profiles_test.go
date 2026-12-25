@@ -351,3 +351,31 @@ func TestProfilePickerCrossModuleConsistency(t *testing.T) {
 		}
 	}
 }
+
+func TestSSOTHeaderOrderAndDocumentPriorityConsistency(t *testing.T) {
+	for _, p := range BuiltinProfiles() {
+		switch p.Browser {
+		case "chrome":
+			if !slices.Equal(p.HeaderOrder, anansi.ChromeHeaderOrder()) {
+				t.Errorf("profile %q HeaderOrder = %v, want anansi.ChromeHeaderOrder() %v", p.Name, p.HeaderOrder, anansi.ChromeHeaderOrder())
+			}
+			if got := p.DefaultHeaders.Get("Priority"); got != "u=0, i" {
+				t.Errorf("profile %q DefaultHeaders Priority = %q, want u=0, i", p.Name, got)
+			}
+		case "firefox":
+			if !slices.Equal(p.HeaderOrder, anansi.FirefoxHeaderOrder()) {
+				t.Errorf("profile %q HeaderOrder = %v, want anansi.FirefoxHeaderOrder() %v", p.Name, p.HeaderOrder, anansi.FirefoxHeaderOrder())
+			}
+			if got := p.DefaultHeaders.Get("Priority"); got != "u=0, i" {
+				t.Errorf("profile %q DefaultHeaders Priority = %q, want u=0, i", p.Name, got)
+			}
+		case "safari":
+			if !slices.Equal(p.HeaderOrder, anansi.SafariHeaderOrder()) {
+				t.Errorf("profile %q HeaderOrder = %v, want anansi.SafariHeaderOrder() %v", p.Name, p.HeaderOrder, anansi.SafariHeaderOrder())
+			}
+			if got := p.DefaultHeaders.Get("Priority"); got != "u=0, i" {
+				t.Errorf("profile %q DefaultHeaders Priority = %q, want u=0, i", p.Name, got)
+			}
+		}
+	}
+}
