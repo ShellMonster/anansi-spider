@@ -12,7 +12,7 @@
 
   /* Layout */
   --sidebar-width: 280px;
-  --content-max-width: 860px;
+  --content-max-width: 960px;
   --topbar-height: 56px;
 
   /* Light Palette */
@@ -74,7 +74,7 @@
   --bg-sidebar: #0f172a;
   --bg-card: #111c33;
   --bg-card-hover: #16233d;
-  --bg-surface-subtle: #111c33;
+  --bg-surface-subtle: #16233d;
   --bg-code: #111c33;
   --bg-inline-code: #162033;
   --bg-callout: rgba(129, 140, 248, 0.07);
@@ -1047,11 +1047,21 @@ body.close .content {
    Tables
    ========================================================================== */
 
-.markdown-section table {
-  display: block;
+.markdown-section .table-wrap {
   width: 100%;
+  margin: 1.5rem 0;
   overflow-x: auto;
-  border-collapse: separate;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-card);
+  box-shadow: var(--shadow-xs);
+}
+
+.markdown-section table {
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
   border-spacing: 0;
   margin: 1.5rem 0;
   font-size: 0.875rem;
@@ -1060,6 +1070,18 @@ body.close .content {
   border-radius: 10px;
   background: var(--bg-card);
   box-shadow: var(--shadow-xs);
+}
+
+.markdown-section .table-wrap > table {
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .markdown-section thead {
@@ -1077,27 +1099,113 @@ body.close .content {
 
 .markdown-section th,
 .markdown-section td {
-  padding: 0.68rem 0.9rem;
+  padding: 0.65rem 0.85rem;
   border-bottom: 1px solid var(--border-color);
   text-align: left;
   vertical-align: top;
+  line-height: 1.55;
+}
+
+.markdown-section th[align="right"],
+.markdown-section td[align="right"] {
+  text-align: right;
+}
+
+.markdown-section th[align="center"],
+.markdown-section td[align="center"] {
+  text-align: center;
 }
 
 .markdown-section th {
   font-weight: 600;
   font-size: 0.8rem;
   color: var(--text-primary);
-  white-space: nowrap;
   letter-spacing: 0.01em;
+  background: var(--bg-surface-subtle);
 }
 
 .markdown-section td {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.markdown-section th code,
+.markdown-section td code {
+  font-size: 0.81em;
+  padding: 0.12em 0.36em;
+  overflow-wrap: break-word;
+  word-break: normal;
+  white-space: normal;
 }
 
 .markdown-section tbody tr:last-child td {
   border-bottom: 0;
+}
+
+/* Prevent narrow CJK/label first columns in 2-column tables from collapsing */
+.markdown-section table[data-cols="2"] th:first-child,
+.markdown-section table[data-cols="2"] td:first-child {
+  min-width: 10.5rem;
+}
+
+/* Short key/label first columns (3+ cols): stay single-line, never crush vertically */
+.markdown-section table.table-key-col th:first-child,
+.markdown-section table.table-key-col td:first-child {
+  white-space: nowrap;
+  word-break: keep-all;
+  min-width: 5.5rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.markdown-section table.table-key-col.table-index-col th:first-child,
+.markdown-section table.table-key-col.table-index-col td:first-child {
+  min-width: 2.5rem;
+  width: 2.5rem;
+  text-align: center;
+}
+
+/* Wide comparison tables (4+ columns): balanced column floor + sticky key column */
+.markdown-section table.table-wide th,
+.markdown-section table.table-wide td {
+  padding: 0.62rem 0.68rem;
+}
+
+.markdown-section table.table-wide th:not(:first-child),
+.markdown-section table.table-wide td:not(:first-child),
+.markdown-section table[data-cols="4"] th:not(:first-child),
+.markdown-section table[data-cols="4"] td:not(:first-child),
+.markdown-section table[data-cols="5"] th:not(:first-child),
+.markdown-section table[data-cols="5"] td:not(:first-child),
+.markdown-section table[data-cols="6"] th:not(:first-child),
+.markdown-section table[data-cols="6"] td:not(:first-child) {
+  min-width: 10rem;
+}
+
+.markdown-section table.table-wide:not(.table-key-col) th:first-child,
+.markdown-section table.table-wide:not(.table-key-col) td:first-child {
+  min-width: 11rem;
+}
+
+.markdown-section table.table-wide.table-key-col th:first-child,
+.markdown-section table.table-wide.table-key-col td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background-color: var(--bg-card);
+  box-shadow: 1px 0 0 var(--border-color);
+}
+
+.markdown-section table.table-wide.table-key-col thead th:first-child {
+  background-color: var(--bg-surface-subtle);
+  z-index: 2;
+}
+
+.markdown-section table.table-wide.table-key-col tbody tr:hover td:first-child {
+  background-color: var(--bg-card);
+  background-image: linear-gradient(var(--accent-soft), var(--accent-soft));
 }
 
 /* ==========================================================================
@@ -1663,21 +1771,21 @@ body.close .content {
 
 .sidebar::-webkit-scrollbar,
 .markdown-section pre::-webkit-scrollbar,
-.markdown-section table::-webkit-scrollbar {
+.markdown-section .table-wrap::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 .sidebar::-webkit-scrollbar-thumb,
 .markdown-section pre::-webkit-scrollbar-thumb,
-.markdown-section table::-webkit-scrollbar-thumb {
+.markdown-section .table-wrap::-webkit-scrollbar-thumb {
   background: var(--border-strong);
   border-radius: 999px;
 }
 
 .sidebar::-webkit-scrollbar-track,
 .markdown-section pre::-webkit-scrollbar-track,
-.markdown-section table::-webkit-scrollbar-track {
+.markdown-section .table-wrap::-webkit-scrollbar-track {
   background: transparent;
 }
 
@@ -1801,6 +1909,54 @@ body.close .content {
 
   .markdown-section {
     padding: 4.75rem 1.15rem 3.5rem;
+  }
+
+  .markdown-section th,
+  .markdown-section td,
+  .markdown-section table.table-wide th,
+  .markdown-section table.table-wide td {
+    padding: 0.55rem 0.68rem;
+  }
+
+  .markdown-section th code,
+  .markdown-section td code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .markdown-section table[data-cols="2"] th:first-child,
+  .markdown-section table[data-cols="2"] td:first-child {
+    min-width: 8rem;
+  }
+
+  .markdown-section table.table-wide th:not(:first-child),
+  .markdown-section table.table-wide td:not(:first-child),
+  .markdown-section table[data-cols="4"] th:not(:first-child),
+  .markdown-section table[data-cols="4"] td:not(:first-child),
+  .markdown-section table[data-cols="5"] th:not(:first-child),
+  .markdown-section table[data-cols="5"] td:not(:first-child),
+  .markdown-section table[data-cols="6"] th:not(:first-child),
+  .markdown-section table[data-cols="6"] td:not(:first-child) {
+    min-width: 8.5rem;
+  }
+
+  .markdown-section table.table-key-col th:first-child,
+  .markdown-section table.table-key-col td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background-color: var(--bg-card);
+    box-shadow: 1px 0 0 var(--border-color);
+  }
+
+  .markdown-section table.table-key-col thead th:first-child {
+    background-color: var(--bg-surface-subtle);
+    z-index: 2;
+  }
+
+  .markdown-section table.table-key-col tbody tr:hover td:first-child {
+    background-color: var(--bg-card);
+    background-image: linear-gradient(var(--accent-soft), var(--accent-soft));
   }
 
   .anansi-hero {

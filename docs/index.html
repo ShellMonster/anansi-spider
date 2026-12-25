@@ -918,6 +918,100 @@
       };
     })();
 
+    function measureTableCellVisualWidth(text) {
+      var width = 0;
+      for (var i = 0; i < text.length; i++) {
+        var code = text.charCodeAt(i);
+        if (
+          (code >= 0x2e80 && code <= 0x9fff) ||
+          (code >= 0xac00 && code <= 0xd7af) ||
+          (code >= 0xf900 && code <= 0xfaff) ||
+          (code >= 0xff00 && code <= 0xffef) ||
+          (code >= 0x3000 && code <= 0x303f)
+        ) {
+          width += 2;
+        } else {
+          width += 1;
+        }
+      }
+      return width;
+    }
+
+    function enhanceTables() {
+      var section = document.querySelector('.markdown-section');
+      if (!section) {
+        return;
+      }
+      var tables = section.querySelectorAll('table');
+      for (var i = 0; i < tables.length; i++) {
+        var table = tables[i];
+        var wrap = table.parentElement;
+        if (!wrap || !wrap.classList.contains('table-wrap')) {
+          wrap = document.createElement('div');
+          wrap.className = 'table-wrap';
+          if (table.parentNode) {
+            table.parentNode.insertBefore(wrap, table);
+            wrap.appendChild(table);
+          }
+        }
+
+        var headerRow = table.querySelector('thead tr') || table.querySelector('tr');
+        var cols = 0;
+        if (headerRow && headerRow.children) {
+          for (var c = 0; c < headerRow.children.length; c++) {
+            var cellTag = headerRow.children[c].tagName;
+            if (cellTag === 'TH' || cellTag === 'TD') {
+              var span = parseInt(headerRow.children[c].getAttribute('colspan') || '1', 10);
+              cols += isNaN(span) || span < 1 ? 1 : span;
+            }
+          }
+        }
+
+        var colsStr = String(cols);
+        table.dataset.cols = colsStr;
+        wrap.dataset.cols = colsStr;
+
+        var isWide = cols >= 4;
+        table.classList.toggle('table-wide', isWide);
+        wrap.classList.toggle('table-wide', isWide);
+
+        var isKeyCol = false;
+        var isIndexCol = false;
+        if (cols >= 3 && table.rows && table.rows.length > 0) {
+          isKeyCol = true;
+          isIndexCol = true;
+          for (var r = 0; r < table.rows.length; r++) {
+            var firstCell = table.rows[r].cells && table.rows[r].cells[0];
+            if (!firstCell) {
+              continue;
+            }
+            var rawText = (firstCell.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!rawText) {
+              continue;
+            }
+            var spaceCount = rawText.split(' ').length - 1;
+            var visualWidth = measureTableCellVisualWidth(rawText);
+            if (
+              /https?:\/\//i.test(rawText) ||
+              rawText.length > 22 ||
+              visualWidth > 22 ||
+              spaceCount > 3
+            ) {
+              isKeyCol = false;
+              isIndexCol = false;
+              break;
+            }
+            if (rawText.length > 3 || !/^(?:#|№|\d+\.?)$/.test(rawText)) {
+              isIndexCol = false;
+            }
+          }
+        }
+
+        table.classList.toggle('table-key-col', isKeyCol);
+        table.classList.toggle('table-index-col', isKeyCol && isIndexCol);
+      }
+    }
+
     window.$docsify = {
       name: '<span class="brand-wrap"><img src="assets/logo.svg" alt="Anansi Spider" class="brand-logo" width="26" height="26"><span class="brand-text">Anansi Spider</span></span>',
       nameLink: {
@@ -966,6 +1060,7 @@
       plugins: [
         function (hook) {
           hook.doneEach(function () {
+            enhanceTables();
             renderAllMermaid(false);
             anansiPrefetch.scheduleSidebarIdlePrefetch();
           });
