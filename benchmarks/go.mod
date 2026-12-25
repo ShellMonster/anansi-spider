@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
-	github.com/ShellMonster/anansi-spider v0.0.0
+	github.com/ShellMonster/anansi-spider v0.1.0
 	github.com/ShellMonster/anansi-spider/ext/selector v0.0.0
 	github.com/ShellMonster/anansi-spider/ext/tls v0.0.0
 	github.com/andybalholm/brotli v1.3.0

@@ -3,7 +3,7 @@ module github.com/ShellMonster/anansi-spider/examples/ext
 go 1.27.3
 
 require (
-	github.com/ShellMonster/anansi-spider v0.0.0
+	github.com/ShellMonster/anansi-spider v0.1.0
 	github.com/ShellMonster/anansi-spider/ext/mongo v0.0.0
 	github.com/ShellMonster/anansi-spider/ext/redis v0.0.0
 	github.com/ShellMonster/anansi-spider/ext/rod v0.0.0

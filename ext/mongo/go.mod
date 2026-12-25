@@ -3,7 +3,7 @@ module github.com/ShellMonster/anansi-spider/ext/mongo
 go 1.27.3
 
 require (
-	github.com/ShellMonster/anansi-spider v0.0.0
+	github.com/ShellMonster/anansi-spider v0.1.0
 	go.mongodb.org/mongo-driver/v2 v2.11.0
 )
 
@@ -17,5 +17,3 @@ require (
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
 )
-
-replace github.com/ShellMonster/anansi-spider => ../..

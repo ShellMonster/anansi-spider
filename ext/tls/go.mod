@@ -3,12 +3,13 @@ module github.com/ShellMonster/anansi-spider/ext/tls
 go 1.27.3
 
 require (
-	github.com/ShellMonster/anansi-spider v0.0.0
+	github.com/ShellMonster/anansi-spider v0.1.0
 	github.com/andybalholm/brotli v1.3.0
 	github.com/bogdanfinn/fhttp v0.7.3
 	github.com/bogdanfinn/tls-client v1.18.1
 	github.com/bogdanfinn/utls v1.8.2-barnius
 	github.com/klauspost/compress v1.20.4
+	golang.org/x/net v0.62.0
 )
 
 require (
@@ -20,9 +21,6 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/tam7t/hpkp v0.0.0-20160821193359-2b70b4024ed5 // indirect
 	golang.org/x/crypto v0.58.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
 )
-
-replace github.com/ShellMonster/anansi-spider => ../..

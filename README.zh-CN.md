@@ -135,7 +135,7 @@ go run ./examples/control_plane_pipeline
 
 ## 反爬与隐身实测
 
-针对公开反爬与指纹检测站点的实测结果（`main @ cf8db6d`，macOS arm64 / Chrome for Testing 156），涵盖 **`ext/rod` 隐身 Chromium**（独立 `WithStealth(true)` 及 `WithStealth(true)` + `IdentityMiddleware(ProfileChrome150)` 两种模式）与 **`ext/tls`**（`ProfileChrome150` + `IdentityMiddleware`）：
+针对公开反爬与指纹检测站点的实测结果（`v0.1.0` / `main @ ba8681f`，macOS arm64 / Chrome for Testing 156），涵盖 **`ext/rod` 隐身 Chromium**（独立 `WithStealth(true)` 及 `WithStealth(true)` + `IdentityMiddleware(ProfileChrome150)` 两种模式）与 **`ext/tls`**（`ProfileChrome150` + `IdentityMiddleware`）：
 
 | 检测站点 / 目标 | 模块与模式 | 实测结果 | 已验证关键信号 |
 | :--- | :--- | :--- | :--- |
@@ -145,8 +145,9 @@ go run ./examples/control_plane_pipeline
 | **Pixelscan** (`bot-check`) | `ext/rod`（独立模式 & `ProfileChrome150`） | **You're Definitely a Human** | `Navigator 73/73`、`Webdriver 37/37`、`CDP 2/2`、`User Agent` 全部通过 |
 | **CreepJS** | `ext/rod`（独立模式 & `ProfileChrome150`） | **0% headless · 0% stealth** | `webDriverIsOn: false`、`hasHeadlessUA: false`、`hasHeadlessWorkerUA: false`、`uaDataIsBlank: false` |
 | **SannySoft & Intoli** | `ext/rod`（独立模式 & `ProfileChrome150`） | **100% 通过** | 原生 `navigator.webdriver === false`，零 `HeadlessChrome/` UA 泄露 |
-| **BrowserLeaks JS & WebGL** | `ext/rod`（独立模式 & `ProfileChrome150`） | **桌面环境指标正常** | `1366×856` 窗口/屏幕几何尺寸（无 `800×600` 黑边），`languages` 与 `userAgentData`（`Google Chrome` 品牌）有效 |
-| **`tls.peet.ws` / `tls.browserleaks.com` / `tools.scrapfly.io`** | `ext/tls`（`ProfileChrome150` + `IdentityMiddleware`） | **Chrome 150 H2/JA4 精确匹配** | JA4 `t13d1517h2_8daaf6152771_cb7bf5808d99`、Akamai H2 `52d84b11737d980aef856699f885ca86`、RFC 9218 `Priority`（`u=0, i` / `u=1, i`）、`ModeFetch` `Accept: */*`，100% 匹配 SSOT `ChromeHeaderOrder()` |
+| **BrowserLeaks JS, WebGL & WebRTC** | `ext/rod`（独立模式 & `ProfileChrome150`） | **桌面环境指标正常 · 无 WebRTC 泄露** | `1366×856` 窗口/屏幕几何尺寸（无 `800×600` 黑边），`languages` 与 `userAgentData`（`Google Chrome` 品牌）有效，`WebRTC ✔ No Leak`（通过 `Default/Preferences` 实现 `0` 非代理 UDP 候选泄露） |
+| **FingerprintJS BotD, Brotector & OverpoweredJS** | `ext/rod`（独立模式 & `ProfileChrome150`） | **真人判定 · 0 分 · 全项通过** | `You are not a bot.` / `avg-score: 0` / `Anomaly checks: all clear`；`TZP` `shared worker [✓ match]` 与 `en-US` `Intl` 一致 |
+| **`tls.peet.ws` / `tls.browserleaks.com` / `tools.scrapfly.io` / `fp.impersonate.pro`** | `ext/tls`（`ProfileChrome150` + `IdentityMiddleware`） | **Chrome 150 H2/H3/JA4 精确匹配** | JA4 `t13d1517h2_8daaf6152771_cb7bf5808d99`、Akamai H2 `52d84b11737d980aef856699f885ca86`、已验证 `HTTP/3`（`WithEnableHTTP3(true)` 于 `fp.impersonate.pro` 与 Cloudflare `http=http/3`）、RFC 9218 `Priority`（`u=0, i` / `u=1, i`）、`ModeFetch` `Accept: */*`、W3C `DeriveSecFetchSite` + `Origin`/`Content-Type` 报文头序，100% 匹配 SSOT `ChromeHeaderOrder()` |
 
 - **环境说明**：实测结果采集于 macOS arm64（原生 Metal GPU；无 GPU 的 Linux 容器会暴露 SwiftShader WebGL），且公开检测站点的启发式规则会持续演进。TLS/会话画像与隐身浏览器配置详见 [`docs/zh-cn/guide/anti-bot-sessions.md`](docs/zh-cn/guide/anti-bot-sessions.md) 与 [`docs/zh-cn/guide/browser-rod.md`](docs/zh-cn/guide/browser-rod.md)。
 
