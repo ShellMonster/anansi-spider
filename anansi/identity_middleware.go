@@ -151,6 +151,10 @@ func IdentityMiddleware(picker *ProfilePicker, opts ...IdentityOption) Middlewar
 					if mode == ModeFetch && (IsNavOnlyHeader(k) || IsFetchOverrideHeader(k)) {
 						continue
 					}
+					if mode == ModeFetch && profile.Kind != ProfileCrawler &&
+						(strings.EqualFold(k, "Accept") || strings.EqualFold(k, "Priority")) {
+						continue
+					}
 					if applyHeader(k, v) && strings.EqualFold(k, "Accept-Encoding") {
 						attempt.profileStampedAcceptEncoding = true
 					}
@@ -161,6 +165,8 @@ func IdentityMiddleware(picker *ProfilePicker, opts ...IdentityOption) Middlewar
 						req.Headers.Del(h)
 					}
 					if profile.Kind != ProfileCrawler {
+						applyHeader("Accept", "*/*")
+						applyHeader("Priority", "u=1, i")
 						applyHeader("Sec-Fetch-Dest", "empty")
 						applyHeader("Sec-Fetch-Mode", "cors")
 						site := "none"

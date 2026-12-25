@@ -883,12 +883,29 @@ func TestIdentityMiddlewareAndAttemptProfileBridgeEndToEnd(t *testing.T) {
 		}
 
 		gotOrder := <-orderCh
+		expectedPresent := []string{
+			"user-agent",
+			"accept",
+			"accept-language",
+			"accept-encoding",
+			"upgrade-insecure-requests",
+			"sec-fetch-dest",
+			"sec-fetch-mode",
+			"sec-fetch-site",
+			"sec-fetch-user",
+			"priority",
+		}
+		for _, want := range expectedPresent {
+			if !slices.Contains(gotOrder, want) {
+				t.Fatalf("missing Firefox header %q in %v", want, gotOrder)
+			}
+		}
 		lastIdx := -1
 		for _, h := range bp.HeaderOrder {
 			lh := strings.ToLower(h)
 			idx := slices.Index(gotOrder, lh)
 			if idx == -1 {
-				t.Fatalf("missing Firefox header %q in %v", lh, gotOrder)
+				continue
 			}
 			if idx <= lastIdx {
 				t.Fatalf("Firefox header %q at idx %d out of order (prev %d) in %v", lh, idx, lastIdx, gotOrder)

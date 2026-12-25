@@ -1301,3 +1301,228 @@ func TestClientIdentityMiddlewareFallbackDownloaderComposition(t *testing.T) {
 		}
 	})
 }
+
+func TestIdentityMiddlewareExtTLSChromeWireHeaderOrderAndAcceptCH(t *testing.T) {
+	certSrv := httptest.NewTLSServer(http.NewServeMux())
+	tlsCert := certSrv.TLS.Certificates[0]
+	certSrv.Close()
+
+	ln, err := cryptotls.Listen("tcp", "127.0.0.1:0", &cryptotls.Config{
+		Certificates: []cryptotls.Certificate{tlsCert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatalf("tls listen: %v", err)
+	}
+	defer ln.Close()
+
+	type capturedWire struct {
+		order  []string
+		values map[string]string
+	}
+	wireCh := make(chan capturedWire, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		br := bufio.NewReader(conn)
+		if _, err := br.ReadString('\n'); err != nil {
+			return
+		}
+		res := capturedWire{values: make(map[string]string)}
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				break
+			}
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				break
+			}
+			if name, val, ok := strings.Cut(trimmed, ":"); ok {
+				lnName := strings.ToLower(strings.TrimSpace(name))
+				res.order = append(res.order, lnName)
+				res.values[lnName] = strings.TrimSpace(val)
+			}
+		}
+		wireCh <- res
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+	}()
+
+	var chrome150 anansi.BrowserProfile
+	for _, p := range anansi.BuiltinProfiles(anansi.CategoryChrome) {
+		if p.Name == "chrome_150_macos" {
+			chrome150 = p
+			break
+		}
+	}
+	if chrome150.Name == "" {
+		t.Fatal("missing chrome_150_macos profile")
+	}
+
+	targetURL := "https://" + ln.Addr().String() + "/probe"
+	chCache := anansi.NewAcceptCHCache()
+	chRespHeaders := make(http.Header)
+	chRespHeaders.Set("Accept-CH", "Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Full-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Model, Sec-CH-UA-Platform-Version, Sec-CH-UA-WoW64")
+	chCache.Record(targetURL, chRespHeaders)
+
+	picker := anansi.NewProfilePicker(anansi.WithProfiles(chrome150))
+	dl := NewDownloader(
+		WithDisableHTTP2(true),
+		WithInsecureSkipVerify(true),
+	)
+	defer dl.Close()
+
+	chain := anansi.Chain(
+		dl.Download,
+		anansi.IdentityMiddleware(picker, anansi.WithAcceptCHCache(chCache)),
+	)
+
+	req := anansi.NewRequest(
+		targetURL,
+		anansi.WithHeader("Referer", "https://"+ln.Addr().String()+"/"),
+		anansi.WithHeader("Cookie", "sid=abc123"),
+	)
+	if _, err := chain(context.Background(), &anansi.Attempt{Request: req}); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+
+	var got capturedWire
+	select {
+	case got = <-wireCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for wire capture")
+	}
+
+	wantOrder := []string{
+		"sec-ch-ua",
+		"sec-ch-ua-mobile",
+		"sec-ch-ua-platform",
+		"sec-ch-ua-arch",
+		"sec-ch-ua-bitness",
+		"sec-ch-ua-full-version",
+		"sec-ch-ua-full-version-list",
+		"sec-ch-ua-model",
+		"sec-ch-ua-platform-version",
+		"sec-ch-ua-wow64",
+		"upgrade-insecure-requests",
+		"user-agent",
+		"accept",
+		"sec-fetch-site",
+		"sec-fetch-mode",
+		"sec-fetch-user",
+		"sec-fetch-dest",
+		"referer",
+		"accept-encoding",
+		"accept-language",
+		"cookie",
+		"priority",
+	}
+	lastIdx := -1
+	for _, h := range wantOrder {
+		idx := slices.Index(got.order, h)
+		if idx == -1 {
+			t.Fatalf("missing expected Chrome wire header %q in %v", h, got.order)
+		}
+		if idx <= lastIdx {
+			t.Fatalf("wire header %q at index %d appeared out of order (prev=%d) in %v", h, idx, lastIdx, got.order)
+		}
+		lastIdx = idx
+	}
+	if got.values["priority"] != "u=0, i" {
+		t.Fatalf("wire priority = %q, want %q", got.values["priority"], "u=0, i")
+	}
+}
+
+func TestModeDocumentAndModeFetchPriorityAndAcceptAcrossPaths(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Accept", r.Header.Get("Accept"))
+		w.Header().Set("X-Priority", r.Header.Get("Priority"))
+		_, _ = io.WriteString(w, "ok")
+	})
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	roots := certPoolFromServer(t, srv)
+
+	runPath := func(t *testing.T, name string, exec func(req *anansi.Request) (*anansi.Response, error)) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			// ModeDocument -> HTML Accept + Priority: u=0, i.
+			docResp, err := exec(anansi.NewRequest(srv.URL + "/echo"))
+			if err != nil {
+				t.Fatalf("ModeDocument failed: %v", err)
+			}
+			if got := docResp.Headers.Get("X-Priority"); got != "u=0, i" {
+				t.Fatalf("ModeDocument Priority = %q, want u=0, i", got)
+			}
+			if got := docResp.Headers.Get("X-Accept"); !strings.Contains(got, "text/html") {
+				t.Fatalf("ModeDocument Accept = %q, want text/html", got)
+			}
+
+			// ModeFetch -> Accept: */* + Priority: u=1, i.
+			fetchReq := anansi.NewRequest(srv.URL + "/echo")
+			_ = fetchReq.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+			fetchResp, err := exec(fetchReq)
+			if err != nil {
+				t.Fatalf("ModeFetch failed: %v", err)
+			}
+			if got := fetchResp.Headers.Get("X-Accept"); got != "*/*" {
+				t.Fatalf("ModeFetch Accept = %q, want */*", got)
+			}
+			if got := fetchResp.Headers.Get("X-Priority"); got != "u=1, i" {
+				t.Fatalf("ModeFetch Priority = %q, want u=1, i", got)
+			}
+
+			// ModeFetch with explicit caller Accept & Priority -> preserved.
+			explicitReq := anansi.NewRequest(
+				srv.URL+"/echo",
+				anansi.WithHeader("Accept", "application/json"),
+				anansi.WithHeader("Priority", "u=4"),
+			)
+			_ = explicitReq.SetMeta(anansi.RequestModeMetaKey, anansi.ModeFetch)
+			explicitResp, err := exec(explicitReq)
+			if err != nil {
+				t.Fatalf("ModeFetch explicit failed: %v", err)
+			}
+			if got := explicitResp.Headers.Get("X-Accept"); got != "application/json" {
+				t.Fatalf("ModeFetch explicit Accept = %q, want application/json", got)
+			}
+			if got := explicitResp.Headers.Get("X-Priority"); got != "u=4" {
+				t.Fatalf("ModeFetch explicit Priority = %q, want u=4", got)
+			}
+		})
+	}
+
+	// 1. Standalone ext/tls Downloader (compiledProfileTemplate path).
+	dlStandalone := NewDownloader(WithProfile(ProfileChrome150), WithRootCAs(roots))
+	defer dlStandalone.Close()
+	runPath(t, "standalone_template", func(req *anansi.Request) (*anansi.Response, error) {
+		return dlStandalone.Download(context.Background(), &anansi.Attempt{Request: req})
+	})
+
+	// 2. Direct Attempt.Profile without IdentityMiddleware.
+	dlDirect := NewDownloader(WithRootCAs(roots))
+	defer dlDirect.Close()
+	chromes := anansi.BuiltinProfiles(anansi.CategoryChrome)
+	runPath(t, "direct_attempt_profile", func(req *anansi.Request) (*anansi.Response, error) {
+		bp := chromes[0].Clone()
+		return dlDirect.Download(context.Background(), &anansi.Attempt{Request: req, Profile: &bp})
+	})
+
+	// 3. IdentityMiddleware + ext/tls Downloader.
+	dlMW := NewDownloader(WithRootCAs(roots))
+	defer dlMW.Close()
+	picker := anansi.NewProfilePicker(anansi.WithBrowserCategories(anansi.CategoryChrome), anansi.WithOS("macos"))
+	chain := anansi.Chain(dlMW.Download, anansi.IdentityMiddleware(picker))
+	runPath(t, "identity_middleware", func(req *anansi.Request) (*anansi.Response, error) {
+		return chain(context.Background(), &anansi.Attempt{Request: req})
+	})
+}

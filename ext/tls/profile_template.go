@@ -30,6 +30,7 @@ var commonLowerHeader = map[string]string{
 	"Sec-Ch-Ua-Arch":              "sec-ch-ua-arch",
 	"Sec-Ch-Ua-Bitness":           "sec-ch-ua-bitness",
 	"Sec-Ch-Ua-Form-Factors":      "sec-ch-ua-form-factors",
+	"Sec-Ch-Ua-Full-Version":      "sec-ch-ua-full-version",
 	"Sec-Ch-Ua-Full-Version-List": "sec-ch-ua-full-version-list",
 	"Sec-Ch-Ua-Mobile":            "sec-ch-ua-mobile",
 	"Sec-Ch-Ua-Model":             "sec-ch-ua-model",
@@ -87,7 +88,7 @@ func (p *Profile) compileTemplate() {
 	}
 	orderSrc := p.HeaderOrder
 	if len(orderSrc) == 0 {
-		orderSrc = chromeHeaderOrder
+		orderSrc = anansi.ChromeHeaderOrder()
 	}
 	order := make([]string, 0, len(orderSrc))
 	orderSet := make(map[string]struct{}, len(orderSrc))
@@ -120,7 +121,8 @@ func (p *Profile) compileTemplate() {
 		} else {
 			docHeaders[ck] = fc
 		}
-		if !anansi.IsNavOnlyHeader(ck) && !anansi.IsFetchOverrideHeader(ck) {
+		if !anansi.IsNavOnlyHeader(ck) && !anansi.IsFetchOverrideHeader(ck) &&
+			ck != "Accept" && ck != "Priority" {
 			if existing, ok := fetchHeaders[ck]; ok {
 				merged := make([]string, 0, len(existing)+len(fc))
 				merged = append(merged, existing...)

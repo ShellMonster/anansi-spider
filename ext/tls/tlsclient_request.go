@@ -89,6 +89,10 @@ func buildFHTTPRequestForAttempt(
 				if explicitFetchMode && (anansi.IsNavOnlyHeader(k) || anansi.IsFetchOverrideHeader(k)) {
 					continue
 				}
+				if explicitFetchMode && browserProfile.Kind != anansi.ProfileCrawler &&
+					(strings.EqualFold(k, "Accept") || strings.EqualFold(k, "Priority")) {
+					continue
+				}
 				freq.Header[fhttp.CanonicalHeaderKey(k)] = []string{v}
 			}
 			if browserProfile.UA != "" {
@@ -100,6 +104,9 @@ func buildFHTTPRequestForAttempt(
 					continue
 				}
 				if explicitFetchMode && (anansi.IsNavOnlyHeader(k) || anansi.IsFetchOverrideHeader(k)) {
+					continue
+				}
+				if explicitFetchMode && (strings.EqualFold(k, "Accept") || strings.EqualFold(k, "Priority")) {
 					continue
 				}
 				for _, v := range vals {
@@ -152,9 +159,18 @@ func buildFHTTPRequestForAttempt(
 		recordExtra(ck)
 	}
 
-	// For fetch/XHR requests on non-crawler profiles, fill default Sec-Fetch-*
-	// headers only when absent on the outgoing request (matching IdentityMiddleware).
+	// For fetch/XHR requests on non-crawler profiles, fill default Accept,
+	// Priority, and Sec-Fetch-* headers only when absent on the outgoing
+	// request (matching IdentityMiddleware).
 	if applyDefaults && explicitFetchMode && (browserProfile == nil || browserProfile.Kind != anansi.ProfileCrawler) {
+		if freq.Header.Get("Accept") == "" {
+			freq.Header["Accept"] = []string{"*/*"}
+			recordExtra("Accept")
+		}
+		if freq.Header.Get("Priority") == "" {
+			freq.Header["Priority"] = []string{"u=1, i"}
+			recordExtra("Priority")
+		}
 		if freq.Header.Get("Sec-Fetch-Dest") == "" {
 			freq.Header["Sec-Fetch-Dest"] = []string{"empty"}
 			recordExtra("Sec-Fetch-Dest")
@@ -222,7 +238,7 @@ func applyDynamicHeaderOrder(freq *fhttp.Request, browserProfile *anansi.Browser
 	case len(profile.HeaderOrder) > 0:
 		order = profile.HeaderOrder
 	default:
-		order = chromeHeaderOrder
+		order = anansi.ChromeHeaderOrder()
 	}
 
 	ordered := make([]string, 0, len(order)+len(freq.Header)+2)
