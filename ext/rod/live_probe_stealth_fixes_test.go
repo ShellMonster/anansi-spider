@@ -1904,3 +1904,281 @@ func TestStealthProfileChimeraGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestStealthProfileBrandParityAndRemoteDegradation(t *testing.T) {
+	const (
+		mac156ChromeHeadlessUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
+		mac156ChromeCleanUA    = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+		mac156EdgeHeadlessUA   = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36 HeadlessEdg/156.0.0.0"
+		mac156EdgeCleanUA      = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36 Edg/156.0.0.0"
+		lightpandaUA           = "Mozilla/5.0 (X11; Linux x86_64) Lightpanda/0.2"
+	)
+
+	findBuiltin := func(cat anansi.BrowserCategory, name string) anansi.BrowserProfile {
+		t.Helper()
+		for _, p := range anansi.BuiltinProfiles(cat) {
+			if p.Name == name {
+				return p.Clone()
+			}
+		}
+		t.Fatalf("builtin profile %q not found in %q", name, cat)
+		return anansi.BrowserProfile{}
+	}
+
+	chrome150Mac := findBuiltin(anansi.CategoryChrome, "chrome_150_macos")
+	chromeSec156, chromeFull156 := anansi.ChromiumSecCHUA("Google Chrome", "156", "156.0.7999.10")
+	edgeSec156, edgeFull156 := anansi.ChromiumSecCHUA("Microsoft Edge", "156", "156.0.3510.99")
+
+	chrome156Mac := chrome150Mac.Clone()
+	chrome156Mac.Name = "chrome_156_macos"
+	chrome156Mac.Version = "156.0.7999.10"
+	chrome156Mac.UA = mac156ChromeCleanUA
+	chrome156Mac.Headers["Sec-Ch-Ua"] = chromeSec156
+	chrome156Mac.Headers["Accept-Language"] = "fr-FR,fr;q=0.9"
+	chrome156Mac.HighEntropyHints["Sec-Ch-Ua-Full-Version"] = `"156.0.7999.10"`
+	chrome156Mac.HighEntropyHints["Sec-Ch-Ua-Full-Version-List"] = chromeFull156
+
+	chrome156Win := findBuiltin(anansi.CategoryChrome, "chrome_150_windows")
+	chrome156Win.Name = "chrome_156_windows"
+	chrome156Win.Version = "156.0.7999.10"
+	chrome156Win.UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+	chrome156Win.Headers["Sec-Ch-Ua"] = chromeSec156
+	chrome156Win.HighEntropyHints["Sec-Ch-Ua-Full-Version"] = `"156.0.7999.10"`
+	chrome156Win.HighEntropyHints["Sec-Ch-Ua-Full-Version-List"] = chromeFull156
+
+	chrome156Linux := findBuiltin(anansi.CategoryChrome, "chrome_150_linux")
+	chrome156Linux.Name = "chrome_156_linux"
+	chrome156Linux.Version = "156.0.7999.10"
+	chrome156Linux.UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+	chrome156Linux.Headers["Sec-Ch-Ua"] = chromeSec156
+	chrome156Linux.HighEntropyHints["Sec-Ch-Ua-Full-Version"] = `"156.0.7999.10"`
+	chrome156Linux.HighEntropyHints["Sec-Ch-Ua-Full-Version-List"] = chromeFull156
+
+	edgeBase := anansi.BuiltinProfiles(anansi.CategoryEdge)[0].Clone()
+	edge156Mac := edgeBase.Clone()
+	edge156Mac.Name = "edge_156_macos"
+	edge156Mac.Browser = anansi.BrowserEdge
+	edge156Mac.OS = "macos"
+	edge156Mac.Version = "156.0.3510.99"
+	edge156Mac.UA = mac156EdgeCleanUA
+	edge156Mac.Headers["Sec-Ch-Ua"] = edgeSec156
+	edge156Mac.Headers["Sec-Ch-Ua-Platform"] = `"macOS"`
+	edge156Mac.Headers["Accept-Language"] = "ja-JP,ja;q=0.9"
+	edge156Mac.HighEntropyHints["Sec-Ch-Ua-Full-Version"] = `"156.0.3510.99"`
+	edge156Mac.HighEntropyHints["Sec-Ch-Ua-Full-Version-List"] = edgeFull156
+	edge156Mac.HighEntropyHints["Sec-Ch-Ua-Platform-Version"] = `"15.2.0"`
+
+	// 1. Direct helper checks for HeadlessEdg sanitization, brand parity, Lightpanda, and remote hostGOOS="".
+	if got := sanitizeHeadlessUserAgent(mac156EdgeHeadlessUA); got != mac156EdgeCleanUA {
+		t.Fatalf("sanitizeHeadlessUserAgent(HeadlessEdg) = %q, want %q", got, mac156EdgeCleanUA)
+	}
+	if profileMatchesNativeBrowser(&edge156Mac, mac156ChromeHeadlessUA, "HeadlessChrome/156.0.7680.153", "darwin") {
+		t.Fatal("expected Edge 156 macOS profile to mismatch native Chrome 156 macOS")
+	}
+	if profileMatchesNativeBrowser(&chrome156Mac, mac156EdgeHeadlessUA, "HeadlessEdg/156.0.3510.42", "darwin") {
+		t.Fatal("expected Chrome 156 macOS profile to mismatch native Edge 156 macOS")
+	}
+	if !profileMatchesNativeBrowser(&edge156Mac, mac156EdgeHeadlessUA, "HeadlessEdg/156.0.3510.42", "darwin") {
+		t.Fatal("expected Edge 156 macOS profile to match native Edge 156 macOS")
+	}
+	if !profileMatchesNativeBrowser(&chrome150Mac, lightpandaUA, "Lightpanda/0.2", "darwin") {
+		t.Fatal("expected non-Chromium Lightpanda Browser.getVersion to degrade cleanly")
+	}
+	for _, prof := range []anansi.BrowserProfile{chrome156Win, chrome156Linux, chrome156Mac} {
+		if !profileMatchesNativeBrowser(&prof, "HeadlessChrome/156.0.0.0", "HeadlessChrome/156.0.7680.153", "") {
+			t.Fatalf("expected remote hostGOOS=\"\" to accept %s when nativeUA omits OS token", prof.Name)
+		}
+	}
+
+	runWithDriver := func(
+		t *testing.T,
+		remote bool,
+		versionRes proto.BrowserGetVersionResult,
+		attempt *anansi.Attempt,
+	) ([]proto.EmulationSetLocaleOverride, []proto.EmulationSetUserAgentOverride) {
+		t.Helper()
+		var (
+			mu      sync.Mutex
+			locales []proto.EmulationSetLocaleOverride
+			uas     []proto.EmulationSetUserAgentOverride
+		)
+		drv, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+			func(r mockCDPRequest, _ func(mockCDPEvent)) (bool, any, *cdp.Error) {
+				switch r.Method {
+				case "Browser.getVersion":
+					return true, versionRes, nil
+				case "Emulation.setLocaleOverride":
+					var p proto.EmulationSetLocaleOverride
+					_ = json.Unmarshal(r.Params, &p)
+					mu.Lock()
+					locales = append(locales, p)
+					mu.Unlock()
+					return true, map[string]any{}, nil
+				case "Emulation.setUserAgentOverride":
+					var p proto.EmulationSetUserAgentOverride
+					_ = json.Unmarshal(r.Params, &p)
+					mu.Lock()
+					uas = append(uas, p)
+					mu.Unlock()
+					return true, map[string]any{}, nil
+				}
+				return false, nil, nil
+			},
+		))
+		drv.remote = remote
+		dl := NewRenderDownloader(
+			withBrowserFactory(&staticDriverFactory{driver: drv}),
+			WithStealth(true),
+		)
+		defer dl.Close()
+
+		if _, err := dl.Download(context.Background(), attempt); err != nil {
+			t.Fatalf("Download failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return locales, uas
+	}
+
+	t.Run("edge_profile_same_os_and_major_on_chrome_binary_falls_back_to_chrome", func(t *testing.T) {
+		prof := edge156Mac.Clone()
+		req := anansi.NewRequest("https://example.com/",
+			anansi.WithHeader("User-Agent", prof.UA),
+			anansi.WithHeader("Accept-Language", prof.Headers["Accept-Language"]),
+		)
+		pLoc, pUA := runWithDriver(t, false, proto.BrowserGetVersionResult{
+			Product:   "HeadlessChrome/156.0.7680.153",
+			UserAgent: mac156ChromeHeadlessUA,
+		}, &anansi.Attempt{Request: req, Profile: &prof})
+
+		if len(pLoc) != 1 || pLoc[0].Locale != "ja_JP" {
+			t.Fatalf("page locale = %+v, want ja_JP", pLoc)
+		}
+		if len(pUA) != 1 {
+			t.Fatalf("page UA overrides = %d, want 1", len(pUA))
+		}
+		if pUA[0].UserAgent != mac156ChromeCleanUA {
+			t.Fatalf("UserAgent = %q, want native Chrome %q", pUA[0].UserAgent, mac156ChromeCleanUA)
+		}
+		if pUA[0].AcceptLanguage != "ja-JP,ja" {
+			t.Fatalf("AcceptLanguage = %q, want ja-JP,ja", pUA[0].AcceptLanguage)
+		}
+		if pUA[0].UserAgentMetadata == nil || !hasBrandVersion(pUA[0].UserAgentMetadata.Brands, "Google Chrome", "156") {
+			t.Fatalf("expected Google Chrome 156 brand, got %+v", pUA[0].UserAgentMetadata)
+		}
+		if hasBrandVersion(pUA[0].UserAgentMetadata.Brands, "Microsoft Edge", "") {
+			t.Fatalf("unexpected Microsoft Edge brand on Chrome binary: %+v", pUA[0].UserAgentMetadata.Brands)
+		}
+	})
+
+	t.Run("chrome_profile_same_os_and_major_on_edge_binary_falls_back_to_edge", func(t *testing.T) {
+		prof := chrome156Mac.Clone()
+		req := anansi.NewRequest("https://example.com/",
+			anansi.WithHeader("User-Agent", prof.UA),
+			anansi.WithHeader("Accept-Language", prof.Headers["Accept-Language"]),
+		)
+		pLoc, pUA := runWithDriver(t, false, proto.BrowserGetVersionResult{
+			Product:   "HeadlessEdg/156.0.3510.42",
+			UserAgent: mac156EdgeHeadlessUA,
+		}, &anansi.Attempt{Request: req, Profile: &prof})
+
+		if len(pLoc) != 1 || pLoc[0].Locale != "fr_FR" {
+			t.Fatalf("page locale = %+v, want fr_FR", pLoc)
+		}
+		if len(pUA) != 1 {
+			t.Fatalf("page UA overrides = %d, want 1", len(pUA))
+		}
+		if pUA[0].UserAgent != mac156EdgeCleanUA {
+			t.Fatalf("UserAgent = %q, want sanitized Edge %q", pUA[0].UserAgent, mac156EdgeCleanUA)
+		}
+		if strings.Contains(pUA[0].UserAgent, "HeadlessEdg/") || strings.Contains(pUA[0].UserAgent, "HeadlessChrome/") {
+			t.Fatalf("UserAgent leaked headless token: %q", pUA[0].UserAgent)
+		}
+		if pUA[0].AcceptLanguage != "fr-FR,fr" {
+			t.Fatalf("AcceptLanguage = %q, want fr-FR,fr", pUA[0].AcceptLanguage)
+		}
+		if pUA[0].UserAgentMetadata == nil || !hasBrandVersion(pUA[0].UserAgentMetadata.Brands, "Microsoft Edge", "156") {
+			t.Fatalf("expected Microsoft Edge 156 brand, got %+v", pUA[0].UserAgentMetadata)
+		}
+		if pUA[0].UserAgentMetadata.FullVersion != "156.0.3510.42" {
+			t.Fatalf("FullVersion = %q, want 156.0.3510.42", pUA[0].UserAgentMetadata.FullVersion)
+		}
+		if !hasBrandVersion(pUA[0].UserAgentMetadata.FullVersionList, "Microsoft Edge", "156.0.3510.42") {
+			t.Fatalf("FullVersionList missing Microsoft Edge 156.0.3510.42: %+v", pUA[0].UserAgentMetadata.FullVersionList)
+		}
+	})
+
+	t.Run("edge_profile_matching_edge_binary_adopted_and_headless_edg_sanitized", func(t *testing.T) {
+		prof := edge156Mac.Clone()
+		prof.UA = mac156EdgeHeadlessUA
+		req := anansi.NewRequest("https://example.com/",
+			anansi.WithHeader("User-Agent", prof.UA),
+			anansi.WithHeader("Accept-Language", prof.Headers["Accept-Language"]),
+		)
+		pLoc, pUA := runWithDriver(t, false, proto.BrowserGetVersionResult{
+			Product:   "HeadlessEdg/156.0.3510.42",
+			UserAgent: mac156EdgeHeadlessUA,
+		}, &anansi.Attempt{Request: req, Profile: &prof})
+
+		if len(pLoc) != 1 || pLoc[0].Locale != "ja_JP" {
+			t.Fatalf("page locale = %+v, want ja_JP", pLoc)
+		}
+		if len(pUA) != 1 {
+			t.Fatalf("page UA overrides = %d, want 1", len(pUA))
+		}
+		if pUA[0].UserAgent != mac156EdgeCleanUA {
+			t.Fatalf("UserAgent = %q, want sanitized %q", pUA[0].UserAgent, mac156EdgeCleanUA)
+		}
+		if pUA[0].UserAgentMetadata == nil || pUA[0].UserAgentMetadata.FullVersion != "156.0.3510.99" || pUA[0].UserAgentMetadata.PlatformVersion != "15.2.0" {
+			t.Fatalf("expected matching Edge profile metadata to be preserved, got %+v", pUA[0].UserAgentMetadata)
+		}
+	})
+
+	t.Run("lightpanda_non_chromium_version_preserves_chrome_profile", func(t *testing.T) {
+		prof := chrome150Mac.Clone()
+		req := anansi.NewRequest("https://example.com/",
+			anansi.WithHeader("User-Agent", prof.UA),
+		)
+		_, pUA := runWithDriver(t, false, proto.BrowserGetVersionResult{
+			Product:   "Lightpanda/0.2",
+			UserAgent: lightpandaUA,
+		}, &anansi.Attempt{Request: req, Profile: &prof})
+
+		if len(pUA) != 1 || pUA[0].UserAgent != prof.UA {
+			t.Fatalf("Lightpanda degraded UserAgent = %+v, want preserved %q", pUA, prof.UA)
+		}
+		if strings.Contains(pUA[0].UserAgent, "Lightpanda") {
+			t.Fatalf("must not downgrade stealth Chrome profile to Lightpanda UA: %q", pUA[0].UserAgent)
+		}
+	})
+
+	t.Run("remote_browser_omitting_os_token_does_not_reject_profiles_via_local_goos", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			prof     anansi.BrowserProfile
+			platform string
+		}{
+			{name: "windows", prof: chrome156Win, platform: "Win32"},
+			{name: "linux", prof: chrome156Linux, platform: "Linux x86_64"},
+			{name: "macos", prof: chrome156Mac, platform: "MacIntel"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prof := tc.prof.Clone()
+				req := anansi.NewRequest("https://example.com/",
+					anansi.WithHeader("User-Agent", prof.UA),
+				)
+				_, pUA := runWithDriver(t, true, proto.BrowserGetVersionResult{
+					Product:   "HeadlessChrome/156.0.7680.153",
+					UserAgent: "HeadlessChrome/156.0.0.0",
+				}, &anansi.Attempt{Request: req, Profile: &prof})
+
+				if len(pUA) != 1 || pUA[0].UserAgent != prof.UA {
+					t.Fatalf("remote %s profile UserAgent = %+v, want %q", tc.name, pUA, prof.UA)
+				}
+				if pUA[0].Platform != tc.platform {
+					t.Fatalf("remote %s profile Platform = %q, want %q", tc.name, pUA[0].Platform, tc.platform)
+				}
+			})
+		}
+	})
+}

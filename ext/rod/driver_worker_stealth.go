@@ -43,10 +43,15 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 		if err != nil {
 			return nil, fmt.Errorf("rod: resolve native user-agent: %w", err)
 		}
-		if !profileMatchesNativeBrowser(opts.ProfileUA, nativeUA, product, runtime.GOOS) {
-			// Drop mismatched cross-version or cross-OS profile UA overrides so
-			// Window, Workers, JS APIs, and TLS JA4 stay coherent with the
-			// running Chromium while preserving opts.AcceptLanguage.
+		hostGOOS := runtime.GOOS
+		if d.remote {
+			hostGOOS = ""
+		}
+		if !profileMatchesNativeBrowser(opts.ProfileUA, nativeUA, product, hostGOOS) {
+			// Drop mismatched cross-version, cross-OS, or cross-brand profile
+			// UA overrides so Window, Workers, JS APIs, and TLS JA4 stay
+			// coherent with the running Chromium while preserving
+			// opts.AcceptLanguage.
 			uaOverride = nil
 			ua = nativeUA
 			nativeProduct = product
@@ -54,7 +59,8 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 	}
 
 	if uaOverride != nil {
-		needSanitize := stealth && strings.Contains(uaOverride.UserAgent, "HeadlessChrome/")
+		needSanitize := stealth && (strings.Contains(uaOverride.UserAgent, "HeadlessChrome/") ||
+			strings.Contains(uaOverride.UserAgent, "HeadlessEdg/"))
 		wantLang := ""
 		if strings.TrimSpace(uaOverride.AcceptLanguage) == "" && effectiveLocale != "" {
 			wantLang = cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale)
@@ -102,8 +108,24 @@ func enrichUserAgentMetadataFromProduct(override *proto.EmulationSetUserAgentOve
 	if override == nil || override.UserAgentMetadata == nil {
 		return
 	}
+	brand := "Google Chrome"
+	for _, b := range override.UserAgentMetadata.Brands {
+		if b != nil && b.Brand == "Microsoft Edge" {
+			brand = "Microsoft Edge"
+			break
+		}
+	}
 	prod := sanitizeHeadlessUserAgent(nativeProduct)
-	prodVer := extractTokenVersion(prod, "Chrome/")
+	var prodVer string
+	if brand == "Microsoft Edge" {
+		prodVer = extractTokenVersion(prod, "Edg/")
+	}
+	if prodVer == "" {
+		prodVer = extractTokenVersion(prod, "Chrome/")
+	}
+	if prodVer == "" {
+		prodVer = extractTokenVersion(prod, "Edg/")
+	}
 	if prodVer == "" {
 		return
 	}
@@ -115,13 +137,6 @@ func enrichUserAgentMetadataFromProduct(override *proto.EmulationSetUserAgentOve
 	}
 	if curFull == prodVer || !strings.HasSuffix(curFull, ".0.0.0") {
 		return
-	}
-	brand := "Google Chrome"
-	for _, b := range override.UserAgentMetadata.Brands {
-		if b != nil && b.Brand == "Microsoft Edge" {
-			brand = "Microsoft Edge"
-			break
-		}
 	}
 	_, secFullList := anansi.ChromiumSecCHUA(brand, prodMajor, prodVer)
 	override.UserAgentMetadata.FullVersion = prodVer

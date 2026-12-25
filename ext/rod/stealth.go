@@ -66,11 +66,14 @@ func buildStealthScript(_ string) string {
 	return defaultStealthScript
 }
 
-// sanitizeHeadlessUserAgent strips the "HeadlessChrome/" token emitted by
-// headless Chromium / Chrome for Testing builds so User-Agent and derived
-// Client Hints report standard "Chrome/".
+// sanitizeHeadlessUserAgent strips the "HeadlessChrome/" and "HeadlessEdg/"
+// tokens emitted by headless Chromium / Chrome for Testing / Edge builds so
+// User-Agent and derived Client Hints report standard "Chrome/" and "Edg/".
 func sanitizeHeadlessUserAgent(ua string) string {
-	return strings.ReplaceAll(strings.TrimSpace(ua), "HeadlessChrome/", "Chrome/")
+	s := strings.TrimSpace(ua)
+	s = strings.ReplaceAll(s, "HeadlessChrome/", "Chrome/")
+	s = strings.ReplaceAll(s, "HeadlessEdg/", "Edg/")
+	return s
 }
 
 // cdpAcceptLanguage formats an Accept-Language value for Chromium's

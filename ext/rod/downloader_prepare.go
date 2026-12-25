@@ -250,11 +250,12 @@ func profileMatchesMajor(profile *anansi.BrowserProfile, nativeMajor string) boo
 	return true
 }
 
-// profileMatchesNativeBrowser reports whether a Chromium BrowserProfile's OS
-// and Chromium major version match the running browser's native identity
-// reported by Browser.getVersion. When nativeUA is empty (e.g., lightweight CDP
-// backends where Browser.getVersion is unsupported), it returns true so callers
-// degrade cleanly instead of dropping the only available UA override.
+// profileMatchesNativeBrowser reports whether a Chromium BrowserProfile's OS,
+// browser brand (Chrome vs Edge), and Chromium major version match the running
+// browser's native identity reported by Browser.getVersion. When nativeUA is
+// empty or does not report an identifiable Chromium-family version (e.g.,
+// lightweight CDP backends such as Lightpanda), it returns true so callers
+// degrade cleanly instead of dropping the profile UA override.
 func profileMatchesNativeBrowser(
 	profile *anansi.BrowserProfile,
 	nativeUA, nativeProduct, hostGOOS string,
@@ -262,13 +263,19 @@ func profileMatchesNativeBrowser(
 	if profile == nil || strings.TrimSpace(nativeUA) == "" {
 		return true
 	}
+	nativeMajor := extractNativeChromiumMajor(nativeProduct, nativeUA)
+	if nativeMajor == "" {
+		return true
+	}
+	profileIsEdge := profile.Browser == anansi.BrowserEdge || strings.Contains(profile.UA, "Edg/")
+	nativeIsEdge := strings.Contains(nativeUA, "Edg/") ||
+		strings.Contains(sanitizeHeadlessUserAgent(nativeProduct), "Edg/")
+	if profileIsEdge != nativeIsEdge {
+		return false
+	}
 	nativeOS := inferOSFromUA(nativeUA)
 	if nativeOS == "" {
 		nativeOS = normalizeBrowserOS(hostGOOS)
-	}
-	nativeMajor := extractNativeChromiumMajor(nativeProduct, nativeUA)
-	if nativeOS == "" && nativeMajor == "" {
-		return true
 	}
 	return profileMatchesOS(profile, nativeOS) && profileMatchesMajor(profile, nativeMajor)
 }
