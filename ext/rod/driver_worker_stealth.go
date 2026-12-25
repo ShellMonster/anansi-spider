@@ -32,10 +32,21 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 	opts sessionOptions,
 	effectiveLocale string,
 ) (*proto.EmulationSetUserAgentOverride, error) {
+	stealth := opts.Stealth || d.stealth
 	if opts.UserAgentOverride != nil {
-		if opts.Stealth && strings.Contains(opts.UserAgentOverride.UserAgent, "HeadlessChrome/") {
+		needSanitize := stealth && strings.Contains(opts.UserAgentOverride.UserAgent, "HeadlessChrome/")
+		wantLang := ""
+		if strings.TrimSpace(opts.UserAgentOverride.AcceptLanguage) == "" && effectiveLocale != "" {
+			wantLang = cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale)
+		}
+		if needSanitize || wantLang != "" {
 			cp := *opts.UserAgentOverride
-			cp.UserAgent = sanitizeHeadlessUserAgent(cp.UserAgent)
+			if needSanitize {
+				cp.UserAgent = sanitizeHeadlessUserAgent(cp.UserAgent)
+			}
+			if wantLang != "" {
+				cp.AcceptLanguage = wantLang
+			}
 			return &cp, nil
 		}
 		return opts.UserAgentOverride, nil
@@ -43,7 +54,7 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 
 	ua := strings.TrimSpace(opts.UserAgent)
 	var nativeProduct string
-	needNative := opts.Stealth || cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale) != ""
+	needNative := stealth || cdpAcceptLanguage(opts.AcceptLanguage, effectiveLocale) != ""
 	if ua == "" && needNative {
 		nativeUA, product, err := d.resolveNativeUserAgent(ctx)
 		if err != nil {
@@ -55,7 +66,7 @@ func (d *rodBrowserDriver) resolveSessionUAOverride(
 	if ua == "" {
 		return nil, nil
 	}
-	if opts.Stealth {
+	if stealth {
 		ua = sanitizeHeadlessUserAgent(ua)
 	}
 	override := buildUserAgentOverride(ua, opts.AcceptLanguage, effectiveLocale, nil)

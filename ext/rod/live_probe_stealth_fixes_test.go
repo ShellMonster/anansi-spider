@@ -971,14 +971,14 @@ func TestPR16_FilterRejectionFallbackAndLightweightDefaultContextScoping(t *test
 }
 
 func TestPRG2_LaunchArgsWebRTCAndDefaultStealthLang(t *testing.T) {
-	// 1. Stealth with empty Locale emits --lang=en-US, --accept-lang=en-US, and both WebRTC flags.
+	// 1. Stealth with empty Locale emits --lang=en-US, --accept-lang=en-US,en, and both WebRTC flags.
 	cfgStealth := DefaultConfig()
 	cfgStealth.Stealth = true
 	cfgStealth.normalize()
 	stealthArgs := buildChromiumArgs(cfgStealth, "/tmp/stealth")
 	for _, want := range []string{
 		"--lang=en-US",
-		"--accept-lang=en-US",
+		"--accept-lang=en-US,en",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--enforce-webrtc-ip-permission-check",
 	} {
@@ -986,20 +986,33 @@ func TestPRG2_LaunchArgsWebRTCAndDefaultStealthLang(t *testing.T) {
 			t.Fatalf("stealth args missing %q: %v", want, stealthArgs)
 		}
 	}
-
-	// 2. Stealth with explicit Locale uses that locale for both --lang and --accept-lang.
-	cfgStealthLocale := DefaultConfig()
-	cfgStealthLocale.Stealth = true
-	cfgStealthLocale.Locale = "de_DE"
-	cfgStealthLocale.normalize()
-	stealthLocaleArgs := buildChromiumArgs(cfgStealthLocale, "/tmp/stealth-de")
-	for _, want := range []string{"--lang=de-DE", "--accept-lang=de-DE"} {
-		if !slices.Contains(stealthLocaleArgs, want) {
-			t.Fatalf("expected %q, got %v", want, stealthLocaleArgs)
-		}
+	if slices.Contains(stealthArgs, "--accept-lang=en-US") {
+		t.Fatalf("stealth args must include bare primary tag in --accept-lang: %v", stealthArgs)
 	}
-	if slices.Contains(stealthLocaleArgs, "--lang=en-US") || slices.Contains(stealthLocaleArgs, "--accept-lang=en-US") {
-		t.Fatalf("unexpected en-US flags when explicit Locale is set: %v", stealthLocaleArgs)
+
+	// 2. Stealth with explicit Locale emits --lang=<locale> and --accept-lang with bare primary tag.
+	for _, tc := range []struct {
+		locale         string
+		wantLang       string
+		wantAcceptLang string
+	}{
+		{locale: "de_DE", wantLang: "--lang=de-DE", wantAcceptLang: "--accept-lang=de-DE,de"},
+		{locale: "zh-CN", wantLang: "--lang=zh-CN", wantAcceptLang: "--accept-lang=zh-CN,zh"},
+		{locale: "fr", wantLang: "--lang=fr", wantAcceptLang: "--accept-lang=fr"},
+	} {
+		cfgStealthLocale := DefaultConfig()
+		cfgStealthLocale.Stealth = true
+		cfgStealthLocale.Locale = tc.locale
+		cfgStealthLocale.normalize()
+		stealthLocaleArgs := buildChromiumArgs(cfgStealthLocale, "/tmp/stealth-"+tc.locale)
+		for _, want := range []string{tc.wantLang, tc.wantAcceptLang} {
+			if !slices.Contains(stealthLocaleArgs, want) {
+				t.Fatalf("locale=%q expected %q, got %v", tc.locale, want, stealthLocaleArgs)
+			}
+		}
+		if slices.Contains(stealthLocaleArgs, "--lang=en-US") || slices.Contains(stealthLocaleArgs, "--accept-lang=en-US,en") {
+			t.Fatalf("locale=%q unexpected en-US flags when explicit Locale is set: %v", tc.locale, stealthLocaleArgs)
+		}
 	}
 
 	// 3. Proxy emits both WebRTC leak-prevention flags even when Stealth=false.
@@ -1015,7 +1028,7 @@ func TestPRG2_LaunchArgsWebRTCAndDefaultStealthLang(t *testing.T) {
 			t.Fatalf("proxy args missing %q: %v", want, proxyArgs)
 		}
 	}
-	if slices.Contains(proxyArgs, "--lang=en-US") || slices.Contains(proxyArgs, "--accept-lang=en-US") {
+	if slices.Contains(proxyArgs, "--lang=en-US") || slices.Contains(proxyArgs, "--accept-lang=en-US,en") {
 		t.Fatalf("unexpected stealth lang flags in non-stealth proxy args: %v", proxyArgs)
 	}
 
@@ -1026,6 +1039,7 @@ func TestPRG2_LaunchArgsWebRTCAndDefaultStealthLang(t *testing.T) {
 	for _, forbidden := range []string{
 		"--lang=en-US",
 		"--accept-lang=en-US",
+		"--accept-lang=en-US,en",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--enforce-webrtc-ip-permission-check",
 	} {
@@ -1254,4 +1268,279 @@ func TestPRG2_DarwinChromeBundleExecutablePriority(t *testing.T) {
 	if err != nil || got != "/usr/bin/chromium" {
 		t.Fatalf("linux chromium = (%q, %v), want /usr/bin/chromium", got, err)
 	}
+}
+
+func TestWebRTCPreferencesSeeding(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+		want bool
+	}{
+		{name: "default", cfg: DefaultConfig(), want: false},
+		{name: "whitespace-proxy", cfg: Config{Proxy: "   "}, want: false},
+		{name: "stealth", cfg: Config{Stealth: true}, want: true},
+		{name: "block-private-ips", cfg: Config{BlockPrivateIPs: true}, want: true},
+		{name: "safe-dialer", cfg: Config{SafeDialer: anansi.NewSafeDialer()}, want: true},
+		{name: "proxy", cfg: Config{Proxy: "http://127.0.0.1:8080"}, want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldRestrictWebRTC(tc.cfg); got != tc.want {
+				t.Fatalf("shouldRestrictWebRTC(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+
+			dir := t.TempDir()
+			if err := seedChromiumPreferences(dir, tc.cfg); err != nil {
+				t.Fatalf("seedChromiumPreferences(%s) failed: %v", tc.name, err)
+			}
+
+			prefsPath := filepath.Join(dir, "Default", "Preferences")
+			raw, err := os.ReadFile(prefsPath)
+			if !tc.want {
+				if !os.IsNotExist(err) {
+					t.Fatalf("expected %s not to exist when WebRTC restriction is off, got err=%v data=%q", prefsPath, err, string(raw))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("read %s: %v", prefsPath, err)
+			}
+
+			var parsed map[string]any
+			if err := json.Unmarshal(raw, &parsed); err != nil {
+				t.Fatalf("unmarshal %s (%q): %v", prefsPath, string(raw), err)
+			}
+			webrtcObj, ok := parsed["webrtc"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing webrtc object in %s: %s", prefsPath, string(raw))
+			}
+			if gotPolicy, ok := webrtcObj["ip_handling_policy"].(string); !ok || gotPolicy != "disable_non_proxied_udp" {
+				t.Fatalf("webrtc.ip_handling_policy = %#v, want disable_non_proxied_udp", webrtcObj["ip_handling_policy"])
+			}
+			if gotMulti, ok := webrtcObj["multiple_routes_enabled"].(bool); !ok || gotMulti {
+				t.Fatalf("webrtc.multiple_routes_enabled = %#v, want false", webrtcObj["multiple_routes_enabled"])
+			}
+			if gotUDP, ok := webrtcObj["nonproxied_udp_enabled"].(bool); !ok || gotUDP {
+				t.Fatalf("webrtc.nonproxied_udp_enabled = %#v, want false", webrtcObj["nonproxied_udp_enabled"])
+			}
+		})
+	}
+
+	// Error paths: empty userDataDir and non-directory userDataDir both fail cleanly.
+	if err := seedChromiumPreferences("", Config{Stealth: true}); err == nil {
+		t.Fatal("expected error for empty userDataDir when WebRTC restriction is active")
+	}
+	blockingFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocking file: %v", err)
+	}
+	if err := seedChromiumPreferences(blockingFile, Config{Stealth: true}); err == nil {
+		t.Fatal("expected error when userDataDir is a regular file")
+	}
+}
+
+func TestStandaloneStealthLocaleSyncAndBarePrimarySubtag(t *testing.T) {
+	// 1. Direct unit tests for resolveEffectiveLocaleForMode.
+	localeCases := []struct {
+		locale     string
+		acceptLang string
+		stealth    bool
+		want       string
+	}{
+		{"", "", true, "en-US"},
+		{"", "", false, ""},
+		{"de_DE", "", true, "de-DE"},
+		{"de-DE", "", false, "de-DE"},
+		{"", "fr-FR,fr;q=0.9,en;q=0.8", true, "fr-FR"},
+		{"", "fr-FR,fr;q=0.9,en;q=0.8", false, "fr-FR"},
+		{"", "*;q=0", true, "en-US"},
+		{"", "*;q=0", false, ""},
+	}
+	for _, tc := range localeCases {
+		if got := resolveEffectiveLocaleForMode(tc.locale, tc.acceptLang, tc.stealth); got != tc.want {
+			t.Fatalf("resolveEffectiveLocaleForMode(%q, %q, %v) = %q, want %q", tc.locale, tc.acceptLang, tc.stealth, got, tc.want)
+		}
+	}
+
+	const headlessUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
+
+	runCapture := func(t *testing.T, opts []Option, req *anansi.Request, emitWorkers bool) (
+		pageLocales []proto.EmulationSetLocaleOverride,
+		pageUAs []proto.EmulationSetUserAgentOverride,
+		workerLocales map[string]proto.EmulationSetLocaleOverride,
+		workerUAs map[string]proto.EmulationSetUserAgentOverride,
+	) {
+		t.Helper()
+		var (
+			mu          sync.Mutex
+			emitted     bool
+			resumed     = make(chan string, 4)
+			wLocales    = make(map[string]proto.EmulationSetLocaleOverride)
+			wUAs        = make(map[string]proto.EmulationSetUserAgentOverride)
+		)
+		drv, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+			func(r mockCDPRequest, emit func(mockCDPEvent)) (bool, any, *cdp.Error) {
+				switch r.Method {
+				case "Browser.getVersion":
+					return true, proto.BrowserGetVersionResult{
+						Product:   "HeadlessChrome/156.0.7680.153",
+						UserAgent: headlessUA,
+					}, nil
+				case "Emulation.setLocaleOverride":
+					var p proto.EmulationSetLocaleOverride
+					_ = json.Unmarshal(r.Params, &p)
+					mu.Lock()
+					if r.SessionID == "sess-1" {
+						pageLocales = append(pageLocales, p)
+					} else {
+						wLocales[r.SessionID] = p
+					}
+					mu.Unlock()
+					return true, map[string]any{}, nil
+				case "Emulation.setUserAgentOverride":
+					var p proto.EmulationSetUserAgentOverride
+					_ = json.Unmarshal(r.Params, &p)
+					mu.Lock()
+					if r.SessionID == "sess-1" {
+						pageUAs = append(pageUAs, p)
+					} else {
+						wUAs[r.SessionID] = p
+					}
+					mu.Unlock()
+					return true, map[string]any{}, nil
+				case "Runtime.runIfWaitingForDebugger":
+					resumed <- r.SessionID
+					return true, map[string]any{}, nil
+				case "Page.navigate":
+					if emitWorkers {
+						mu.Lock()
+						shouldEmit := !emitted
+						emitted = true
+						mu.Unlock()
+						if shouldEmit {
+							emit(mockCDPEvent{
+								SessionID: "sess-1",
+								Method:    "Target.attachedToTarget",
+								Params: proto.TargetAttachedToTarget{
+									SessionID:          "standalone-dedicated-worker",
+									WaitingForDebugger: true,
+									TargetInfo: &proto.TargetTargetInfo{
+										TargetID:         "t-dw",
+										Type:             "worker",
+										BrowserContextID: "ctx-1",
+									},
+								},
+							})
+							emit(mockCDPEvent{
+								SessionID: "",
+								Method:    "Target.attachedToTarget",
+								Params: proto.TargetAttachedToTarget{
+									SessionID:          "standalone-shared-worker",
+									WaitingForDebugger: true,
+									TargetInfo: &proto.TargetTargetInfo{
+										TargetID:         "t-sw",
+										Type:             "shared_worker",
+										BrowserContextID: "ctx-1",
+									},
+								},
+							})
+							for i := 0; i < 2; i++ {
+								select {
+								case <-resumed:
+								case <-time.After(2 * time.Second):
+									t.Errorf("timed out waiting for worker resume %d", i)
+								}
+							}
+						}
+					}
+					return false, nil, nil
+				}
+				return false, nil, nil
+			},
+		))
+
+		allOpts := append([]Option{withBrowserFactory(&staticDriverFactory{driver: drv})}, opts...)
+		dl := NewRenderDownloader(allOpts...)
+		defer dl.Close()
+
+		if _, err := dl.Download(context.Background(), &anansi.Attempt{Request: req}); err != nil {
+			t.Fatalf("Download failed: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		return pageLocales, pageUAs, wLocales, wUAs
+	}
+
+	t.Run("standalone_stealth_defaults_en_US_with_bare_primary_and_worker_sync", func(t *testing.T) {
+		pLoc, pUA, wLoc, wUA := runCapture(t, []Option{WithStealth(true)}, anansi.NewRequest("https://example.com/"), true)
+		if len(pLoc) != 1 || pLoc[0].Locale != "en_US" {
+			t.Fatalf("page Emulation.setLocaleOverride = %+v, want [{Locale:en_US}]", pLoc)
+		}
+		if len(pUA) != 1 || pUA[0].AcceptLanguage != "en-US,en" {
+			t.Fatalf("page Emulation.setUserAgentOverride = %+v, want AcceptLanguage=en-US,en", pUA)
+		}
+		for _, ws := range []string{"standalone-dedicated-worker", "standalone-shared-worker"} {
+			if got, ok := wLoc[ws]; !ok || got.Locale != "en_US" {
+				t.Fatalf("worker %q locale override = (%+v, %v), want en_US", ws, got, ok)
+			}
+			if got, ok := wUA[ws]; !ok || got.AcceptLanguage != "en-US,en" {
+				t.Fatalf("worker %q UA AcceptLanguage = (%+v, %v), want en-US,en", ws, got, ok)
+			}
+		}
+	})
+
+	t.Run("standalone_stealth_with_explicit_user_agent_still_syncs_en_US_and_bare_tag", func(t *testing.T) {
+		customUA := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+		pLoc, pUA, _, _ := runCapture(t, []Option{WithStealth(true), WithUserAgent(customUA)}, anansi.NewRequest("https://example.com/"), false)
+		if len(pLoc) != 1 || pLoc[0].Locale != "en_US" {
+			t.Fatalf("page Emulation.setLocaleOverride = %+v, want [{Locale:en_US}]", pLoc)
+		}
+		if len(pUA) != 1 || pUA[0].AcceptLanguage != "en-US,en" {
+			t.Fatalf("page Emulation.setUserAgentOverride = %+v, want AcceptLanguage=en-US,en", pUA)
+		}
+	})
+
+	t.Run("stealth_explicit_locale_de_DE", func(t *testing.T) {
+		pLoc, pUA, _, _ := runCapture(t, []Option{WithStealth(true), WithLocale("de-DE")}, anansi.NewRequest("https://example.com/"), false)
+		if len(pLoc) != 1 || pLoc[0].Locale != "de_DE" {
+			t.Fatalf("page Emulation.setLocaleOverride = %+v, want [{Locale:de_DE}]", pLoc)
+		}
+		if len(pUA) != 1 || pUA[0].AcceptLanguage != "de-DE,de" {
+			t.Fatalf("page Emulation.setUserAgentOverride = %+v, want AcceptLanguage=de-DE,de", pUA)
+		}
+	})
+
+	t.Run("stealth_explicit_accept_language", func(t *testing.T) {
+		req := anansi.NewRequest("https://example.com/", anansi.WithHeader("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8"))
+		pLoc, pUA, _, _ := runCapture(t, []Option{WithStealth(true)}, req, false)
+		if len(pLoc) != 1 || pLoc[0].Locale != "fr_FR" {
+			t.Fatalf("page Emulation.setLocaleOverride = %+v, want [{Locale:fr_FR}]", pLoc)
+		}
+		if len(pUA) != 1 || pUA[0].AcceptLanguage != "fr-FR,fr,en" {
+			t.Fatalf("page Emulation.setUserAgentOverride = %+v, want AcceptLanguage=fr-FR,fr,en", pUA)
+		}
+	})
+
+	t.Run("non_stealth_default_does_not_force_locale_or_ua_override", func(t *testing.T) {
+		pLoc, pUA, _, _ := runCapture(t, nil, anansi.NewRequest("https://example.com/"), false)
+		if len(pLoc) != 0 {
+			t.Fatalf("non-stealth default must not call Emulation.setLocaleOverride, got %+v", pLoc)
+		}
+		if len(pUA) != 0 {
+			t.Fatalf("non-stealth default must not call Emulation.setUserAgentOverride, got %+v", pUA)
+		}
+	})
+
+	t.Run("non_stealth_explicit_ua_does_not_force_en_US", func(t *testing.T) {
+		customUA := "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+		pLoc, pUA, _, _ := runCapture(t, []Option{WithUserAgent(customUA)}, anansi.NewRequest("https://example.com/"), false)
+		if len(pLoc) != 0 {
+			t.Fatalf("non-stealth explicit UA must not call Emulation.setLocaleOverride, got %+v", pLoc)
+		}
+		if len(pUA) != 1 || pUA[0].AcceptLanguage != "" {
+			t.Fatalf("non-stealth explicit UA AcceptLanguage = %+v, want empty", pUA)
+		}
+	})
 }

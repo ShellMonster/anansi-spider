@@ -120,7 +120,8 @@ func (d *RenderDownloader) Download(ctx context.Context, attempt *anansi.Attempt
 		req.Headers,
 		attempt.Profile,
 	)
-	uaOverride := buildUserAgentOverride(userAgent, acceptLang, d.cfg.Locale, attempt.Profile)
+	effectiveLocale := resolveEffectiveLocaleForMode(d.cfg.Locale, acceptLang, d.cfg.Stealth)
+	uaOverride := buildUserAgentOverride(userAgent, acceptLang, effectiveLocale, attempt.Profile)
 	pageExtraHeaders, sameOriginHeaders := splitOriginSensitiveHeaders(extraHeaders, anansi.AccountHeaderKeys(req)...)
 
 	initScripts := buildInitScripts(d.cfg.Stealth, d.cfg.Locale, d.cfg.InitScripts)

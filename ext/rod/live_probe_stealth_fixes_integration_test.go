@@ -247,7 +247,7 @@ self.addEventListener('message', (e) => {
 	reqHdrs = make(map[string]http.Header)
 	mu.Unlock()
 
-	// Subtest 2: Process-level default (--lang=en-US --accept-lang=en-US) with
+	// Subtest 2: Process-level default (--lang=en-US --accept-lang=en-US,en) with
 	// per-request Accept-Language: fr-FR,fr;q=0.9 proves synchronous
 	// WaitForDebuggerOnStart overrides apply BEFORE top-level worker JS runs
 	// (distinct from the process-level locale!).
@@ -319,6 +319,79 @@ self.addEventListener('message', (e) => {
 			t.Fatalf("FR %s top-level userAgentData.brands missing Google Chrome: %+v", name, snap.Brands)
 		}
 	}
+
+	// Subtest 3: Standalone stealth (no WithLocale, no Accept-Language header)
+	// must report ["en-US", "en"] (with bare primary subtag) and Intl "en-US"
+	// across Window and all Worker targets regardless of host OS locale.
+	mu.Lock()
+	reqHdrs = make(map[string]http.Header)
+	mu.Unlock()
+
+	reqStandalone := anansi.NewRequest(srv.URL + "/")
+	if err := reqStandalone.SetMeta(RenderSpecMetaKey, RenderSpec{
+		WaitSelector:        `#out[data-done="1"]`,
+		WaitSelectorTimeout: 10 * time.Second,
+	}); err != nil {
+		t.Fatalf("SetMeta(RenderSpecMetaKey) standalone: %v", err)
+	}
+	respStandalone, err := dlDefault.Download(context.Background(), &anansi.Attempt{Request: reqStandalone})
+	if err != nil {
+		t.Fatalf("Download standalone stealth failed: %v", err)
+	}
+	htmlStandalone := string(respStandalone.Body)
+	startStandalone := strings.Index(htmlStandalone, `data-done="1">`)
+	if startStandalone < 0 {
+		t.Fatalf("missing standalone output marker in HTML: %s", htmlStandalone)
+	}
+	rawStandalone := htmlStandalone[startStandalone+len(`data-done="1">`):]
+	endStandalone := strings.Index(rawStandalone, `</div>`)
+	if endStandalone < 0 {
+		t.Fatalf("missing standalone closing div in HTML: %s", htmlStandalone)
+	}
+	rawStandalone = rawStandalone[:endStandalone]
+	var gotStandalone struct {
+		WindowUA    string      `json:"windowUA"`
+		WindowLangs []string    `json:"windowLangs"`
+		WindowIntl  string      `json:"windowIntl"`
+		Dedicated   *workerSnap `json:"dedicated"`
+		Shared      *workerSnap `json:"shared"`
+		Service     *workerSnap `json:"service"`
+		Errors      []string    `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(rawStandalone), &gotStandalone); err != nil {
+		t.Fatalf("unmarshal standalone worker result %q: %v", rawStandalone, err)
+	}
+	t.Logf("live chromium standalone stealth snapshot: %s", rawStandalone)
+	if len(gotStandalone.Errors) > 0 {
+		t.Fatalf("standalone worker errors: %v", gotStandalone.Errors)
+	}
+	if len(gotStandalone.WindowLangs) < 2 || gotStandalone.WindowLangs[0] != "en-US" || gotStandalone.WindowLangs[1] != "en" {
+		t.Fatalf("standalone window navigator.languages = %v, want [en-US en]", gotStandalone.WindowLangs)
+	}
+	if gotStandalone.WindowIntl != "en-US" {
+		t.Fatalf("standalone window Intl locale = %q, want en-US", gotStandalone.WindowIntl)
+	}
+	for name, snap := range map[string]*workerSnap{
+		"dedicated": gotStandalone.Dedicated,
+		"shared":    gotStandalone.Shared,
+		"service":   gotStandalone.Service,
+	} {
+		if snap == nil {
+			t.Fatalf("standalone %s snapshot is nil", name)
+		}
+		if len(snap.Langs) < 2 || snap.Langs[0] != "en-US" || snap.Langs[1] != "en" {
+			t.Fatalf("standalone %s navigator.languages = %v, want [en-US en]", name, snap.Langs)
+		}
+		if snap.Intl != "en-US" {
+			t.Fatalf("standalone %s Intl locale = %q, want en-US", name, snap.Intl)
+		}
+	}
+	mu.Lock()
+	if al := reqHdrs["/"].Get("Accept-Language"); !strings.HasPrefix(al, "en-US,en") {
+		mu.Unlock()
+		t.Fatalf("standalone wire Accept-Language = %q, want prefix en-US,en", al)
+	}
+	mu.Unlock()
 }
 
 func hasLiveBrand(brands []struct {

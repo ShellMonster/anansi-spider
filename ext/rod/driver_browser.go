@@ -62,6 +62,10 @@ func (f *rodFactory) launchLocal(ctx context.Context) (browserDriver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rod: create temp user-data-dir: %w", err)
 	}
+	if err := seedChromiumPreferences(userDataDir, f.cfg); err != nil {
+		_ = os.RemoveAll(userDataDir)
+		return nil, err
+	}
 
 	probedStealthUA := f.resolveStealthProcessUA(ctx, binPath)
 	args := buildChromiumArgsWithUA(f.cfg, userDataDir, probedStealthUA)
@@ -316,7 +320,7 @@ func (d *rodBrowserDriver) configurePageSession(
 	if strings.TrimSpace(acceptLang) == "" && opts.UserAgentOverride != nil {
 		acceptLang = opts.UserAgentOverride.AcceptLanguage
 	}
-	effectiveLocale := resolveEffectiveLocale(opts.Locale, acceptLang)
+	effectiveLocale := resolveEffectiveLocaleForMode(opts.Locale, acceptLang, opts.Stealth || d.stealth)
 	if effectiveLocale != "" {
 		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetLocaleOverride{
 			Locale: toICULocale(effectiveLocale),
