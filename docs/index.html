@@ -178,7 +178,8 @@
 
     var ANANSI_CJK_RE = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
     var ANANSI_ASCII_PUNCT_RE = /^[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]$/;
-    var ANANSI_CJK_PUNCT_RE = /^[\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u2014\u2018\u2019\u201c\u201d\u2026]$/;
+    var ANANSI_CJK_PUNCT_RE = /^[\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u00b7]$/;
+    var ANANSI_PATH_CHAR_RE = /^[A-Za-z0-9_./:~@%+-]$/;
 
     function isStrongSpace(ch) {
       return ch === '' || /\s/.test(ch);
@@ -196,14 +197,18 @@
       return ch !== '' && ANANSI_CJK_PUNCT_RE.test(ch);
     }
 
-    // CommonMark §6.2 flanking rules relaxed only on CJK boundaries.
+    function isStrongCJKOrPunct(ch) {
+      return isStrongCJK(ch) || isStrongCJKPunct(ch);
+    }
+
+    // CommonMark §6.2 flanking rules relaxed only on CJK / CJK-punctuation boundaries.
     function computeStrongFlanking(prev, next) {
       var prevSpace = isStrongSpace(prev);
       var nextSpace = isStrongSpace(next);
       var prevPunct = isStrongASCIIPunct(prev);
       var nextPunct = isStrongASCIIPunct(next);
-      var prevCJK = isStrongCJK(prev);
-      var nextCJK = isStrongCJK(next);
+      var prevCJK = isStrongCJKOrPunct(prev);
+      var nextCJK = isStrongCJKOrPunct(next);
       return {
         canOpen: !nextSpace && (!nextPunct || prevSpace || prevPunct || prevCJK),
         canClose: !prevSpace && (!prevPunct || nextSpace || nextPunct || nextCJK)
@@ -211,7 +216,7 @@
     }
 
     // Check whether **/ starts a slash-prefixed path token closed by ** (e.g. **/api/v1**).
-    function hasClosedSlashPathToken(line, startPos, isTableRow) {
+    function hasClosedSlashPathToken(line, startPos) {
       var len = line.length;
       var k = startPos + 2;
       if (k >= len || line.charAt(k) !== '/') {
@@ -221,16 +226,6 @@
       var tokenStart = k;
       while (k < len) {
         var c = line.charAt(k);
-        if (
-          isStrongSpace(c) ||
-          isStrongCJK(c) ||
-          c === '`' ||
-          c === '<' ||
-          c === '>' ||
-          (isTableRow && c === '|')
-        ) {
-          return false;
-        }
         if (c === '*') {
           var end = k;
           while (end < len && line.charAt(end) === '*') {
@@ -246,18 +241,38 @@
           }
           return computeStrongFlanking(closePrev, closeNext).canClose;
         }
+        if (!ANANSI_PATH_CHAR_RE.test(c)) {
+          return false;
+        }
         k++;
       }
       return false;
     }
 
+    // Allow closing /** only when its contiguous path/URL token starts right after an opening ** (not **/).
+    function hasContiguousOpenBeforeSlash(line, pos, current) {
+      if (!current || current.length === 0) {
+        return false;
+      }
+      var j = pos - 1;
+      while (j >= 0 && ANANSI_PATH_CHAR_RE.test(line.charAt(j))) {
+        j--;
+      }
+      var tokenStart = j + 1;
+      if (tokenStart >= pos || line.charAt(tokenStart) === '/') {
+        return false;
+      }
+      var lastDelim = current[current.length - 1];
+      return lastDelim.canOpen && lastDelim.pos + 2 === tokenStart;
+    }
+
     // Skip genuine glob runs (/**/, dist/**, **/foo) while preserving **A**/**B** and **/api/v1**.
-    function isGlobStarRun(line, pos, prev, next, canClose, openCount, isTableRow) {
+    function isGlobStarRun(line, pos, prev, next, canClose, openCount, current) {
       if (prev === '/' && next === '/') {
         return true;
       }
       if (prev === '/') {
-        if (openCount > 0 && canClose) {
+        if (openCount > 0 && canClose && hasContiguousOpenBeforeSlash(line, pos, current)) {
           return false;
         }
         if (isStrongSpace(next)) {
@@ -292,7 +307,7 @@
         ) {
           return false;
         }
-        if (hasClosedSlashPathToken(line, pos, isTableRow)) {
+        if (hasClosedSlashPathToken(line, pos)) {
           return false;
         }
         return true;
@@ -462,8 +477,8 @@
         score -= 100;
       }
       if (
-        ANANSI_CJK_RE.test(openDelim.prev) ||
-        ANANSI_CJK_RE.test(closeDelim.next) ||
+        isStrongCJKOrPunct(openDelim.prev) ||
+        isStrongCJKOrPunct(closeDelim.next) ||
         ANANSI_CJK_RE.test(inner)
       ) {
         score += 50;
@@ -551,19 +566,56 @@
           }
         }
 
-        // Preserve bare http(s) URLs verbatim (strip trailing *+ when closing an open bold span)
+        // Preserve bare http(s) URLs verbatim (truncate before first standalone closing ** when bold is open)
         if ((ch === 'h' || ch === 'H') && /^https?:\/\//i.test(line.slice(i))) {
           var urlMatch = line
             .slice(i)
-            .match(/^https?:\/\/[^\s<>"')\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/i);
+            .match(
+              /^https?:\/\/[^\s<>"')\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u00b7]+/i
+            );
           if (urlMatch) {
-            var urlLen = urlMatch[0].length;
+            var urlStr = urlMatch[0];
+            var urlLen = urlStr.length;
             var hasAdjacentOpen =
               current.length > 0 &&
               current[current.length - 1].canOpen &&
               current[current.length - 1].pos + 2 === i;
             if (openCount > 0 || hasAdjacentOpen) {
-              urlLen = urlMatch[0].replace(/\*+$/, '').length;
+              var schemeEnd = urlStr.indexOf('://') + 3;
+              var u = schemeEnd + 1;
+              while (u < urlStr.length) {
+                if (urlStr.charAt(u) === '*') {
+                  var uStarEnd = u;
+                  while (uStarEnd < urlStr.length && urlStr.charAt(uStarEnd) === '*') {
+                    uStarEnd++;
+                  }
+                  if (uStarEnd - u === 2) {
+                    var uPrev = urlStr.charAt(u - 1);
+                    var uNext =
+                      uStarEnd < urlStr.length
+                        ? urlStr.charAt(uStarEnd)
+                        : i + uStarEnd < len
+                          ? line.charAt(i + uStarEnd)
+                          : '';
+                    if (uPrev === '/') {
+                      if (
+                        hasAdjacentOpen &&
+                        uNext !== '/' &&
+                        computeStrongFlanking(uPrev, uNext).canClose
+                      ) {
+                        urlLen = u;
+                        break;
+                      }
+                    } else if (computeStrongFlanking(uPrev, uNext).canClose) {
+                      urlLen = u;
+                      break;
+                    }
+                  }
+                  u = uStarEnd;
+                  continue;
+                }
+                u++;
+              }
             }
             i += urlLen;
             continue;
@@ -614,7 +666,7 @@
             var canClose = flanking.canClose;
             if (
               (canOpen || canClose) &&
-              !isGlobStarRun(line, i, prev, next, canClose, openCount, isTableRow)
+              !isGlobStarRun(line, i, prev, next, canClose, openCount, current)
             ) {
               current.push({
                 pos: i,
@@ -659,8 +711,8 @@
           var closeDelim = pairs[p][1];
           var inner = line.slice(openDelim.pos + 2, closeDelim.pos);
           var needsStrong =
-            ANANSI_CJK_RE.test(openDelim.prev) ||
-            ANANSI_CJK_RE.test(closeDelim.next) ||
+            isStrongCJKOrPunct(openDelim.prev) ||
+            isStrongCJKOrPunct(closeDelim.next) ||
             ANANSI_CJK_RE.test(inner);
           if (needsStrong) {
             out += line.slice(cursor, openDelim.pos) + '<strong>' + inner + '</strong>';
