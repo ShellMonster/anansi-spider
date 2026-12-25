@@ -6,6 +6,8 @@
   <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
   <meta name="description" content="High-performance distributed Go 1.27 web crawler framework with a zero-dependency core SPI, Mercator scheduling, two-phase GCRA rate limiting, and columnar batch pipelines.">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
   <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
   <script>
     (function () {
@@ -111,6 +113,45 @@
     var ANANSI_MERMAID_CDN = 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';
     var anansiMermaidQueue = Promise.resolve();
     var anansiMermaidLoadPromise = null;
+    var anansiMermaidObserver = null;
+
+    var ANANSI_LEGACY_ROUTE_MAP = {
+      '#/architecture': '#/reference/architecture',
+      '#/zh-cn/architecture': '#/zh-cn/reference/architecture',
+      '#/recipes': '#/reference/modules-spi',
+      '#/zh-cn/recipes': '#/zh-cn/reference/modules-spi',
+      '#/guide/ops-testing': '#/reference/ops-testing',
+      '#/zh-cn/guide/ops-testing': '#/zh-cn/reference/ops-testing',
+      '#/guide/spiders': '#/reference/execution-modes',
+      '#/zh-cn/guide/spiders': '#/zh-cn/reference/execution-modes'
+    };
+
+    function canonicalizeLegacyHash() {
+      var hash = window.location.hash || '';
+      if (!hash || hash === '#' || hash === '#/') {
+        return false;
+      }
+      var qIdx = hash.indexOf('?');
+      var pathPart = qIdx === -1 ? hash : hash.slice(0, qIdx);
+      var queryPart = qIdx === -1 ? '' : hash.slice(qIdx);
+      var normalized = pathPart.replace(/\.md$/i, '').replace(/\/+$/, '');
+      if (Object.prototype.hasOwnProperty.call(ANANSI_LEGACY_ROUTE_MAP, normalized)) {
+        var nextHash = ANANSI_LEGACY_ROUTE_MAP[normalized] + queryPart;
+        if (nextHash !== hash) {
+          window.location.replace(nextHash);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    canonicalizeLegacyHash();
+
+    function getCurrentZone() {
+      return /^#\/(?:zh-cn\/)?reference(?:\/|$|\?)/.test(window.location.hash || '')
+        ? 'reference'
+        : 'tutorial';
+    }
 
     function getAnansiTheme() {
       return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
@@ -763,11 +804,21 @@
       return last;
     }
 
+    var ANANSI_CJK_CACHE_MAX = 48;
+    var anansiCjkCache = new Map();
+
     function preprocessCJKStrong(markdown) {
       if (!markdown || markdown.indexOf('**') === -1) {
         return markdown;
       }
-      var lines = String(markdown).split('\n');
+      var src = String(markdown);
+      if (anansiCjkCache.has(src)) {
+        var cached = anansiCjkCache.get(src);
+        anansiCjkCache.delete(src);
+        anansiCjkCache.set(src, cached);
+        return cached;
+      }
+      var lines = src.split('\n');
       var inFence = false;
       var fenceChar = '';
       var fenceLen = 0;
@@ -851,6 +902,100 @@
         lines[idx] = preprocessCJKStrongLine(line);
       }
 
+      var result = lines.join('\n');
+      if (anansiCjkCache.size >= ANANSI_CJK_CACHE_MAX) {
+        var oldestKey = anansiCjkCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          anansiCjkCache.delete(oldestKey);
+        }
+      }
+      anansiCjkCache.set(src, result);
+      return result;
+    }
+
+    function rewriteReferenceLinksInLine(line, prefix) {
+      if (line.indexOf('](') === -1) {
+        return line;
+      }
+      var out = '';
+      var i = 0;
+      var len = line.length;
+      while (i < len) {
+        var ch = line.charAt(i);
+        if (ch === '`') {
+          var codeEnd = findCodeSpanEnd(line, i);
+          if (codeEnd !== -1) {
+            out += line.slice(i, codeEnd);
+            i = codeEnd;
+            continue;
+          }
+        }
+        if (ch === ']' && i + 1 < len && line.charAt(i + 1) === '(') {
+          var destEnd = findLinkDestEnd(line, i + 1);
+          if (destEnd !== -1) {
+            var dest = line.slice(i + 2, destEnd - 1);
+            var rewritten = dest;
+            if (/^guide\/ops-testing\.md(?:[#?].*)?$/i.test(dest)) {
+              rewritten = prefix + 'reference/ops-testing.md' + dest.slice('guide/ops-testing.md'.length);
+            } else if (/^guide\/spiders\.md(?:[#?].*)?$/i.test(dest)) {
+              rewritten = prefix + 'reference/execution-modes.md' + dest.slice('guide/spiders.md'.length);
+            } else if (/^reference\//i.test(dest)) {
+              rewritten = prefix + dest;
+            } else if (/^guide\//i.test(dest)) {
+              rewritten = prefix + dest;
+            } else if (/^architecture\.md(?:[#?].*)?$/i.test(dest)) {
+              rewritten = prefix + 'reference/architecture.md' + dest.slice('architecture.md'.length);
+            } else if (/^recipes\.md(?:[#?].*)?$/i.test(dest)) {
+              rewritten = prefix + 'reference/modules-spi.md' + dest.slice('recipes.md'.length);
+            }
+            out += '](' + rewritten + ')';
+            i = destEnd;
+            continue;
+          }
+        }
+        out += ch;
+        i++;
+      }
+      return out;
+    }
+
+    function rewriteAliasedReferenceLinks(markdown) {
+      var norm = normalizeRouteForMatch(window.location.hash || '#/');
+      var prefix = null;
+      if (norm === '#/reference/architecture' || norm === '#/reference/modules-spi') {
+        prefix = '/';
+      } else if (norm === '#/zh-cn/reference/architecture' || norm === '#/zh-cn/reference/modules-spi') {
+        prefix = '/zh-cn/';
+      }
+      if (!prefix || !markdown || markdown.indexOf('](') === -1) {
+        return markdown;
+      }
+      var lines = String(markdown).split('\n');
+      var inFence = false;
+      var fenceChar = '';
+      var fenceLen = 0;
+      for (var idx = 0; idx < lines.length; idx++) {
+        var line = lines[idx];
+        if (inFence) {
+          var closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+          if (closeMatch && closeMatch[1].charAt(0) === fenceChar && closeMatch[1].length >= fenceLen) {
+            inFence = false;
+            fenceChar = '';
+            fenceLen = 0;
+          }
+          continue;
+        }
+        var btOpen = line.match(/^ {0,3}(`{3,})[^`]*$/);
+        var tildeOpen = btOpen ? null : line.match(/^ {0,3}(~{3,})/);
+        if (btOpen || tildeOpen) {
+          var m = (btOpen || tildeOpen)[1];
+          inFence = true;
+          fenceChar = m.charAt(0);
+          fenceLen = m.length;
+          continue;
+        }
+        lines[idx] = rewriteReferenceLinksInLine(line, prefix);
+      }
       return lines.join('\n');
     }
 
@@ -1410,39 +1555,48 @@
       };
     })();
 
-    function renderAllMermaid(forceRerender) {
-      if (!document.querySelector('.mermaid')) {
+    function disconnectMermaidObserver() {
+      if (anansiMermaidObserver) {
+        anansiMermaidObserver.disconnect();
+        anansiMermaidObserver = null;
+      }
+    }
+
+    function renderMermaidNodes(targets) {
+      if (!targets || !targets.length) {
         return Promise.resolve();
       }
       anansiMermaidQueue = anansiMermaidQueue.then(function () {
-        if (!document.querySelector('.mermaid')) {
+        var liveTargets = [];
+        for (var i = 0; i < targets.length; i++) {
+          var el = targets[i];
+          if (!el || !el.isConnected) {
+            continue;
+          }
+          var src = el.getAttribute('data-mermaid-src');
+          if (!src) {
+            src = el.textContent || '';
+            el.setAttribute('data-mermaid-src', src);
+          }
+          if (el.getAttribute('data-processed') !== 'true') {
+            el.removeAttribute('data-processed');
+            el.textContent = src;
+            liveTargets.push(el);
+          }
+        }
+        if (!liveTargets.length) {
           return;
         }
         return ensureMermaidLoaded().then(function () {
-          var nodes = Array.prototype.slice.call(document.querySelectorAll('.mermaid'));
-          if (!nodes.length) {
+          var connected = liveTargets.filter(function (el) {
+            return el && el.isConnected;
+          });
+          if (!connected.length) {
             return;
           }
           initMermaidForTheme(getAnansiTheme());
-          var targets = [];
-          nodes.forEach(function (el) {
-            var src = el.getAttribute('data-mermaid-src');
-            if (!src) {
-              src = el.textContent || '';
-              el.setAttribute('data-mermaid-src', src);
-            }
-            if (forceRerender || el.getAttribute('data-processed') !== 'true') {
-              el.removeAttribute('data-processed');
-              el.textContent = src;
-              targets.push(el);
-            }
-          });
-          if (!targets.length) {
-            enhanceMermaidNodes(nodes);
-            return;
-          }
-          return window.mermaid.run({ nodes: targets }).then(function () {
-            enhanceMermaidNodes(targets);
+          return window.mermaid.run({ nodes: connected }).then(function () {
+            enhanceMermaidNodes(connected);
             if (anansiLightbox && anansiLightbox.isOpen()) {
               anansiLightbox.refreshFromSource();
             }
@@ -1451,6 +1605,63 @@
           console.error('Mermaid render error:', err);
         });
       });
+      return anansiMermaidQueue;
+    }
+
+    function renderAllMermaid(forceRerender) {
+      disconnectMermaidObserver();
+      var nodes = Array.prototype.slice.call(document.querySelectorAll('.mermaid'));
+      if (!nodes.length) {
+        return Promise.resolve();
+      }
+      var pending = [];
+      nodes.forEach(function (el) {
+        var src = el.getAttribute('data-mermaid-src');
+        if (!src) {
+          src = el.textContent || '';
+          el.setAttribute('data-mermaid-src', src);
+        }
+        if (forceRerender) {
+          el.removeAttribute('data-processed');
+          el.textContent = src;
+          pending.push(el);
+        } else if (el.getAttribute('data-processed') !== 'true') {
+          pending.push(el);
+        }
+      });
+
+      if (!pending.length) {
+        enhanceMermaidNodes(nodes);
+        return Promise.resolve();
+      }
+
+      if (typeof window.IntersectionObserver !== 'function') {
+        return renderMermaidNodes(pending);
+      }
+
+      anansiMermaidObserver = new IntersectionObserver(
+        function (entries, obs) {
+          var visible = [];
+          for (var i = 0; i < entries.length; i++) {
+            if (entries[i].isIntersecting) {
+              obs.unobserve(entries[i].target);
+              visible.push(entries[i].target);
+            }
+          }
+          if (visible.length) {
+            renderMermaidNodes(visible);
+          }
+        },
+        {
+          rootMargin: '300px 0px',
+          threshold: 0.01
+        }
+      );
+
+      pending.forEach(function (el) {
+        anansiMermaidObserver.observe(el);
+      });
+
       return anansiMermaidQueue;
     }
 
@@ -1509,7 +1720,12 @@
       }
 
       window.addEventListener('hashchange', function () {
+        if (canonicalizeLegacyHash()) {
+          return;
+        }
+        disconnectMermaidObserver();
         syncLocaleUI();
+        window.requestAnimationFrame(enhanceNavbarActive);
         if (window.innerWidth <= 768) {
           document.body.classList.remove('close');
         }
@@ -1854,7 +2070,7 @@
       }
 
       window.addEventListener('scroll', syncScrollSpy, { passive: true });
-      setActive(computeActiveHeadingId());
+      syncScrollSpy();
 
       anansiTocCleanup = function () {
         if (observer) {
@@ -2120,7 +2336,7 @@
     var ANANSI_SB_GROUP_PREFIX = 'anansi-sb-grp:';
 
     function getSidebarGroupStorageKey(idx) {
-      return ANANSI_SB_GROUP_PREFIX + (isZhLocale() ? 'zh:' : 'en:') + String(idx);
+      return ANANSI_SB_GROUP_PREFIX + (isZhLocale() ? 'zh:' : 'en:') + getCurrentZone() + ':' + String(idx);
     }
 
     function readSidebarGroupPref(idx) {
@@ -2254,10 +2470,45 @@
         li.classList.toggle('has-active-child', hasActive);
 
         var savedPref = readSidebarGroupPref(groupIdx);
-        var shouldExpand = hasActive ? true : (savedPref !== null ? savedPref : groupIdx < 2);
+        var defaultExpanded = getCurrentZone() === 'reference' ? true : groupIdx < 2;
+        var shouldExpand = hasActive ? true : (savedPref !== null ? savedPref : defaultExpanded);
         setSidebarGroupExpanded(li, btn, body, shouldExpand);
 
         groupIdx++;
+      }
+    }
+
+    function enhanceNavbarActive() {
+      var curNorm = normalizeRouteForMatch(window.location.hash || '#/');
+      var activeTab = 'tutorials';
+      if (/^#\/(?:zh-cn\/)?reference(?:\/|$)/.test(curNorm)) {
+        activeTab = 'reference';
+      } else if (/^#\/(?:zh-cn\/)?guide\/examples(?:-|$)/.test(curNorm)) {
+        activeTab = 'examples';
+      }
+
+      var navLinks = document.querySelectorAll('.app-nav a, .sidebar > nav a');
+      for (var i = 0; i < navLinks.length; i++) {
+        var link = navLinks[i];
+        var href = link.getAttribute('href') || '';
+        if (!href || /^https?:\/\//i.test(href)) {
+          link.classList.remove('active');
+          link.removeAttribute('aria-current');
+          continue;
+        }
+        var tab = 'tutorials';
+        if (/\/reference(?:\/|$)/i.test(href)) {
+          tab = 'reference';
+        } else if (/\/guide\/examples(?:[./-]|$)/i.test(href)) {
+          tab = 'examples';
+        }
+        var isMatch = tab === activeTab;
+        link.classList.toggle('active', isMatch);
+        if (isMatch) {
+          link.setAttribute('aria-current', 'page');
+        } else {
+          link.removeAttribute('aria-current');
+        }
       }
     }
 
@@ -2331,6 +2582,13 @@
       h1.parentNode.insertBefore(nav, h1);
     }
 
+    var ANANSI_ALIAS_DOC_SOURCE = {
+      'reference/architecture.md': 'docs/architecture.md',
+      'zh-cn/reference/architecture.md': 'docs/zh-cn/architecture.md',
+      'reference/modules-spi.md': 'docs/recipes.md',
+      'zh-cn/reference/modules-spi.md': 'docs/zh-cn/recipes.md'
+    };
+
     function resolveCurrentDocPath() {
       var raw = String(window.location.hash || '#/').split('?')[0];
       raw = raw.replace(/^#\/?/, '').replace(/^\/+/, '');
@@ -2344,6 +2602,9 @@
         raw = raw + 'README.md';
       } else if (!/\.md$/i.test(raw)) {
         raw = raw + '.md';
+      }
+      if (Object.prototype.hasOwnProperty.call(ANANSI_ALIAS_DOC_SOURCE, raw)) {
+        return ANANSI_ALIAS_DOC_SOURCE[raw];
       }
       return 'docs/' + raw;
     }
@@ -2397,15 +2658,171 @@
     }
 
     /* ========================================================================
-       Prefetcher
+       In-Memory Markdown Cache + XHR Interceptor + Intent-Only Prefetcher
        ======================================================================== */
 
-    var anansiPrefetch = (function createMarkdownPrefetcher() {
-      var MAX_CONCURRENT = 2;
-      var seen = new Set();
-      var queue = [];
-      var active = 0;
-      var idleTimer = null;
+    var anansiPrefetch = (function createMarkdownCacheAndPrefetcher() {
+      var MAX_MD_CACHE = 48;
+      var mdCache = new Map();
+      var inFlight = new Set();
+
+      var PREFETCH_ALIAS_MAP = {
+        'reference/architecture.md': 'architecture.md',
+        'zh-cn/reference/architecture.md': 'zh-cn/architecture.md',
+        'reference/modules-spi.md': 'recipes.md',
+        'zh-cn/reference/modules-spi.md': 'zh-cn/recipes.md',
+        'guide/ops-testing.md': 'reference/ops-testing.md',
+        'zh-cn/guide/ops-testing.md': 'zh-cn/reference/ops-testing.md',
+        'guide/spiders.md': 'reference/execution-modes.md',
+        'zh-cn/guide/spiders.md': 'zh-cn/reference/execution-modes.md'
+      };
+
+      function cacheGet(url) {
+        if (!mdCache.has(url)) {
+          return null;
+        }
+        var val = mdCache.get(url);
+        mdCache.delete(url);
+        mdCache.set(url, val);
+        return val;
+      }
+
+      function cacheSet(url, text) {
+        if (!url || typeof text !== 'string') {
+          return;
+        }
+        if (mdCache.has(url)) {
+          mdCache.delete(url);
+        }
+        mdCache.set(url, text);
+        while (mdCache.size > MAX_MD_CACHE) {
+          var oldest = mdCache.keys().next().value;
+          if (oldest === undefined) {
+            break;
+          }
+          mdCache.delete(oldest);
+        }
+      }
+
+      function normalizeSameOriginMdURL(rawUrl) {
+        if (!rawUrl || typeof rawUrl !== 'string') {
+          return null;
+        }
+        try {
+          var parsed = new URL(rawUrl, window.location.href);
+          if (parsed.origin !== window.location.origin) {
+            return null;
+          }
+          if (!/\.md$/i.test(parsed.pathname)) {
+            return null;
+          }
+          return parsed.href;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      // Intercept same-origin .md GET XHRs so hovered & revisited pages resolve from memory in <5ms
+      (function installMarkdownXHRInterceptor() {
+        if (!window.XMLHttpRequest || !window.XMLHttpRequest.prototype) {
+          return;
+        }
+        var proto = window.XMLHttpRequest.prototype;
+        var origOpen = proto.open;
+        var origSend = proto.send;
+        var origAbort = proto.abort;
+
+        proto.open = function (method, url, async) {
+          this._anansiCacheKey = null;
+          this._anansiFromCache = false;
+          this._anansiAborted = false;
+          var isAsync = async !== false;
+          if (isAsync && String(method || 'GET').toUpperCase() === 'GET') {
+            this._anansiCacheKey = normalizeSameOriginMdURL(url);
+          }
+          return origOpen.apply(this, arguments);
+        };
+
+        proto.abort = function () {
+          if (this._anansiFromCache) {
+            this._anansiAborted = true;
+            return;
+          }
+          return origAbort.apply(this, arguments);
+        };
+
+        proto.send = function () {
+          var key = this._anansiCacheKey;
+          if (!key) {
+            return origSend.apply(this, arguments);
+          }
+
+          var cached = cacheGet(key);
+          if (cached !== null) {
+            var xhr = this;
+            xhr._anansiFromCache = true;
+            try {
+              Object.defineProperties(xhr, {
+                readyState: { value: 4, configurable: true },
+                status: { value: 200, configurable: true },
+                statusText: { value: 'OK', configurable: true },
+                responseText: { value: cached, configurable: true },
+                response: { value: cached, configurable: true },
+                responseURL: { value: key, configurable: true }
+              });
+              xhr.getResponseHeader = function (name) {
+                if (String(name || '').toLowerCase() === 'content-type') {
+                  return 'text/markdown; charset=utf-8';
+                }
+                return null;
+              };
+              xhr.getAllResponseHeaders = function () {
+                return 'content-type: text/markdown; charset=utf-8\r\n';
+              };
+            } catch (_) {
+              xhr._anansiFromCache = false;
+              return origSend.apply(xhr, arguments);
+            }
+
+            Promise.resolve().then(function () {
+              if (xhr._anansiAborted) {
+                return;
+              }
+              xhr.dispatchEvent(new Event('readystatechange'));
+              var loaded = cached.length;
+              var loadEv =
+                typeof ProgressEvent === 'function'
+                  ? new ProgressEvent('load', { loaded: loaded, total: loaded })
+                  : new Event('load');
+              var endEv =
+                typeof ProgressEvent === 'function'
+                  ? new ProgressEvent('loadend', { loaded: loaded, total: loaded })
+                  : new Event('loadend');
+              xhr.dispatchEvent(loadEv);
+              xhr.dispatchEvent(endEv);
+              if (/\/_navbar\.md$/i.test(key)) {
+                window.requestAnimationFrame(enhanceNavbarActive);
+              }
+            });
+            return;
+          }
+
+          var selfXhr = this;
+          selfXhr.addEventListener(
+            'load',
+            function () {
+              if (selfXhr.status === 200 && typeof selfXhr.responseText === 'string') {
+                cacheSet(key, selfXhr.responseText);
+              }
+              if (/\/_navbar\.md$/i.test(key)) {
+                window.requestAnimationFrame(enhanceNavbarActive);
+              }
+            },
+            { once: true }
+          );
+          return origSend.apply(this, arguments);
+        };
+      })();
 
       function getDocsBaseURL() {
         var path = window.location.pathname || '/';
@@ -2454,6 +2871,9 @@
           }
           raw = raw + '.md';
         }
+        if (Object.prototype.hasOwnProperty.call(PREFETCH_ALIAS_MAP, raw)) {
+          raw = PREFETCH_ALIAS_MAP[raw];
+        }
         try {
           var resolved = new URL(raw, getDocsBaseURL());
           if (resolved.origin !== window.location.origin) {
@@ -2469,86 +2889,36 @@
         return !!(navigator.connection && navigator.connection.saveData);
       }
 
-      function fetchOne(url) {
-        return fetch(url, { credentials: 'same-origin' }).catch(function () {
-          // Ignore prefetch network errors silently.
-        });
-      }
-
-      function pumpQueue() {
-        while (active < MAX_CONCURRENT && queue.length > 0) {
-          var nextURL = queue.shift();
-          active += 1;
-          fetchOne(nextURL).finally(function () {
-            active -= 1;
-            pumpQueue();
-          });
-        }
-      }
-
       function prefetchNow(url) {
-        if (!url || seen.has(url) || saveDataEnabled()) {
+        if (!url || mdCache.has(url) || inFlight.has(url) || saveDataEnabled()) {
           return;
         }
-        seen.add(url);
-        fetchOne(url);
-      }
-
-      function enqueueIdle(url) {
-        if (!url || seen.has(url) || saveDataEnabled()) {
-          return;
-        }
-        seen.add(url);
-        queue.push(url);
-        pumpQueue();
-      }
-
-      function markCurrentRoute() {
-        var currentURL = resolveDocURL(window.location.hash || '#/');
-        if (currentURL) {
-          seen.add(currentURL);
-        }
-      }
-
-      function scheduleSidebarIdlePrefetch() {
-        markCurrentRoute();
-        if (saveDataEnabled()) {
-          return;
-        }
-        if (idleTimer !== null) {
-          if (typeof window.cancelIdleCallback === 'function') {
-            window.cancelIdleCallback(idleTimer);
-          } else {
-            window.clearTimeout(idleTimer);
-          }
-          idleTimer = null;
-        }
-        var run = function () {
-          idleTimer = null;
-          var links = document.querySelectorAll('.sidebar-nav a[href^="#/"]');
-          for (var i = 0; i < links.length; i++) {
-            var link = links[i];
-            if (link.closest('.app-sub-sidebar')) {
-              continue;
+        inFlight.add(url);
+        fetch(url, { credentials: 'same-origin' })
+          .then(function (resp) {
+            if (!resp || !resp.ok) {
+              return null;
             }
-            var url = resolveDocURL(link.getAttribute('href'));
-            if (url) {
-              enqueueIdle(url);
+            return resp.text();
+          })
+          .then(function (text) {
+            if (typeof text === 'string') {
+              cacheSet(url, text);
             }
-          }
-        };
-        if (typeof window.requestIdleCallback === 'function') {
-          idleTimer = window.requestIdleCallback(run, { timeout: 1500 });
-        } else {
-          idleTimer = window.setTimeout(run, 800);
-        }
+          })
+          .catch(function () {
+            // Ignore prefetch network errors silently.
+          })
+          .finally(function () {
+            inFlight.delete(url);
+          });
       }
 
       function handleIntent(ev) {
         if (!ev.target || typeof ev.target.closest !== 'function') {
           return;
         }
-        var link = ev.target.closest('.sidebar-nav a, .anansi-card');
+        var link = ev.target.closest('.sidebar-nav a, .anansi-card, .app-nav a');
         if (!link || link.closest('.app-sub-sidebar')) {
           return;
         }
@@ -2559,10 +2929,11 @@
       }
 
       document.addEventListener('pointerover', handleIntent, { passive: true });
+      document.addEventListener('pointerdown', handleIntent, { passive: true });
       document.addEventListener('focusin', handleIntent, { passive: true });
 
       return {
-        scheduleSidebarIdlePrefetch: scheduleSidebarIdlePrefetch
+        prefetchNow: prefetchNow
       };
     })();
 
@@ -2605,12 +2976,50 @@
 
     function syncAllTableScrollCues() {
       var wraps = document.querySelectorAll('.markdown-section .table-wrap');
+      if (!wraps.length) {
+        return;
+      }
+      // Read phase: batch all layout geometry reads before any class mutations.
+      var metrics = new Array(wraps.length);
       for (var i = 0; i < wraps.length; i++) {
-        syncTableScrollCue(wraps[i]);
+        var w = wraps[i];
+        var sw = w.scrollWidth;
+        var cw = w.clientWidth;
+        var sl = w.scrollLeft;
+        var scrollable = sw > cw + 1;
+        metrics[i] = {
+          wrap: w,
+          scrollable: scrollable,
+          atEnd: scrollable && sl + cw >= sw - 2
+        };
+      }
+      // Write phase: apply class updates without forcing synchronous reflows.
+      for (var j = 0; j < metrics.length; j++) {
+        var m = metrics[j];
+        m.wrap.classList.toggle('is-scrollable', m.scrollable);
+        if (m.scrollable) {
+          m.wrap.classList.toggle('is-scrolled-end', m.atEnd);
+        } else {
+          m.wrap.classList.remove('is-scrolled-end');
+        }
       }
     }
 
-    window.addEventListener('resize', syncAllTableScrollCues, { passive: true });
+    var anansiTableResizeRaf = false;
+    window.addEventListener(
+      'resize',
+      function () {
+        if (anansiTableResizeRaf) {
+          return;
+        }
+        anansiTableResizeRaf = true;
+        window.requestAnimationFrame(function () {
+          anansiTableResizeRaf = false;
+          syncAllTableScrollCues();
+        });
+      },
+      { passive: true }
+    );
 
     function enhanceTables() {
       var section = document.querySelector('.markdown-section');
@@ -2728,7 +3137,6 @@
 
         table.classList.toggle('table-key-col', isKeyCol);
         table.classList.toggle('table-index-col', isKeyCol && isIndexCol);
-        syncTableScrollCue(wrap);
       }
       window.requestAnimationFrame(syncAllTableScrollCues);
     }
@@ -2747,6 +3155,18 @@
       auto2top: true,
       mergeNavbar: true,
       alias: {
+        '/zh-cn/reference/_sidebar.md': '/zh-cn/reference/_sidebar.md',
+        '/zh-cn/reference/.*/_sidebar.md': '/zh-cn/reference/_sidebar.md',
+        '/reference/_sidebar.md': '/reference/_sidebar.md',
+        '/reference/.*/_sidebar.md': '/reference/_sidebar.md',
+        '/zh-cn/reference/architecture(?:\\.md)?': '/zh-cn/architecture.md',
+        '/reference/architecture(?:\\.md)?': '/architecture.md',
+        '/zh-cn/reference/modules-spi(?:\\.md)?': '/zh-cn/recipes.md',
+        '/reference/modules-spi(?:\\.md)?': '/recipes.md',
+        '/zh-cn/guide/ops-testing(?:\\.md)?': '/zh-cn/reference/ops-testing.md',
+        '/guide/ops-testing(?:\\.md)?': '/reference/ops-testing.md',
+        '/zh-cn/guide/spiders(?:\\.md)?': '/zh-cn/reference/execution-modes.md',
+        '/guide/spiders(?:\\.md)?': '/reference/execution-modes.md',
         '/zh-cn/.*/_sidebar.md': '/zh-cn/_sidebar.md',
         '/(?!zh-cn(?:/|$)).*/_sidebar.md': '/_sidebar.md',
         '/zh-cn/.*/_navbar.md': '/zh-cn/_navbar.md',
@@ -2793,13 +3213,20 @@
       plugins: [
         function (hook) {
           hook.beforeEach(function (content) {
-            return preprocessCJKStrong(content);
+            return rewriteAliasedReferenceLinks(preprocessCJKStrong(content));
+          });
+
+          hook.ready(function () {
+            enhanceNavbarActive();
+            window.requestAnimationFrame(enhanceNavbarActive);
           });
 
           hook.doneEach(function () {
             syncLocaleUI();
             enhanceSearch();
             enhanceSidebarGroups();
+            enhanceNavbarActive();
+            window.requestAnimationFrame(enhanceNavbarActive);
             enhanceBreadcrumbs();
             enhanceAlerts();
             enhanceCodeBlocks();
@@ -2807,7 +3234,6 @@
             buildTOC();
             enhanceDocFooter();
             renderAllMermaid(false);
-            anansiPrefetch.scheduleSidebarIdlePrefetch();
           });
         }
       ]
@@ -2816,9 +3242,6 @@
   <script src="https://cdn.jsdelivr.net/npm/docsify@4/lib/docsify.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/docsify@4/lib/plugins/search.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/docsify-pagination@2/dist/docsify-pagination.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-go.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-bash.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-json.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-sql.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/combine/npm/prismjs@1/components/prism-go.min.js,npm/prismjs@1/components/prism-bash.min.js,npm/prismjs@1/components/prism-json.min.js,npm/prismjs@1/components/prism-sql.min.js" defer></script>
 </body>
 </html>

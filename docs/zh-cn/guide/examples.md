@@ -1,6 +1,6 @@
 # 实战示例总览
 
-**模块：** `anansi`、`examples/*`（零依赖）与 `examples/ext/*` · **参考：** [模块与接口速查](../recipes.md)
+**模块：** `anansi`、`examples/*`（零依赖）与 `examples/ext/*` · **参考：** [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md)
 
 Anansi Spider 提供**按场景分类的实战代码手册**与 **12 个可直接运行的完整示例**，覆盖单机 `AirSpider`、独立 `anansi.Client`、SQL/Mongo/文件数据入库、反爬指纹与动态页渲染以及多机分布式集群。
 
@@ -54,8 +54,8 @@ Anansi Spider 提供**按场景分类的实战代码手册**与 **12 个可直�
 | 软封禁识别、会话池、代理池、账号池、TLS 指纹模拟 | `standalone_client`、`softblock_ops`、`tls_fingerprint` | [反爬、会话与 TLS 指纹](anti-bot-sessions.md) · [限速与代理池](rate-limit-egress.md) |
 | 纯 Go JS 沙箱与无头 Chromium SPA 渲染 | `rod_spa` | [JS 沙箱与无头浏览器](browser-rod.md) |
 | CSS/XPath/JSON-LD/Markdown、Sitemap 与增量 `DeltaPipeline` | `delta_sitemap`、`selector_markdown` | [页面解析与提取](selector-parsing.md) · [数据入库与文件下载](pipelines-storage.md) |
-| 分布式 Redis 集群、SQL/Mongo 入库与控制面批次调度 | `control_plane_pipeline`、`distributed_redis`、`sql_mongo_pipelines` | [爬虫与运行模式](spiders.md) · [模块与接口速查](../recipes.md) |
-| 暂停/恢复、`/metrics` 运维端点、VCR 离线单测与 CLI 重放 | `softblock_ops` | [运维、CLI 与测试](ops-testing.md) |
+| 分布式 Redis 集群、SQL/Mongo 入库与控制面批次调度 | `control_plane_pipeline`、`distributed_redis`、`sql_mongo_pipelines` | [分布式爬虫 Engine](distributed-spider.md) · [运行模式与拓扑选型](/zh-cn/reference/execution-modes.md) · [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md) |
+| 暂停/恢复、`/metrics` 运维端点、VCR 离线单测与 CLI 重放 | `softblock_ops` | [运维、CLI 与混沌测试](/zh-cn/reference/ops-testing.md) |
 
 ## 自包含单文件模板（`main.go`）
 

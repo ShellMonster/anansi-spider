@@ -224,13 +224,13 @@ func inspectBrowserHeaderHelpers() {
 | `BuiltinUserAgents`、`ProfilePicker` | 内置浏览器 User-Agent 集合与一致的浏览器指纹画像轮换 | [反爬、会话与 TLS 指纹](anti-bot-sessions.md) |
 | `ChromeHeaderOrder`、`FirefoxHeaderOrder`、`SafariHeaderOrder` | 返回各浏览器标准 HTTP/2 请求头顺序副本（根包与 `ext/tls` 统一事实来源） | [反爬、会话与 TLS 指纹](anti-bot-sessions.md) |
 | `ParseAcceptLanguageTags` | 严格 RFC 9110 `Accept-Language` BCP-47 标签解析 | [JS 沙箱与无头浏览器](browser-rod.md) |
-| `RedactURL` | 在日志记录或排查前自动脱敏 URL 中的账号密码（`user:pass@` -> `REDACTED:REDACTED@`） | [运维、CLI 与测试](ops-testing.md) |
+| `RedactURL` | 在日志记录或排查前自动脱敏 URL 中的账号密码（`user:pass@` -> `REDACTED:REDACTED@`） | [运维、CLI 与混沌测试](/zh-cn/reference/ops-testing.md) |
 | `ExponentialBackoff`、`SleepContext`、`WorkHoursWait` | 防溢出指数退避、可取消休眠与账号工作时段等待 | [限速与代理池](rate-limit-egress.md) |
-| `Notifier`（`Webhook*`、`Feishu*`、`DingTalk*`、`WeCom*`、`RateLimited*`） | 飞书/钉钉/企业微信/Webhook 告警投递与限频保护 | [运维、CLI 与测试](ops-testing.md) |
+| `Notifier`（`Webhook*`、`Feishu*`、`DingTalk*`、`WeCom*`、`RateLimited*`） | 飞书/钉钉/企业微信/Webhook 告警投递与限频保护 | [运维、CLI 与混沌测试](/zh-cn/reference/ops-testing.md) |
 | `FSBlobStore`（`NewFSBlobStore`） | O(1) 内存、按内容哈希去重的本地大文件流式存储 | [数据入库与文件下载](pipelines-storage.md) |
 
 ## 下一步
 
 - [页面解析与提取](selector-parsing.md) — 多字符集 HTML 解析、JSON-LD 与面向 LLM 的 Markdown
-- [运维、CLI 与测试](ops-testing.md) — 运行时监控、`cmd/anansi` 重放与离线 VCR 单元测试
-- [模块与接口速查](../recipes.md) — 完整 8 模块索引与预定义错误参考
+- [运维、CLI 与混沌测试](/zh-cn/reference/ops-testing.md) — 运行时监控、`cmd/anansi` 重放与离线 VCR 单元测试
+- [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md) — 完整 8 模块索引与预定义错误参考

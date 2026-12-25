@@ -202,12 +202,12 @@ stateDiagram-v2
 
 ## 8. 深入专题指南
 
-- [爬虫与运行模式](guide/spiders.md) — 四种运行模式、生命周期钩子、`Pause`/`Resume` 与控制面协调器。
+- [运行模式与拓扑选型](reference/execution-modes.md) — 四种运行模式、生命周期钩子、`Pause`/`Resume` 与控制面协调器。
 - [限速与代理池](guide/rate-limit-egress.md) — `RateRule`、`EgressPlanner`、`ProxyPool`、`AccountPool` 与 `HostBreaker`。
 - [去重与断点续爬](guide/dedup-checkpoint.md) — 活跃去重与历史去重、`BloomAuto`、磁盘断点续爬、深度限制、Robots 与 `CrawlBudget`。
 - [反爬、会话与 TLS 指纹](guide/anti-bot-sessions.md) — `*SoftBlockError`、`SessionPool`、`IdentityMiddleware`、`SafeDialer` 与 `ext/tls`。
 - [JS 沙箱与无头浏览器](guide/browser-rod.md) — 三层 JS 栈（`ext/js` `sobek` 沙箱、`WithLightweightCDP`、隐身 Chromium `RenderDownloader`、`RenderSpec`、XHR、`StorageState` 与 `ssrfGuardProxy`）。
 - [页面解析与提取](guide/selector-parsing.md) — `ext/selector` CSS/XPath/JSON/正则、`JSONLD`、`MetaMap`、`Markdown` 与 Sitemap/RSS/Atom。
 - [数据入库与文件下载](guide/pipelines-storage.md) — `ext/sql`、`ext/mongo`、`StreamPipeline`、`DeltaPipeline`、CSV/JSONL 轮转与大文件流式存储（`BlobStore`）。
-- [运维、CLI 与测试](guide/ops-testing.md) — `NewAdminHandler`、延迟直方图、`cmd/anansi`、`testkit` VCR、`e2e/` 与 `benchmarks/soak`。
+- [运维、CLI 与混沌测试](reference/ops-testing.md) — `NewAdminHandler`、延迟直方图、`cmd/anansi`、`testkit` VCR、`e2e/` 与 `benchmarks/soak`。
 - [模块与接口速查](recipes.md) — 全部 8 个模块、内置后端矩阵、预定义错误与工作区命令。

@@ -89,7 +89,7 @@ done
 ## Guide Index
 
 - **Getting Started**: [Quickstart](guide/quickstart.md) · [Examples & Cookbook](guide/examples.md)
-- **Core Crawling**: [Spiders & Modes](guide/spiders.md) · [Requests & Routing](guide/request-response.md) · [Standalone Client](guide/client.md) · [Dedup & Checkpoints](guide/dedup-checkpoint.md)
+- **Core Crawling**: [AirSpider](guide/air-spider.md) · [Distributed Engine](guide/distributed-spider.md) · [Task Spider](guide/task-spider.md) · [Batch Spider](guide/batch-spider.md) · [Requests & Routing](guide/request-response.md) · [Standalone Client](guide/client.md) · [Dedup & Checkpoints](guide/dedup-checkpoint.md)
 - **Egress, Anti-Bot & JS**: [Rate Limits & Egress](guide/rate-limit-egress.md) · [Anti-Bot, Sessions & TLS](guide/anti-bot-sessions.md) · [JS & Headless Browser](guide/browser-rod.md)
 - **Parsing & Storage**: [Selectors & Feeds](guide/selector-parsing.md) · [Pipelines, Delta & Blobs](guide/pipelines-storage.md) · [Utilities & Helpers](guide/utilities.md)
-- **Ops & Reference**: [Ops, CLI & Testing](guide/ops-testing.md) · [Architecture v5](architecture.md) · [FAQ & Troubleshooting](guide/faq.md)
+- **Ops & Reference**: [Execution Modes & Topology](reference/execution-modes.md) · [Ops, CLI & Testing](reference/ops-testing.md) · [Architecture v5](architecture.md) · [FAQ & Troubleshooting](guide/faq.md)

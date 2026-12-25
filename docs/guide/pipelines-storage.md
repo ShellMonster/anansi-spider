@@ -288,4 +288,4 @@ func savePDFStream(ctx context.Context, resp *anansi.Response) (anansi.BlobMeta,
 
 - [Dedup & Checkpoints](dedup-checkpoint.md) — Post-Ack deduplication, checkpoints, and crawl budgets
 - [Selectors & Feeds](selector-parsing.md) — Multi-charset CSS/XPath, JSON-LD, Markdown, and XML feeds
-- [Modules & SPI Reference](../recipes.md) — Full SPI backend matrix and integration test commands
+- [Modules, SPI & Errors](/reference/modules-spi.md) — Full SPI backend matrix and integration test commands

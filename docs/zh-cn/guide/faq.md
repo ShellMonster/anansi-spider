@@ -1,6 +1,6 @@
 # 常见问题
 
-**参考：** [模块与接口速查](../recipes.md) · [架构设计 v5](../architecture.md)
+**参考：** [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md) · [架构设计 v5](/zh-cn/reference/architecture.md)
 
 汇总 Anansi Spider 最常见的设计取舍说明与线上排查指南。
 
@@ -81,5 +81,5 @@ python3 -m http.server -d docs 3000
 ## 下一步
 
 - [快速上手](quickstart.md) — 两分钟内跑通你的第一个 `AirSpider`
-- [模块与接口速查](../recipes.md) — 查阅完整预定义错误表与工作区测试命令
-- [运维、CLI 与测试](ops-testing.md) — 使用 `cmd/anansi` 排查死信、断点文件与 VCR 录制磁带
+- [模块、SPI 与错误速查](/zh-cn/reference/modules-spi.md) — 查阅完整预定义错误表与工作区测试命令
+- [运维、CLI 与混沌测试](/zh-cn/reference/ops-testing.md) — 使用 `cmd/anansi` 排查死信、断点文件与 VCR 录制磁带

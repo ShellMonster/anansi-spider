@@ -241,4 +241,4 @@ func buildSpiderWithOptInRobots(spider anansi.Spider, pipe anansi.Pipeline) (*an
 
 - [Pipelines, Delta & Blobs](pipelines-storage.md) — Combine Post-Ack dedup with idempotent SQL/Mongo upserts and `DeltaPipeline`
 - [Rate Limits & Egress](rate-limit-egress.md) — Configure GCRA pacing, proxy pools, and account leasing
-- [Ops, CLI & Testing](ops-testing.md) — Inspect checkpoints with `cmd/anansi inspect` and verify resumes offline
+- [Ops, CLI & Testing](/reference/ops-testing.md) — Inspect checkpoints with `cmd/anansi inspect` and verify resumes offline

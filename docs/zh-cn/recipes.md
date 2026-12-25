@@ -89,7 +89,7 @@ done
 ## 指南总索引
 
 - **快速开始**：[快速上手](guide/quickstart.md) · [实战示例](guide/examples.md)
-- **核心抓取**：[爬虫与运行模式](guide/spiders.md) · [请求、表单与路由](guide/request-response.md) · [独立 HTTP 客户端](guide/client.md) · [去重与断点续爬](guide/dedup-checkpoint.md)
+- **核心抓取**：[轻量爬虫 AirSpider](guide/air-spider.md) · [分布式爬虫 Engine](guide/distributed-spider.md) · [任务爬虫 TaskCoordinator](guide/task-spider.md) · [批次爬虫 BatchCoordinator](guide/batch-spider.md) · [请求、表单与路由](guide/request-response.md) · [独立 HTTP 客户端](guide/client.md) · [去重与断点续爬](guide/dedup-checkpoint.md)
 - **流控、反爬与 JS**：[限速与代理池](guide/rate-limit-egress.md) · [反爬、会话与 TLS 指纹](guide/anti-bot-sessions.md) · [JS 沙箱与无头浏览器](guide/browser-rod.md)
 - **解析与存储**：[页面解析与提取](guide/selector-parsing.md) · [数据入库与文件下载](guide/pipelines-storage.md) · [常用开发工具](guide/utilities.md)
-- **运维与参考**：[运维、CLI 与测试](guide/ops-testing.md) · [架构设计 v5](architecture.md) · [常见问题](guide/faq.md)
+- **运维与参考**：[运行模式与拓扑选型](reference/execution-modes.md) · [运维、CLI 与混沌测试](reference/ops-testing.md) · [架构设计 v5](architecture.md) · [常见问题](guide/faq.md)
