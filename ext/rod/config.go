@@ -80,6 +80,16 @@ type Config struct {
 	// WebSocket endpoint instead of launching local Chromium processes.
 	ControlURL string
 
+	// LightweightCDP enables graceful degradation for minimal/lightweight CDP
+	// backends (such as Lightpanda connected via ControlURL) that do not
+	// implement every Chromium-specific CDP domain. When enabled, unsupported
+	// (-32601) errors on optional enhancement domains (Browser.setDownloadBehavior,
+	// Inspector.enable, Emulation.*, Page.addScriptToEvaluateOnNewDocument,
+	// Page.setLifecycleEventsEnabled, Page.createIsolatedWorld) degrade
+	// gracefully instead of aborting Download. Core navigation and security
+	// boundaries (SafeDialer, AllowedHosts, Fetch interception) never weaken.
+	LightweightCDP bool
+
 	// Headless controls whether local Chromium launches in headless mode
 	// (default true).
 	Headless bool
@@ -155,8 +165,8 @@ type Config struct {
 
 	// Locale overrides the browser locale (e.g. "en-US", "fr-FR"). When set,
 	// local Chromium launches with --lang=<locale>, each incognito session
-	// applies Emulation.setLocaleOverride, and stealth injection aligns
-	// navigator.languages and navigator.language accordingly.
+	// applies Emulation.setLocaleOverride, and Emulation.setUserAgentOverride
+	// propagates AcceptLanguage natively in C++ across Window and Workers.
 	Locale string
 
 	// Timezone overrides the browser timezone via Emulation.setTimezoneOverride

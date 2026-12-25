@@ -299,11 +299,24 @@ func TestPrepareRequestHeadersStripsIdentityFetchMetadata(t *testing.T) {
 				t.Fatalf("Download failed: %v", err)
 			}
 
-			if captured.UserAgent == "" {
-				t.Fatalf("expected non-empty UserAgent from %s profile", cat)
-			}
-			if captured.AcceptLanguage == "" {
-				t.Fatalf("expected non-empty AcceptLanguage from %s profile", cat)
+			isChromium := cat == anansi.CategoryChrome || cat == anansi.CategoryEdge
+			if isChromium {
+				if captured.UserAgent == "" {
+					t.Fatalf("expected non-empty UserAgent from Chromium %s profile", cat)
+				}
+				if captured.AcceptLanguage == "" {
+					t.Fatalf("expected non-empty AcceptLanguage from Chromium %s profile", cat)
+				}
+				if captured.UserAgentOverride == nil || captured.UserAgentOverride.UserAgentMetadata == nil {
+					t.Fatalf("expected coherent UserAgentOverride metadata for %s profile", cat)
+				}
+			} else {
+				if captured.UserAgent != "" {
+					t.Fatalf("expected non-Chromium %s profile UA to be ignored, got %q", cat, captured.UserAgent)
+				}
+				if captured.UserAgentOverride != nil {
+					t.Fatalf("expected nil UserAgentOverride for non-Chromium %s profile, got %+v", cat, captured.UserAgentOverride)
+				}
 			}
 			if captured.ExtraHeaders["X-Custom-Trace"] != "trace-42" {
 				t.Fatalf("expected custom header preserved, got %+v", captured.ExtraHeaders)

@@ -14,6 +14,19 @@ import (
 	"github.com/go-rod/rod/lib/launcher"
 )
 
+const chromeWindowChromeHeight = 88
+
+// chromiumExecutableCandidates prefers official Chrome builds before stripped
+// open-source Chromium binaries so native codec/PDF/brand fingerprints match
+// real-world desktop Chrome.
+var chromiumExecutableCandidates = []string{
+	"google-chrome",
+	"google-chrome-stable",
+	"chrome",
+	"chromium",
+	"chromium-browser",
+}
+
 func resolveExecutablePath(explicit string) (string, error) {
 	explicit = strings.TrimSpace(explicit)
 	if explicit != "" {
@@ -26,14 +39,7 @@ func resolveExecutablePath(explicit string) (string, error) {
 		return "", fmt.Errorf("rod: configured chromium executable %q not found", explicit)
 	}
 
-	candidates := []string{
-		"chromium",
-		"chromium-browser",
-		"google-chrome",
-		"google-chrome-stable",
-		"chrome",
-	}
-	for _, name := range candidates {
+	for _, name := range chromiumExecutableCandidates {
 		if found, err := exec.LookPath(name); err == nil {
 			return found, nil
 		}
@@ -44,10 +50,27 @@ func resolveExecutablePath(explicit string) (string, error) {
 	return "", errors.New("rod: no local Chromium/Chrome executable found; set WithExecutablePath or WithControlURL")
 }
 
+func alignedWindowSize(vp Viewport) (width, height int) {
+	width = vp.Width
+	if width <= 0 {
+		width = defaultViewportWidth
+	}
+	height = vp.Height
+	if height <= 0 {
+		height = defaultViewportHeight
+	}
+	if !vp.Mobile {
+		height += chromeWindowChromeHeight
+	}
+	return width, height
+}
+
 func buildChromiumArgs(cfg Config, userDataDir string) []string {
+	winW, winH := alignedWindowSize(cfg.Viewport)
 	args := []string{
 		"--remote-debugging-port=0",
 		"--user-data-dir=" + userDataDir,
+		fmt.Sprintf("--window-size=%d,%d", winW, winH),
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
@@ -60,15 +83,20 @@ func buildChromiumArgs(cfg Config, userDataDir string) []string {
 		"--disable-dev-shm-usage",
 		"--disable-extensions",
 		"--disable-hang-monitor",
-		"--disable-ipc-flooding-protection",
 		"--disable-prompt-on-repost",
 		"--disable-renderer-backgrounding",
 		"--disable-sync",
 		"--disable-translate",
-		"--metrics-recording-only",
 		"--mute-audio",
 		"--password-store=basic",
 		"--use-mock-keychain",
+	}
+	if !cfg.Stealth {
+		// Omit benchmark/test fingerprint flags in stealth mode.
+		args = append(args,
+			"--disable-ipc-flooding-protection",
+			"--metrics-recording-only",
+		)
 	}
 	if cfg.Headless {
 		args = append(args, "--headless=new")

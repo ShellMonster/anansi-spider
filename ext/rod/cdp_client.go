@@ -3,7 +3,9 @@ package rod
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -181,6 +183,72 @@ func isCrashedCDPError(err error) bool {
 		strings.Contains(msg, "session closed") ||
 		strings.Contains(msg, "target closed") ||
 		strings.Contains(msg, "session with given id not found")
+}
+
+const (
+	cdpErrMethodNotFound = -32601
+	cdpErrInvalidParams  = -32602
+)
+
+// isUnsupportedCDPError reports whether err is a CDP JSON-RPC method-not-found
+// (-32601) or unsupported-command error returned by lightweight CDP servers
+// (such as Lightpanda) for Chromium-only optional domains.
+func isUnsupportedCDPError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var cdpErr *cdp.Error
+	if errors.As(err, &cdpErr) && cdpErr != nil {
+		return isUnsupportedCDPCodeOrMessage(cdpErr.Code, cdpErr.Message)
+	}
+	return false
+}
+
+func isUnsupportedCDPCodeOrMessage(code int, message string) bool {
+	if code == cdpErrMethodNotFound {
+		return true
+	}
+	if code == cdpErrInvalidParams {
+		return false
+	}
+	msg := strings.ToLower(message)
+	return strings.Contains(msg, "method not found") ||
+		strings.Contains(msg, "unknown command") ||
+		strings.Contains(msg, "not implemented")
+}
+
+// isFrameNotFoundError reports whether err indicates that the requested
+// PageFrameID is no longer valid (e.g., after a cross-process or top-level
+// frame swap during navigation/redirects).
+func isFrameNotFoundError(err error) bool {
+	if err == nil || isCrashedCDPError(err) || isUnsupportedCDPError(err) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no frame for given id found") ||
+		strings.Contains(msg, "frame with the given id was not found") ||
+		strings.Contains(msg, "frame not found")
+}
+
+// isStaleExecutionContextError reports whether a Runtime.evaluate error was
+// caused by a previously created isolated execution context being invalidated
+// by a frame navigation rather than a renderer crash.
+func isStaleExecutionContextError(err error) bool {
+	if err == nil || isCrashedCDPError(err) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "cannot find context with specified id") ||
+		strings.Contains(msg, "execution context was destroyed") ||
+		strings.Contains(msg, "unique context not found")
+}
+
+func ignoreLightweightCDPError(lightweight bool, method string, err error) bool {
+	if !lightweight || !isUnsupportedCDPError(err) {
+		return false
+	}
+	slog.Debug("rod: skipping unsupported optional CDP method in lightweight mode", "method", method, "err", err)
+	return true
 }
 
 // htmlExtractExpression builds a self-contained JS expression that counts

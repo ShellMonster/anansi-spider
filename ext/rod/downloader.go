@@ -120,6 +120,7 @@ func (d *RenderDownloader) Download(ctx context.Context, attempt *anansi.Attempt
 		req.Headers,
 		attempt.Profile,
 	)
+	uaOverride := buildUserAgentOverride(userAgent, acceptLang, d.cfg.Locale, attempt.Profile)
 	pageExtraHeaders, sameOriginHeaders := splitOriginSensitiveHeaders(extraHeaders, anansi.AccountHeaderKeys(req)...)
 
 	initScripts := buildInitScripts(d.cfg.Stealth, d.cfg.Locale, d.cfg.InitScripts)
@@ -134,20 +135,29 @@ func (d *RenderDownloader) Download(ctx context.Context, attempt *anansi.Attempt
 		d.pool.Release(pb, healthy)
 	}()
 
+	var sessionStorageState *StorageState
+	if hasStorageState {
+		ss := storageState
+		sessionStorageState = &ss
+	}
+
 	start := time.Now()
 	sess, err := pb.driver.NewIncognitoSession(reqCtx, sessionOptions{
 		TargetURL:         targetURL,
 		Proxy:             proxyCfg,
 		UserAgent:         userAgent,
 		AcceptLanguage:    acceptLang,
+		UserAgentOverride: uaOverride,
 		Locale:            d.cfg.Locale,
 		Timezone:          d.cfg.Timezone,
 		ExtraHeaders:      pageExtraHeaders,
 		SameOriginHeaders: sameOriginHeaders,
 		Cookies:           cookies,
+		StorageState:      sessionStorageState,
 		InitScripts:       initScripts,
 		BlockedResources:  d.cfg.BlockedResourceTypes,
 		Viewport:          d.cfg.Viewport,
+		Stealth:           d.cfg.Stealth,
 		IgnoreCertErrors:  d.cfg.IgnoreCertErrors,
 		SafeDialer:        d.cfg.SafeDialer,
 		AllowedHosts:      d.cfg.AllowedHosts,

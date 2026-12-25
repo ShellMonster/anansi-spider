@@ -24,6 +24,12 @@ type rodPageSession struct {
 	guardProxy          *ssrfGuardProxy
 	closeTimeout        time.Duration
 	maxFetchConcurrency int
+	stealth             bool
+	lightweightCDP      bool
+
+	isolatedMu          sync.Mutex
+	isolatedCtxID       proto.RuntimeExecutionContextID
+	isolatedUnsupported bool
 
 	stopFetch           func()
 	fetchDone           chan struct{}
@@ -54,10 +60,12 @@ func (s *rodPageSession) Navigate(ctx context.Context, targetURL string, waitUnt
 	if crashErr := s.pageCrashErr(); crashErr != nil {
 		return navigationResult{}, crashErr
 	}
+	s.resetIsolatedWorld()
 	navCtx, cancelNav := s.withCrashCancel(ctx)
 	defer cancelNav()
 
-	if err := callCDP(navCtx, s.cdpClient, s.sessionID, proto.NetworkEnable{}, nil); err != nil {
+	if err := callCDP(navCtx, s.cdpClient, s.sessionID, proto.NetworkEnable{}, nil); err != nil &&
+		!ignoreLightweightCDPError(s.lightweightCDP, "Network.enable", err) {
 		if crashErr := s.checkOrRecordCrash(ctx, err); crashErr != nil {
 			return navigationResult{}, crashErr
 		}
@@ -69,11 +77,16 @@ func (s *rodPageSession) Navigate(ctx context.Context, targetURL string, waitUnt
 		}
 		return navigationResult{}, fmt.Errorf("rod: enable Page domain: %w", err)
 	}
+	lifecycleEnabled := true
 	if err := callCDP(navCtx, s.cdpClient, s.sessionID, proto.PageSetLifecycleEventsEnabled{Enabled: true}, nil); err != nil {
-		if crashErr := s.checkOrRecordCrash(ctx, err); crashErr != nil {
-			return navigationResult{}, crashErr
+		if ignoreLightweightCDPError(s.lightweightCDP, "Page.setLifecycleEventsEnabled", err) {
+			lifecycleEnabled = false
+		} else {
+			if crashErr := s.checkOrRecordCrash(ctx, err); crashErr != nil {
+				return navigationResult{}, crashErr
+			}
+			return navigationResult{}, fmt.Errorf("rod: enable Page lifecycle events: %w", err)
 		}
-		return navigationResult{}, fmt.Errorf("rod: enable Page lifecycle events: %w", err)
 	}
 
 	eventCtx, cancelEvents := context.WithCancel(navCtx)
@@ -119,7 +132,7 @@ func (s *rodPageSession) Navigate(ctx context.Context, targetURL string, waitUnt
 				if e.Type != proto.NetworkResourceTypeDocument {
 					continue
 				}
-				if e.FrameID != "" && s.frameID != "" && e.FrameID != s.frameID {
+				if curFrame := s.currentFrameID(); e.FrameID != "" && curFrame != "" && e.FrameID != curFrame {
 					continue
 				}
 				dr := docResponse{
@@ -157,8 +170,8 @@ func (s *rodPageSession) Navigate(ctx context.Context, targetURL string, waitUnt
 				if !msg.Load(&e) || e.Frame == nil || e.Frame.ParentID != "" {
 					continue
 				}
-				if e.Frame.ID != "" && s.frameID != "" && e.Frame.ID != s.frameID {
-					continue
+				if e.Frame.ID != "" {
+					s.setFrameID(e.Frame.ID)
 				}
 				if e.Frame.URL == "about:blank" || e.Frame.LoaderID == "" {
 					continue
@@ -173,7 +186,7 @@ func (s *rodPageSession) Navigate(ctx context.Context, targetURL string, waitUnt
 				if !msg.Load(&e) {
 					continue
 				}
-				if e.FrameID != "" && s.frameID != "" && e.FrameID != s.frameID {
+				if curFrame := s.currentFrameID(); e.FrameID != "" && curFrame != "" && e.FrameID != curFrame {
 					continue
 				}
 				mu.Lock()
@@ -219,6 +232,11 @@ func (s *rodPageSession) Navigate(ctx context.Context, targetURL string, waitUnt
 		return navigationResult{}, fmt.Errorf("rod: navigate %q failed: %s", anansi.RedactURL(targetURL), navRes.ErrorText)
 	}
 
+	if navRes.FrameID != "" {
+		s.setFrameID(navRes.FrameID)
+	}
+	s.resetIsolatedWorld()
+
 	mu.Lock()
 	if activeLoaderID == "" {
 		activeLoaderID = navRes.LoaderID
@@ -227,7 +245,7 @@ func (s *rodPageSession) Navigate(ctx context.Context, targetURL string, waitUnt
 	mu.Unlock()
 
 	targetEvents := lifecycleTargets(waitUntil)
-	if waitLoader != "" {
+	if lifecycleEnabled && waitLoader != "" {
 		for {
 			if blockErr := s.mainFrameBlockErr(); blockErr != nil {
 				return navigationResult{}, blockErr
@@ -318,22 +336,16 @@ func (s *rodPageSession) HTML(ctx context.Context, maxBytes int64, truncate bool
 	evalCtx, cancelEval := s.withCrashCancel(ctx)
 	defer cancelEval()
 
-	var evalRes proto.RuntimeEvaluateResult
-	err := callCDP(evalCtx, s.cdpClient, s.sessionID, proto.RuntimeEvaluate{
-		Expression:    htmlExtractExpression(maxBytes, truncate),
-		ReturnByValue: true,
-	}, &evalRes)
-	if blockErr := s.mainFrameBlockErr(); blockErr != nil {
-		return "", blockErr
-	}
-	if crashErr := s.checkOrRecordCrash(ctx, err); crashErr != nil {
-		return "", crashErr
-	}
+	evalRes, err := s.evalJSInWorld(
+		evalCtx,
+		ctx,
+		"extract rendered HTML",
+		htmlExtractExpression(maxBytes, truncate),
+		false,
+		true,
+	)
 	if err != nil {
-		return "", fmt.Errorf("rod: extract rendered HTML: %w", err)
-	}
-	if evalRes.ExceptionDetails != nil {
-		return "", fmt.Errorf("rod: extract rendered HTML exception: %s", evalRes.ExceptionDetails.Text)
+		return "", err
 	}
 	if evalRes.Result == nil {
 		return "", nil

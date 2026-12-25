@@ -87,7 +87,8 @@ func (s *rodPageSession) startSessionHandlers(
 		stopEvents()
 		return fmt.Errorf("rod: enable Page domain: %w", err)
 	}
-	if err := callCDP(ctx, s.cdpClient, s.sessionID, proto.InspectorEnable{}, nil); err != nil {
+	if err := callCDP(ctx, s.cdpClient, s.sessionID, proto.InspectorEnable{}, nil); err != nil &&
+		!ignoreLightweightCDPError(s.lightweightCDP, "Inspector.enable", err) {
 		stopEvents()
 		return fmt.Errorf("rod: enable Inspector domain: %w", err)
 	}
@@ -127,13 +128,10 @@ func (s *rodPageSession) startSessionHandlers(
 				continue
 			}
 			// Browser-level Target.targetCreated: immediately close unexpected
-			// child popup page targets spawned in this incognito context (B-01).
+			// child popup page targets spawned by this session (B-01).
 			if msg.SessionID == "" && msg.Method == evTargetCreated {
 				var ev proto.TargetTargetCreated
-				if msg.Load(&ev) && ev.TargetInfo != nil &&
-					ev.TargetInfo.BrowserContextID == s.contextID &&
-					ev.TargetInfo.TargetID != s.targetID &&
-					ev.TargetInfo.Type == "page" {
+				if msg.Load(&ev) && s.isUnexpectedPopupTarget(ev.TargetInfo) {
 					childID := ev.TargetInfo.TargetID
 					handlerWG.Add(1)
 					go func() {
@@ -237,7 +235,7 @@ func (s *rodPageSession) handleFetchRequestPaused(
 		rawURL = e.Request.URL
 	}
 
-	isMainFrame := isMainFrameDocument(e, s.frameID)
+	isMainFrame := isMainFrameDocument(e, s.currentFrameID())
 	if safeDialer != nil || (len(allowedHosts) > 0 && isMainFrame) {
 		var hostList []string
 		if isMainFrame {
@@ -271,6 +269,22 @@ func (s *rodPageSession) handleFetchRequestPaused(
 	}
 
 	_ = callCDP(ctx, s.cdpClient, s.sessionID, contReq, nil)
+}
+
+// isUnexpectedPopupTarget reports whether info describes an unexpected child
+// popup page target belonging to s. In isolated incognito contexts every other
+// page target in s.contextID is closed (even with rel="noopener"); in the
+// shared default context fallback (s.contextID == ""), popup closing is gated
+// strictly on OpenerID == s.targetID so concurrent sibling tabs never kill
+// each other.
+func (s *rodPageSession) isUnexpectedPopupTarget(info *proto.TargetTargetInfo) bool {
+	if info == nil || info.Type != "page" || info.TargetID == "" || info.TargetID == s.targetID {
+		return false
+	}
+	if s.contextID != "" {
+		return info.BrowserContextID == s.contextID
+	}
+	return s.targetID != "" && info.OpenerID == s.targetID
 }
 
 func isMainFrameDocument(e *proto.FetchRequestPaused, pageFrameID proto.PageFrameID) bool {

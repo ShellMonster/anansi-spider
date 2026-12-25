@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,11 +29,12 @@ func (f *rodFactory) connectRemote(ctx context.Context, wsURL string) (browserDr
 		}
 	}
 	return &rodBrowserDriver{
-		browser:      browser,
-		cdpClient:    client,
-		stopBrowser:  stopBrowser,
-		closeTimeout: f.cfg.CloseTimeout,
-		remote:       true,
+		browser:        browser,
+		cdpClient:      client,
+		stopBrowser:    stopBrowser,
+		closeTimeout:   f.cfg.CloseTimeout,
+		remote:         true,
+		lightweightCDP: f.cfg.LightweightCDP,
 	}, nil
 }
 
@@ -120,14 +122,15 @@ func (f *rodFactory) launchLocal(ctx context.Context) (browserDriver, error) {
 	}
 
 	return &rodBrowserDriver{
-		browser:      browser,
-		cdpClient:    client,
-		stopBrowser:  stopBrowser,
-		cmd:          cmd,
-		pid:          pid,
-		userDataDir:  userDataDir,
-		exitCh:       exitCh,
-		closeTimeout: f.cfg.CloseTimeout,
+		browser:        browser,
+		cdpClient:      client,
+		stopBrowser:    stopBrowser,
+		cmd:            cmd,
+		pid:            pid,
+		userDataDir:    userDataDir,
+		exitCh:         exitCh,
+		closeTimeout:   f.cfg.CloseTimeout,
+		lightweightCDP: f.cfg.LightweightCDP,
 	}, nil
 }
 
@@ -236,4 +239,144 @@ func (d *rodBrowserDriver) Close(ctx context.Context) error {
 		d.closeErr = errors.Join(errs...)
 	})
 	return d.closeErr
+}
+
+func (d *rodBrowserDriver) resolveNativeUserAgent(ctx context.Context) (string, error) {
+	d.nativeUAMu.Lock()
+	if d.nativeUAResolved {
+		ua := d.nativeUA
+		d.nativeUAMu.Unlock()
+		return ua, nil
+	}
+	d.nativeUAMu.Unlock()
+
+	var ver proto.BrowserGetVersionResult
+	if err := callCDP(ctx, d.cdpClient, "", proto.BrowserGetVersion{}, &ver); err != nil {
+		if isUnsupportedCDPError(err) {
+			d.nativeUAMu.Lock()
+			d.nativeUA = ""
+			d.nativeUAResolved = true
+			d.nativeUAMu.Unlock()
+			return "", nil
+		}
+		return "", err
+	}
+	ua := strings.TrimSpace(ver.UserAgent)
+	d.nativeUAMu.Lock()
+	d.nativeUA = ua
+	d.nativeUAResolved = true
+	d.nativeUAMu.Unlock()
+	return ua, nil
+}
+
+func (d *rodBrowserDriver) configurePageSession(
+	ctx context.Context,
+	sessionID proto.TargetSessionID,
+	opts sessionOptions,
+) error {
+	if opts.Viewport.Width > 0 && opts.Viewport.Height > 0 {
+		scale := opts.Viewport.DeviceScaleFactor
+		if scale <= 0 {
+			scale = 1
+		}
+		screenW, screenH := alignedWindowSize(opts.Viewport)
+		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetDeviceMetricsOverride{
+			Width:             opts.Viewport.Width,
+			Height:            opts.Viewport.Height,
+			DeviceScaleFactor: scale,
+			Mobile:            opts.Viewport.Mobile,
+			ScreenWidth:       &screenW,
+			ScreenHeight:      &screenH,
+		}, nil); err != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Emulation.setDeviceMetricsOverride", err) {
+			return fmt.Errorf("rod: set viewport: %w", err)
+		}
+	}
+
+	if opts.Locale != "" {
+		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetLocaleOverride{
+			Locale: toICULocale(opts.Locale),
+		}, nil); err != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Emulation.setLocaleOverride", err) {
+			return fmt.Errorf("rod: set locale override %q: %w", opts.Locale, err)
+		}
+	}
+
+	if opts.Timezone != "" {
+		if err := callCDP(ctx, d.cdpClient, sessionID, proto.EmulationSetTimezoneOverride{
+			TimezoneID: opts.Timezone,
+		}, nil); err != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Emulation.setTimezoneOverride", err) {
+			return fmt.Errorf("rod: set timezone override %q: %w", opts.Timezone, err)
+		}
+	}
+
+	uaOverride := opts.UserAgentOverride
+	if uaOverride == nil {
+		ua := strings.TrimSpace(opts.UserAgent)
+		if ua == "" && (strings.TrimSpace(opts.AcceptLanguage) != "" || strings.TrimSpace(opts.Locale) != "") {
+			nativeUA, err := d.resolveNativeUserAgent(ctx)
+			if err != nil {
+				return fmt.Errorf("rod: resolve native user-agent: %w", err)
+			}
+			ua = nativeUA
+		}
+		if ua != "" {
+			uaOverride = buildUserAgentOverride(ua, opts.AcceptLanguage, opts.Locale, nil)
+		}
+	}
+	if uaOverride != nil {
+		if err := callCDP(ctx, d.cdpClient, sessionID, *uaOverride, nil); err != nil {
+			if isUnsupportedCDPError(err) {
+				fbErr := callCDP(ctx, d.cdpClient, sessionID, proto.NetworkSetUserAgentOverride{
+					UserAgent:         uaOverride.UserAgent,
+					AcceptLanguage:    uaOverride.AcceptLanguage,
+					Platform:          uaOverride.Platform,
+					UserAgentMetadata: uaOverride.UserAgentMetadata,
+				}, nil)
+				if fbErr != nil && !ignoreLightweightCDPError(d.lightweightCDP, "Network.setUserAgentOverride", fbErr) {
+					return fmt.Errorf("rod: set user-agent: %w", fbErr)
+				}
+			} else {
+				return fmt.Errorf("rod: set user-agent: %w", err)
+			}
+		}
+	}
+
+	if len(opts.ExtraHeaders) > 0 {
+		if err := callCDP(ctx, d.cdpClient, sessionID, setExtraHTTPHeadersReq{
+			Headers: opts.ExtraHeaders,
+		}, nil); err != nil {
+			return fmt.Errorf("rod: set extra HTTP headers: %w", err)
+		}
+	}
+
+	if len(opts.Cookies) > 0 {
+		cookieParams := make([]*proto.NetworkCookieParam, 0, len(opts.Cookies))
+		for _, c := range opts.Cookies {
+			cookieParams = append(cookieParams, &proto.NetworkCookieParam{
+				Name:  c.Name,
+				Value: c.Value,
+				URL:   opts.TargetURL,
+			})
+		}
+		if err := callCDP(ctx, d.cdpClient, sessionID, proto.NetworkSetCookies{
+			Cookies: cookieParams,
+		}, nil); err != nil {
+			return fmt.Errorf("rod: set cookies: %w", err)
+		}
+	}
+
+	for _, script := range opts.InitScripts {
+		if strings.TrimSpace(script) == "" {
+			continue
+		}
+		if err := callCDP(ctx, d.cdpClient, sessionID, proto.PageAddScriptToEvaluateOnNewDocument{
+			Source: script,
+		}, nil); err != nil {
+			if ignoreLightweightCDPError(d.lightweightCDP, "Page.addScriptToEvaluateOnNewDocument", err) {
+				break
+			}
+			return fmt.Errorf("rod: add init script: %w", err)
+		}
+	}
+
+	return nil
 }

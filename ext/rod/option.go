@@ -35,6 +35,14 @@ func WithControlURL(wsURL string) Option {
 	return func(c *Config) { c.ControlURL = wsURL }
 }
 
+// WithLightweightCDP enables graceful degradation for lightweight CDP backends
+// (such as Lightpanda) that return method-not-found (-32601) on optional
+// Chromium-specific enhancement domains while preserving core navigation and
+// strict security boundaries (SafeDialer, AllowedHosts).
+func WithLightweightCDP(enabled bool) Option {
+	return func(c *Config) { c.LightweightCDP = enabled }
+}
+
 // WithHeadless toggles headless mode for locally launched Chromium processes.
 func WithHeadless(headless bool) Option {
 	return func(c *Config) { c.Headless = headless }

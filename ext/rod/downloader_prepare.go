@@ -73,8 +73,9 @@ func prepareRequestHeaders(defaultUA string, defaultExtra, reqHeaders http.Heade
 	extra map[string]string,
 	cookies []cookieSpec,
 ) {
+	chromiumProfile := isChromiumProfile(profile)
 	userAgent = strings.TrimSpace(defaultUA)
-	if profile != nil && strings.TrimSpace(profile.UA) != "" {
+	if chromiumProfile && strings.TrimSpace(profile.UA) != "" {
 		userAgent = strings.TrimSpace(profile.UA)
 	}
 	merged := make(http.Header)
@@ -88,11 +89,21 @@ func prepareRequestHeaders(defaultUA string, defaultExtra, reqHeaders http.Heade
 	}
 
 	if ua := strings.TrimSpace(merged.Get("User-Agent")); ua != "" {
-		userAgent = ua
+		// Ignore a mismatched non-Chromium profile UA stamped onto req.Headers
+		// (e.g., Firefox/Safari from IdentityMiddleware) so Chromium falls back
+		// cleanly to its native Chrome UA rather than emitting a non-Chromium UA
+		// over Blink/BoringSSL.
+		if profile == nil || chromiumProfile || ua != strings.TrimSpace(profile.UA) {
+			userAgent = ua
+		}
 	}
 	if al := strings.TrimSpace(merged.Get("Accept-Language")); al != "" {
-		acceptLang = al
-	} else if profile != nil {
+		if profile == nil || chromiumProfile {
+			acceptLang = al
+		} else if pal, ok := profile.LookupHeader("Accept-Language"); !ok || al != strings.TrimSpace(pal) {
+			acceptLang = al
+		}
+	} else if chromiumProfile {
 		if pal, ok := profile.LookupHeader("Accept-Language"); ok {
 			acceptLang = strings.TrimSpace(pal)
 		}
