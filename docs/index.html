@@ -170,139 +170,400 @@
 
     /* ========================================================================
        CJK Bold Preprocessor (beforeEach)
-       Safely converts **...** adjacent to CJK/full-width punctuation or
-       containing boundary punctuation/backticks into <strong>...</strong>
-       while skipping fenced code blocks, inline code spans, and HTML tags.
+       Safely converts **...** involving CJK characters or CJK full-width
+       punctuation into <strong>...</strong> while preserving pure-ASCII lines,
+       CommonMark fenced/indented/<pre> code blocks, inline code spans, HTML
+       tags, Markdown link/image destinations, bare URLs, and glob patterns.
        ======================================================================== */
 
-    var ANANSI_CJK_BOUNDARY_RE = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\u2018-\u201f]/;
-    var ANANSI_PUNCT_BOUNDARY_RE = /[^\w\u4e00-\u9fff]/;
+    var ANANSI_CJK_RE = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
+
+    function findCodeSpanEnd(str, start) {
+      var len = str.length;
+      var tickEnd = start;
+      while (tickEnd < len && str.charAt(tickEnd) === '`') {
+        tickEnd++;
+      }
+      var tickLen = tickEnd - start;
+      var pos = tickEnd;
+      while (pos < len) {
+        if (str.charAt(pos) === '`') {
+          var runEnd = pos;
+          while (runEnd < len && str.charAt(runEnd) === '`') {
+            runEnd++;
+          }
+          if (runEnd - pos === tickLen) {
+            return runEnd;
+          }
+          pos = runEnd;
+          continue;
+        }
+        pos++;
+      }
+      return -1;
+    }
+
+    function findLinkDestEnd(str, openParenIdx) {
+      var len = str.length;
+      var pos = openParenIdx + 1;
+      var depth = 1;
+      var inAngle = false;
+      while (pos < len) {
+        var ch = str.charAt(pos);
+        if (ch === '\\' && pos + 1 < len) {
+          pos += 2;
+          continue;
+        }
+        if (inAngle) {
+          if (ch === '>') {
+            inAngle = false;
+          }
+          pos++;
+          continue;
+        }
+        if (ch === '<' && pos === openParenIdx + 1) {
+          inAngle = true;
+          pos++;
+          continue;
+        }
+        if (ch === '(') {
+          depth++;
+        } else if (ch === ')') {
+          depth--;
+          if (depth === 0) {
+            return pos + 1;
+          }
+        }
+        pos++;
+      }
+      return -1;
+    }
+
+    function inspectStrongInner(inner) {
+      var len = inner.length;
+      var parenDepth = 0;
+      var squareDepth = 0;
+      var fullParenDepth = 0;
+      var fullSquareDepth = 0;
+      var unbalanced = false;
+      var hasClauseBreak = false;
+      var i = 0;
+
+      while (i < len) {
+        var ch = inner.charAt(i);
+        if (ch === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (ch === '`') {
+          var codeEnd = findCodeSpanEnd(inner, i);
+          if (codeEnd !== -1) {
+            i = codeEnd;
+            continue;
+          }
+          while (i < len && inner.charAt(i) === '`') {
+            i++;
+          }
+          continue;
+        }
+        if (ch === '(') {
+          parenDepth++;
+        } else if (ch === ')') {
+          if (parenDepth === 0) {
+            unbalanced = true;
+          } else {
+            parenDepth--;
+          }
+        } else if (ch === '[') {
+          squareDepth++;
+        } else if (ch === ']') {
+          if (squareDepth === 0) {
+            unbalanced = true;
+          } else {
+            squareDepth--;
+          }
+        } else if (ch === '（') {
+          fullParenDepth++;
+        } else if (ch === '）') {
+          if (fullParenDepth === 0) {
+            unbalanced = true;
+          } else {
+            fullParenDepth--;
+          }
+        } else if (ch === '【') {
+          fullSquareDepth++;
+        } else if (ch === '】') {
+          if (fullSquareDepth === 0) {
+            unbalanced = true;
+          } else {
+            fullSquareDepth--;
+          }
+        } else if (
+          parenDepth === 0 &&
+          squareDepth === 0 &&
+          fullParenDepth === 0 &&
+          fullSquareDepth === 0 &&
+          /[，。；！？]/.test(ch) &&
+          i < len - 1
+        ) {
+          hasClauseBreak = true;
+        }
+        i++;
+      }
+
+      if (
+        parenDepth !== 0 ||
+        squareDepth !== 0 ||
+        fullParenDepth !== 0 ||
+        fullSquareDepth !== 0
+      ) {
+        unbalanced = true;
+      }
+
+      return {
+        hasClauseBreak: hasClauseBreak,
+        unbalanced: unbalanced
+      };
+    }
+
+    function scoreStrongPair(line, openDelim, closeDelim) {
+      var inner = line.slice(openDelim.pos + 2, closeDelim.pos);
+      var info = inspectStrongInner(inner);
+      var score = -inner.length;
+      if (info.hasClauseBreak) {
+        score -= 1000;
+      }
+      if (info.unbalanced) {
+        score -= 500;
+      }
+      if (/\s/.test(inner)) {
+        score -= 100;
+      }
+      if (
+        ANANSI_CJK_RE.test(openDelim.prev) ||
+        ANANSI_CJK_RE.test(closeDelim.next) ||
+        ANANSI_CJK_RE.test(inner)
+      ) {
+        score += 50;
+      }
+      return score;
+    }
+
+    function selectStrongPairs(line, delims) {
+      var n = delims.length;
+      var dp = new Array(n + 1);
+      dp[n] = { count: 0, score: 0, take: false };
+      dp[n - 1] = { count: 0, score: 0, take: false };
+
+      for (var i = n - 2; i >= 0; i--) {
+        var skip = dp[i + 1];
+        var best = { count: skip.count, score: skip.score, take: false };
+        var open = delims[i];
+        var close = delims[i + 1];
+        if (open.canOpen && close.canClose && close.pos > open.pos + 2) {
+          var next = dp[i + 2];
+          var candCount = 1 + next.count;
+          var candScore = scoreStrongPair(line, open, close) + next.score;
+          if (
+            candCount > best.count ||
+            (candCount === best.count && candScore > best.score)
+          ) {
+            best = { count: candCount, score: candScore, take: true };
+          }
+        }
+        dp[i] = best;
+      }
+
+      var pairs = [];
+      var idx = 0;
+      while (idx < n - 1) {
+        if (dp[idx].take) {
+          pairs.push([delims[idx], delims[idx + 1]]);
+          idx += 2;
+        } else {
+          idx += 1;
+        }
+      }
+      return pairs;
+    }
 
     function preprocessCJKStrongLine(line) {
-      if (line.indexOf('**') === -1) {
+      if (line.indexOf('**') === -1 || !ANANSI_CJK_RE.test(line)) {
         return line;
       }
       var isTableRow = /^\s*\|/.test(line);
-      var out = '';
-      var i = 0;
       var len = line.length;
+      var segments = [];
+      var current = [];
+      var i = 0;
 
       while (i < len) {
         var ch = line.charAt(i);
 
         // Preserve escaped characters verbatim
         if (ch === '\\' && i + 1 < len) {
-          out += line.slice(i, i + 2);
           i += 2;
           continue;
         }
 
-        // Preserve inline code spans verbatim
+        // Preserve inline code spans verbatim (exact matching backtick count)
         if (ch === '`') {
-          var tickEnd = i;
-          while (tickEnd < len && line.charAt(tickEnd) === '`') {
-            tickEnd++;
-          }
-          var ticks = line.slice(i, tickEnd);
-          var closeIdx = line.indexOf(ticks, tickEnd);
-          if (closeIdx !== -1) {
-            out += line.slice(i, closeIdx + ticks.length);
-            i = closeIdx + ticks.length;
+          var codeEnd = findCodeSpanEnd(line, i);
+          if (codeEnd !== -1) {
+            i = codeEnd;
             continue;
           }
-          out += ticks;
-          i = tickEnd;
+          while (i < len && line.charAt(i) === '`') {
+            i++;
+          }
           continue;
         }
 
-        // Preserve HTML tags verbatim
-        if (ch === '<' && /^<[a-zA-Z/!][^>]*>/.test(line.slice(i))) {
-          var gtIdx = line.indexOf('>', i);
-          if (gtIdx !== -1) {
-            out += line.slice(i, gtIdx + 1);
-            i = gtIdx + 1;
+        // Preserve Markdown link/image destinations verbatim ](...)
+        if (ch === ']' && i + 1 < len && line.charAt(i + 1) === '(') {
+          var linkEnd = findLinkDestEnd(line, i + 1);
+          if (linkEnd !== -1) {
+            i = linkEnd;
             continue;
           }
         }
 
-        // Match **...**
-        if (
-          ch === '*' &&
-          i + 1 < len &&
-          line.charAt(i + 1) === '*' &&
-          (i === 0 || line.charAt(i - 1) !== '*') &&
-          line.charAt(i + 2) !== '*' &&
-          i + 2 < len &&
-          !/\s/.test(line.charAt(i + 2))
-        ) {
-          var j = i + 2;
-          var found = -1;
-          while (j < len) {
-            var cj = line.charAt(j);
-            if (cj === '\\' && j + 1 < len) {
-              j += 2;
-              continue;
-            }
-            if (cj === '`') {
-              var innerTickEnd = j;
-              while (innerTickEnd < len && line.charAt(innerTickEnd) === '`') {
-                innerTickEnd++;
-              }
-              var innerTicks = line.slice(j, innerTickEnd);
-              var innerClose = line.indexOf(innerTicks, innerTickEnd);
-              if (innerClose !== -1) {
-                j = innerClose + innerTicks.length;
-                continue;
-              }
-              j = innerTickEnd;
-              continue;
-            }
-            if (isTableRow && cj === '|') {
-              break;
-            }
-            if (
-              cj === '*' &&
-              j + 1 < len &&
-              line.charAt(j + 1) === '*' &&
-              line.charAt(j + 2) !== '*' &&
-              j > i + 2 &&
-              !/\s/.test(line.charAt(j - 1))
-            ) {
-              found = j;
-              break;
-            }
-            j++;
-          }
-
-          if (found !== -1) {
-            var inner = line.slice(i + 2, found);
-            var before = i > 0 ? line.charAt(i - 1) : '';
-            var after = found + 2 < len ? line.charAt(found + 2) : '';
-            var first = inner.charAt(0);
-            var last = inner.charAt(inner.length - 1);
-            var needsStrong =
-              ANANSI_CJK_BOUNDARY_RE.test(before) ||
-              ANANSI_CJK_BOUNDARY_RE.test(after) ||
-              ANANSI_CJK_BOUNDARY_RE.test(first) ||
-              ANANSI_CJK_BOUNDARY_RE.test(last) ||
-              ANANSI_PUNCT_BOUNDARY_RE.test(first) ||
-              ANANSI_PUNCT_BOUNDARY_RE.test(last);
-
-            if (needsStrong) {
-              out += '<strong>' + inner + '</strong>';
-            } else {
-              out += '**' + inner + '**';
-            }
-            i = found + 2;
+        // Preserve bare http(s) URLs verbatim
+        if ((ch === 'h' || ch === 'H') && /^https?:\/\//i.test(line.slice(i))) {
+          var urlMatch = line
+            .slice(i)
+            .match(/^https?:\/\/[^\s<>"')\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/i);
+          if (urlMatch) {
+            i += urlMatch[0].length;
             continue;
           }
         }
 
-        out += ch;
+        // Preserve inline <code>...</code> spans and HTML tags verbatim
+        if (ch === '<') {
+          var rest = line.slice(i);
+          if (/^<code(?:\s|>)/i.test(rest)) {
+            var closeCodeIdx = rest.search(/<\/code>/i);
+            if (closeCodeIdx !== -1) {
+              i += closeCodeIdx + 7;
+              continue;
+            }
+          }
+          if (/^<[a-zA-Z/!][^>]*>/.test(rest)) {
+            var gtIdx = line.indexOf('>', i);
+            if (gtIdx !== -1) {
+              i = gtIdx + 1;
+              continue;
+            }
+          }
+        }
+
+        // Never cross table column separators
+        if (isTableRow && ch === '|') {
+          if (current.length >= 2) {
+            segments.push(current);
+          }
+          current = [];
+          i++;
+          continue;
+        }
+
+        // Collect standalone ** delimiter candidates (excluding ***+ and glob / boundaries)
+        if (ch === '*') {
+          var starEnd = i;
+          while (starEnd < len && line.charAt(starEnd) === '*') {
+            starEnd++;
+          }
+          if (starEnd - i === 2) {
+            var prev = i > 0 ? line.charAt(i - 1) : '';
+            var next = starEnd < len ? line.charAt(starEnd) : '';
+            if (prev !== '/' && next !== '/') {
+              var canOpen = next !== '' && !/\s/.test(next);
+              var canClose = prev !== '' && !/\s/.test(prev);
+              if (canOpen || canClose) {
+                current.push({
+                  pos: i,
+                  prev: prev,
+                  next: next,
+                  canOpen: canOpen,
+                  canClose: canClose
+                });
+              }
+            }
+          }
+          i = starEnd;
+          continue;
+        }
+
         i++;
       }
 
+      if (current.length >= 2) {
+        segments.push(current);
+      }
+      if (segments.length === 0) {
+        return line;
+      }
+
+      var out = '';
+      var cursor = 0;
+      for (var s = 0; s < segments.length; s++) {
+        var pairs = selectStrongPairs(line, segments[s]);
+        for (var p = 0; p < pairs.length; p++) {
+          var openDelim = pairs[p][0];
+          var closeDelim = pairs[p][1];
+          var inner = line.slice(openDelim.pos + 2, closeDelim.pos);
+          var needsStrong =
+            ANANSI_CJK_RE.test(openDelim.prev) ||
+            ANANSI_CJK_RE.test(closeDelim.next) ||
+            ANANSI_CJK_RE.test(inner);
+          if (needsStrong) {
+            out += line.slice(cursor, openDelim.pos) + '<strong>' + inner + '</strong>';
+            cursor = closeDelim.pos + 2;
+          }
+        }
+      }
+
+      if (cursor === 0) {
+        return line;
+      }
+      return out + line.slice(cursor);
+    }
+
+    function stripInlineCodeForTagScan(line) {
+      if (line.indexOf('`') === -1) {
+        return line;
+      }
+      var out = '';
+      var i = 0;
+      var len = line.length;
+      while (i < len) {
+        if (line.charAt(i) === '`') {
+          var codeEnd = findCodeSpanEnd(line, i);
+          if (codeEnd !== -1) {
+            i = codeEnd;
+            continue;
+          }
+          while (i < len && line.charAt(i) === '`') {
+            out += '`';
+            i++;
+          }
+          continue;
+        }
+        out += line.charAt(i);
+        i++;
+      }
       return out;
+    }
+
+    function lastMatchIndex(str, re) {
+      var last = -1;
+      var match;
+      re.lastIndex = 0;
+      while ((match = re.exec(str)) !== null) {
+        last = match.index;
+      }
+      return last;
     }
 
     function preprocessCJKStrong(markdown) {
@@ -313,30 +574,83 @@
       var inFence = false;
       var fenceChar = '';
       var fenceLen = 0;
+      var inPre = false;
+      var inIndentedCode = false;
+      var prevBlank = true;
 
       for (var idx = 0; idx < lines.length; idx++) {
         var line = lines[idx];
-        var fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
-        if (fenceMatch) {
-          var marker = fenceMatch[1];
-          if (!inFence) {
-            inFence = true;
-            fenceChar = marker.charAt(0);
-            fenceLen = marker.length;
-          } else if (
-            marker.charAt(0) === fenceChar &&
-            marker.length >= fenceLen &&
-            /^\s*(`{3,}|~{3,})\s*$/.test(line)
+
+        // Inside fenced code block: only a matching CommonMark closing fence exits.
+        if (inFence) {
+          var closeFenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+          if (
+            closeFenceMatch &&
+            closeFenceMatch[1].charAt(0) === fenceChar &&
+            closeFenceMatch[1].length >= fenceLen
           ) {
             inFence = false;
             fenceChar = '';
             fenceLen = 0;
           }
+          prevBlank = false;
+          inIndentedCode = false;
           continue;
         }
-        if (inFence) {
+
+        // Inside raw multi-line <pre>...</pre> HTML block.
+        if (inPre) {
+          var closePreIdx = lastMatchIndex(line, /<\/pre>/gi);
+          if (closePreIdx !== -1) {
+            var reopenPreIdx = lastMatchIndex(line, /<pre(?:\s|>)/gi);
+            if (reopenPreIdx < closePreIdx) {
+              inPre = false;
+            }
+          }
+          prevBlank = false;
+          inIndentedCode = false;
           continue;
         }
+
+        // Blank lines arm 4-space/tab indented code detection for the next line.
+        if (/^\s*$/.test(line)) {
+          prevBlank = true;
+          continue;
+        }
+
+        // 4-space / tab indented code blocks (only after a blank line or continuing one).
+        if (/^(?: {4}|\t)/.test(line) && (prevBlank || inIndentedCode)) {
+          inIndentedCode = true;
+          prevBlank = false;
+          continue;
+        }
+        inIndentedCode = false;
+
+        // CommonMark opening fences: backtick fences forbid backticks in info string.
+        var btOpenMatch = line.match(/^ {0,3}(`{3,})[^`]*$/);
+        var tildeOpenMatch = btOpenMatch ? null : line.match(/^ {0,3}(~{3,})/);
+        if (btOpenMatch || tildeOpenMatch) {
+          var marker = (btOpenMatch || tildeOpenMatch)[1];
+          inFence = true;
+          fenceChar = marker.charAt(0);
+          fenceLen = marker.length;
+          prevBlank = false;
+          continue;
+        }
+
+        // Raw HTML <pre>...</pre> blocks (single-line or multi-line).
+        var tagScanLine = stripInlineCodeForTagScan(line);
+        var openPreIdx = lastMatchIndex(tagScanLine, /<pre(?:\s|>)/gi);
+        if (openPreIdx !== -1) {
+          var sameLineClosePreIdx = lastMatchIndex(tagScanLine, /<\/pre>/gi);
+          if (sameLineClosePreIdx < openPreIdx) {
+            inPre = true;
+          }
+          prevBlank = false;
+          continue;
+        }
+
+        prevBlank = false;
         lines[idx] = preprocessCJKStrongLine(line);
       }
 

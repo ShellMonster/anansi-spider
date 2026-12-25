@@ -849,7 +849,7 @@ body.close .content {
   }
 
   body.has-toc .content {
-    padding-right: calc(var(--toc-width) + 1rem);
+    padding-right: calc(var(--toc-width) + 1.25rem);
   }
 
   body.has-toc .markdown-section {
