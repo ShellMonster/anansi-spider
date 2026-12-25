@@ -139,6 +139,113 @@ func TestProfilePickerDefaultOSAlignmentAndOverride(t *testing.T) {
 	}
 }
 
+func TestBuiltinChrome144To150ProfilesCoherenceAndWeights(t *testing.T) {
+	t.Parallel()
+
+	wantModern := map[string]string{
+		"144": "144.0.7559.133",
+		"146": "146.0.7680.80",
+		"150": "150.0.7918.65",
+	}
+	wantOSes := []string{"windows", "macos", "linux"}
+	wantLegacyMajors := []string{"131", "132", "133", "134"}
+
+	allChrome := anansi.BuiltinProfiles(anansi.CategoryChrome)
+	byName := make(map[string]anansi.BrowserProfile, len(allChrome))
+	for _, p := range allChrome {
+		byName[p.Name] = p
+	}
+
+	for _, osName := range wantOSes {
+		for _, legacy := range wantLegacyMajors {
+			name := "chrome_" + legacy + "_" + osName
+			if _, ok := byName[name]; !ok {
+				t.Errorf("backward-compatible profile %q missing from CategoryChrome", name)
+			}
+		}
+
+		modernWeight := 0
+		totalWeight := 0
+		for _, p := range allChrome {
+			if p.OS != osName {
+				continue
+			}
+			totalWeight += p.Weight
+			major, _, _ := strings.Cut(p.Version, ".")
+			if _, isModern := wantModern[major]; isModern {
+				modernWeight += p.Weight
+			}
+		}
+		if totalWeight == 0 || modernWeight*100/totalWeight < 80 {
+			t.Errorf("OS %q modern Chrome 144/146/150 weight %d/%d should be >= 80%%", osName, modernWeight, totalWeight)
+		}
+
+		for major, fullVer := range wantModern {
+			name := "chrome_" + major + "_" + osName
+			p, ok := byName[name]
+			if !ok {
+				t.Errorf("missing modern profile %q", name)
+				continue
+			}
+			if p.Version != fullVer {
+				t.Errorf("%s Version = %q, want %q", name, p.Version, fullVer)
+			}
+			wantTLSKey := "chrome_" + major
+			if p.TLSKey != wantTLSKey {
+				t.Errorf("%s TLSKey = %q, want %q", name, p.TLSKey, wantTLSKey)
+			}
+			wantUAToken := "Chrome/" + major + ".0.0.0"
+			if !strings.Contains(p.UA, wantUAToken) {
+				t.Errorf("%s UA %q missing %q", name, p.UA, wantUAToken)
+			}
+			wantSecCHUA, wantFullList := anansi.ChromiumSecCHUA("Google Chrome", major, fullVer)
+			if got := p.Headers["Sec-Ch-Ua"]; got != wantSecCHUA {
+				t.Errorf("%s Sec-Ch-Ua = %q, want %q", name, got, wantSecCHUA)
+			}
+			if got := p.HighEntropyHints["Sec-Ch-Ua-Full-Version-List"]; got != wantFullList {
+				t.Errorf("%s Sec-Ch-Ua-Full-Version-List = %q, want %q", name, got, wantFullList)
+			}
+			if got := p.HighEntropyHints["Sec-Ch-Ua-Full-Version"]; got != `"`+fullVer+`"` {
+				t.Errorf("%s Sec-Ch-Ua-Full-Version = %q, want %q", name, got, `"`+fullVer+`"`)
+			}
+		}
+
+		if byName["chrome_150_"+osName].Weight <= byName["chrome_146_"+osName].Weight ||
+			byName["chrome_146_"+osName].Weight <= byName["chrome_144_"+osName].Weight {
+			t.Errorf("OS %q weights should prefer 150 > 146 > 144, got 150=%d 146=%d 144=%d",
+				osName,
+				byName["chrome_150_"+osName].Weight,
+				byName["chrome_146_"+osName].Weight,
+				byName["chrome_144_"+osName].Weight,
+			)
+		}
+	}
+
+	// Default host-aligned picker includes Chrome 144, 146, and 150 for runtime.GOOS.
+	expectedHostOS := "linux"
+	switch runtime.GOOS {
+	case "darwin":
+		expectedHostOS = "macos"
+	case "windows":
+		expectedHostOS = "windows"
+	}
+	defaultByName := make(map[string]anansi.BrowserProfile)
+	for _, p := range anansi.NewProfilePicker().Profiles() {
+		defaultByName[p.Name] = p
+	}
+	for major := range wantModern {
+		name := "chrome_" + major + "_" + expectedHostOS
+		p, ok := defaultByName[name]
+		if !ok {
+			t.Errorf("default ProfilePicker missing host-aligned %q", name)
+			continue
+		}
+		if p.TLSKey != "chrome_"+major {
+			t.Errorf("default ProfilePicker %q TLSKey = %q, want chrome_%s", name, p.TLSKey, major)
+		}
+	}
+}
+
 func TestProfilePickerSessionStickyTTLRotateAndLRU(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		idx := 0

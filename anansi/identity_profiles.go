@@ -1,5 +1,36 @@
 package anansi
 
+import "slices"
+
+const chromiumAcceptHeader = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+
+var (
+	chromiumHeaderOrder = []string{
+		"Sec-Ch-Ua",
+		"Sec-Ch-Ua-Mobile",
+		"Sec-Ch-Ua-Platform",
+		"Upgrade-Insecure-Requests",
+		"User-Agent",
+		"Accept",
+		"Sec-Fetch-Site",
+		"Sec-Fetch-Mode",
+		"Sec-Fetch-User",
+		"Sec-Fetch-Dest",
+		"Accept-Encoding",
+		"Accept-Language",
+	}
+
+	safariHeaderOrder = []string{
+		"Accept",
+		"Sec-Fetch-Site",
+		"Sec-Fetch-Mode",
+		"User-Agent",
+		"Sec-Fetch-Dest",
+		"Accept-Language",
+		"Accept-Encoding",
+	}
+)
+
 func chromeDesktopProfile(osName, major, fullVersion string, weight int) BrowserProfile {
 	var uaOS, platform, platformVer, arch, wow64 string
 	switch osName {
@@ -39,7 +70,7 @@ func chromeDesktopProfile(osName, major, fullVersion string, weight int) Browser
 			"Sec-Ch-Ua-Mobile":          "?0",
 			"Sec-Ch-Ua-Platform":        platform,
 			"Upgrade-Insecure-Requests": "1",
-			"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+			"Accept":                    chromiumAcceptHeader,
 			"Sec-Fetch-Site":            "none",
 			"Sec-Fetch-Mode":            "navigate",
 			"Sec-Fetch-User":            "?1",
@@ -56,21 +87,8 @@ func chromeDesktopProfile(osName, major, fullVersion string, weight int) Browser
 			"Sec-Ch-Ua-Platform-Version":  platformVer,
 			"Sec-Ch-Ua-WoW64":             wow64,
 		},
-		HeaderOrder: []string{
-			"Sec-Ch-Ua",
-			"Sec-Ch-Ua-Mobile",
-			"Sec-Ch-Ua-Platform",
-			"Upgrade-Insecure-Requests",
-			"User-Agent",
-			"Accept",
-			"Sec-Fetch-Site",
-			"Sec-Fetch-Mode",
-			"Sec-Fetch-User",
-			"Sec-Fetch-Dest",
-			"Accept-Encoding",
-			"Accept-Language",
-		},
-		Weight: weight,
+		HeaderOrder: slices.Clone(chromiumHeaderOrder),
+		Weight:      weight,
 	}
 }
 
@@ -89,7 +107,7 @@ func chromeMobileAndroidProfile(name, model, androidVer, major, fullVersion stri
 			"Sec-Ch-Ua-Mobile":          "?1",
 			"Sec-Ch-Ua-Platform":        `"Android"`,
 			"Upgrade-Insecure-Requests": "1",
-			"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+			"Accept":                    chromiumAcceptHeader,
 			"Sec-Fetch-Site":            "none",
 			"Sec-Fetch-Mode":            "navigate",
 			"Sec-Fetch-User":            "?1",
@@ -106,21 +124,8 @@ func chromeMobileAndroidProfile(name, model, androidVer, major, fullVersion stri
 			"Sec-Ch-Ua-Platform-Version":  `"` + androidVer + `"`,
 			"Sec-Ch-Ua-WoW64":             "?0",
 		},
-		HeaderOrder: []string{
-			"Sec-Ch-Ua",
-			"Sec-Ch-Ua-Mobile",
-			"Sec-Ch-Ua-Platform",
-			"Upgrade-Insecure-Requests",
-			"User-Agent",
-			"Accept",
-			"Sec-Fetch-Site",
-			"Sec-Fetch-Mode",
-			"Sec-Fetch-User",
-			"Sec-Fetch-Dest",
-			"Accept-Encoding",
-			"Accept-Language",
-		},
-		Weight: weight,
+		HeaderOrder: slices.Clone(chromiumHeaderOrder),
+		Weight:      weight,
 	}
 }
 
@@ -142,16 +147,8 @@ func chromeMobileIOSProfile(name, iosUA, major, fullVersion string, weight int) 
 			"Accept-Encoding": "gzip, deflate, br",
 			"Accept-Language": "en-US,en;q=0.9",
 		},
-		HeaderOrder: []string{
-			"Accept",
-			"Sec-Fetch-Site",
-			"Sec-Fetch-Mode",
-			"User-Agent",
-			"Sec-Fetch-Dest",
-			"Accept-Language",
-			"Accept-Encoding",
-		},
-		Weight: weight,
+		HeaderOrder: slices.Clone(safariHeaderOrder),
+		Weight:      weight,
 	}
 }
 
@@ -234,7 +231,7 @@ func edgeDesktopProfile(osName, major, fullVersion string, weight int) BrowserPr
 			"Sec-Ch-Ua-Mobile":          "?0",
 			"Sec-Ch-Ua-Platform":        platform,
 			"Upgrade-Insecure-Requests": "1",
-			"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+			"Accept":                    chromiumAcceptHeader,
 			"Sec-Fetch-Site":            "none",
 			"Sec-Fetch-Mode":            "navigate",
 			"Sec-Fetch-User":            "?1",
@@ -251,21 +248,8 @@ func edgeDesktopProfile(osName, major, fullVersion string, weight int) BrowserPr
 			"Sec-Ch-Ua-Platform-Version":  platformVer,
 			"Sec-Ch-Ua-WoW64":             "?0",
 		},
-		HeaderOrder: []string{
-			"Sec-Ch-Ua",
-			"Sec-Ch-Ua-Mobile",
-			"Sec-Ch-Ua-Platform",
-			"Upgrade-Insecure-Requests",
-			"User-Agent",
-			"Accept",
-			"Sec-Fetch-Site",
-			"Sec-Fetch-Mode",
-			"Sec-Fetch-User",
-			"Sec-Fetch-Dest",
-			"Accept-Encoding",
-			"Accept-Language",
-		},
-		Weight: weight,
+		HeaderOrder: slices.Clone(chromiumHeaderOrder),
+		Weight:      weight,
 	}
 }
 
@@ -287,16 +271,8 @@ func safariProfile(name string, kind ProfileKind, osName, version, ua, tlsKey st
 			"Accept-Language": "en-US,en;q=0.9",
 			"Accept-Encoding": "gzip, deflate, br",
 		},
-		HeaderOrder: []string{
-			"Accept",
-			"Sec-Fetch-Site",
-			"Sec-Fetch-Mode",
-			"User-Agent",
-			"Sec-Fetch-Dest",
-			"Accept-Language",
-			"Accept-Encoding",
-		},
-		Weight: weight,
+		HeaderOrder: slices.Clone(safariHeaderOrder),
+		Weight:      weight,
 	}
 }
 
@@ -327,20 +303,29 @@ func crawlerProfile(name, version, ua, acceptLang string, weight int) BrowserPro
 
 var builtinProfilePools = map[BrowserCategory][]BrowserProfile{
 	CategoryChrome: {
-		chromeDesktopProfile("windows", "131", "131.0.6778.205", 15),
-		chromeDesktopProfile("windows", "132", "132.0.6834.160", 25),
-		chromeDesktopProfile("windows", "133", "133.0.6943.127", 35),
-		chromeDesktopProfile("windows", "134", "134.0.6998.89", 25),
+		chromeDesktopProfile("windows", "131", "131.0.6778.205", 2),
+		chromeDesktopProfile("windows", "132", "132.0.6834.160", 3),
+		chromeDesktopProfile("windows", "133", "133.0.6943.127", 5),
+		chromeDesktopProfile("windows", "134", "134.0.6998.89", 5),
+		chromeDesktopProfile("windows", "144", "144.0.7559.133", 20),
+		chromeDesktopProfile("windows", "146", "146.0.7680.80", 25),
+		chromeDesktopProfile("windows", "150", "150.0.7918.65", 40),
 
-		chromeDesktopProfile("macos", "131", "131.0.6778.205", 15),
-		chromeDesktopProfile("macos", "132", "132.0.6834.160", 25),
-		chromeDesktopProfile("macos", "133", "133.0.6943.127", 35),
-		chromeDesktopProfile("macos", "134", "134.0.6998.89", 25),
+		chromeDesktopProfile("macos", "131", "131.0.6778.205", 2),
+		chromeDesktopProfile("macos", "132", "132.0.6834.160", 3),
+		chromeDesktopProfile("macos", "133", "133.0.6943.127", 5),
+		chromeDesktopProfile("macos", "134", "134.0.6998.89", 5),
+		chromeDesktopProfile("macos", "144", "144.0.7559.133", 20),
+		chromeDesktopProfile("macos", "146", "146.0.7680.80", 25),
+		chromeDesktopProfile("macos", "150", "150.0.7918.65", 40),
 
-		chromeDesktopProfile("linux", "131", "131.0.6778.204", 15),
-		chromeDesktopProfile("linux", "132", "132.0.6834.159", 25),
-		chromeDesktopProfile("linux", "133", "133.0.6943.126", 35),
-		chromeDesktopProfile("linux", "134", "134.0.6998.88", 25),
+		chromeDesktopProfile("linux", "131", "131.0.6778.204", 2),
+		chromeDesktopProfile("linux", "132", "132.0.6834.159", 3),
+		chromeDesktopProfile("linux", "133", "133.0.6943.126", 5),
+		chromeDesktopProfile("linux", "134", "134.0.6998.88", 5),
+		chromeDesktopProfile("linux", "144", "144.0.7559.133", 20),
+		chromeDesktopProfile("linux", "146", "146.0.7680.80", 25),
+		chromeDesktopProfile("linux", "150", "150.0.7918.65", 40),
 	},
 	CategoryMobileChrome: {
 		chromeMobileAndroidProfile("chrome_132_android_pixel", "Pixel 8", "14.0.0", "132", "132.0.6834.163", 30),

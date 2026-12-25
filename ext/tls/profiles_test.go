@@ -183,3 +183,171 @@ func TestAllRootAnansiBuiltinProfilesResolveInExtTLS(t *testing.T) {
 		t.Fatal("no root anansi BrowserProfiles with non-empty TLSKey were checked")
 	}
 }
+
+func TestLookupChrome144To150AndAliases(t *testing.T) {
+	cases := []struct {
+		query         string
+		wantTLSKey    string
+		wantMajor     string
+		wantMappedKey string
+	}{
+		{"chrome_144", "chrome_144", "144", "chrome_144"},
+		{"CHROME_146", "chrome_146", "146", "chrome_146"},
+		{"chrome_150", "chrome_150", "150", "chrome_150"},
+		{"chrome_144_PSK", "chrome_144_PSK", "144", "chrome_144_PSK"},
+		{"chrome_144_psk", "chrome_144_PSK", "144", "chrome_144_PSK"},
+		{"chrome_146_PSK", "chrome_146_PSK", "146", "chrome_146_PSK"},
+		{"chrome_146_psk", "chrome_146_PSK", "146", "chrome_146_PSK"},
+		{"chrome_150_PSK", "chrome_150_PSK", "150", "chrome_150_PSK"},
+		{"chrome_150_psk", "chrome_150_PSK", "150", "chrome_150_PSK"},
+		{"chrome_144_android", "chrome_144", "144", "chrome_144"},
+		{"chrome_146_android", "chrome_146", "146", "chrome_146"},
+		{"chrome_150_android", "chrome_150", "150", "chrome_150"},
+	}
+
+	for _, tc := range cases {
+		p, ok := LookupProfile(tc.query)
+		if !ok {
+			t.Errorf("LookupProfile(%q) returned false", tc.query)
+			continue
+		}
+		if p.TLSClientKey != tc.wantTLSKey {
+			t.Errorf("LookupProfile(%q).TLSClientKey = %q, want %q", tc.query, p.TLSClientKey, tc.wantTLSKey)
+		}
+		if _, ok := profiles.MappedTLSClients[tc.wantMappedKey]; !ok {
+			t.Errorf("profiles.MappedTLSClients missing %q", tc.wantMappedKey)
+		}
+		if _, ok := ResolveTLSClientProfile(p.TLSClientKey); !ok {
+			t.Errorf("ResolveTLSClientProfile(%q) returned false", p.TLSClientKey)
+		}
+		if p.Browser != "chrome" {
+			t.Errorf("LookupProfile(%q).Browser = %q, want chrome", tc.query, p.Browser)
+		}
+		wantUAToken := "Chrome/" + tc.wantMajor + ".0.0.0"
+		if !strings.Contains(p.UserAgent, wantUAToken) {
+			t.Errorf("LookupProfile(%q).UserAgent = %q, want %q", tc.query, p.UserAgent, wantUAToken)
+		}
+		wantSecCHUA, _ := anansi.ChromiumSecCHUA("Google Chrome", tc.wantMajor, tc.wantMajor+".0.0.0")
+		if got := p.DefaultHeaders.Get("Sec-Ch-Ua"); got != wantSecCHUA {
+			t.Errorf("LookupProfile(%q) Sec-Ch-Ua = %q, want %q", tc.query, got, wantSecCHUA)
+		}
+	}
+}
+
+func TestProfilePickerCrossModuleConsistency(t *testing.T) {
+	pickers := []struct {
+		name   string
+		picker *anansi.ProfilePicker
+	}{
+		{"default_host_os", anansi.NewProfilePicker()},
+		{"desktop_chrome_windows", anansi.NewProfilePicker(anansi.WithBrowserCategories(anansi.CategoryChrome), anansi.WithOS("windows"))},
+		{"desktop_chrome_macos", anansi.NewProfilePicker(anansi.WithBrowserCategories(anansi.CategoryChrome), anansi.WithOS("macos"))},
+		{"desktop_chrome_linux", anansi.NewProfilePicker(anansi.WithBrowserCategories(anansi.CategoryChrome), anansi.WithOS("linux"))},
+		{"mobile_chrome", anansi.NewProfilePicker(anansi.WithBrowserCategories(anansi.CategoryMobileChrome))},
+		{"all_categories_all_os", anansi.NewProfilePicker(
+			anansi.WithBrowserCategories(
+				anansi.CategoryChrome,
+				anansi.CategoryMobileChrome,
+				anansi.CategoryFirefox,
+				anansi.CategorySafari,
+				anansi.CategoryEdge,
+				anansi.CategoryCrawler,
+			),
+			anansi.WithOS("*"),
+		)},
+	}
+
+	exactChromeKeys := map[string]string{
+		"chrome_131": "131",
+		"chrome_133": "133",
+		"chrome_144": "144",
+		"chrome_146": "146",
+		"chrome_150": "150",
+	}
+
+	dl := NewDownloader()
+	defer dl.Close()
+
+	seenModernDesktop := make(map[string]bool)
+	for _, tc := range pickers {
+		list := tc.picker.Profiles()
+		if len(list) == 0 {
+			t.Fatalf("%s: ProfilePicker.Profiles() returned empty slice", tc.name)
+		}
+		for _, bp := range list {
+			if strings.TrimSpace(bp.TLSKey) == "" {
+				t.Errorf("%s: profile %q has empty TLSKey", tc.name, bp.Name)
+				continue
+			}
+
+			resolved, ok := LookupProfile(bp.TLSKey)
+			if !ok {
+				t.Errorf("%s: profile %q LookupProfile(%q) failed", tc.name, bp.Name, bp.TLSKey)
+				continue
+			}
+			if _, ok := ResolveTLSClientProfile(resolved.TLSClientKey); !ok {
+				t.Errorf("%s: profile %q ResolveTLSClientProfile(%q) failed", tc.name, bp.Name, resolved.TLSClientKey)
+			}
+
+			bpCopy := bp.Clone()
+			attemptResolved, effectiveBP, err := dl.resolveAttemptProfile(&anansi.Attempt{
+				Request: anansi.NewRequest("https://example.test/"),
+				Profile: &bpCopy,
+			})
+			if err != nil {
+				t.Errorf("%s: profile %q resolveAttemptProfile failed: %v", tc.name, bp.Name, err)
+				continue
+			}
+			if attemptResolved.isZero() {
+				t.Errorf("%s: profile %q resolved to zero Profile", tc.name, bp.Name)
+				continue
+			}
+
+			wantMajor, isExactChrome := exactChromeKeys[bp.TLSKey]
+			if !isExactChrome {
+				continue
+			}
+			if bp.Kind == anansi.ProfileBrowser && (wantMajor == "144" || wantMajor == "146" || wantMajor == "150") {
+				seenModernDesktop[bp.Name] = true
+			}
+
+			if resolved.TLSClientKey != bp.TLSKey {
+				t.Errorf("%s: profile %q TLSClientKey = %q, want exact %q", tc.name, bp.Name, resolved.TLSClientKey, bp.TLSKey)
+			}
+			if attemptResolved.TLSClientKey != bp.TLSKey {
+				t.Errorf("%s: profile %q attempt TLSClientKey = %q, want exact %q", tc.name, bp.Name, attemptResolved.TLSClientKey, bp.TLSKey)
+			}
+			if effectiveBP == nil {
+				t.Errorf("%s: exact desktop profile %q unexpectedly downgraded to aliased TLS profile", tc.name, bp.Name)
+			}
+
+			// Verify zero version drift across TLSClientKey, ext/tls UA/Sec-CH-UA, and root BrowserProfile UA/Sec-CH-UA.
+			if gotVer := extractTLSKeyVersion(resolved.TLSClientKey); gotVer != wantMajor {
+				t.Errorf("%s: profile %q TLS key version = %q, want %q", tc.name, bp.Name, gotVer, wantMajor)
+			}
+			wantUAToken := "Chrome/" + wantMajor + ".0.0.0"
+			if !strings.Contains(bp.UA, wantUAToken) {
+				t.Errorf("%s: profile %q root UA %q missing %q", tc.name, bp.Name, bp.UA, wantUAToken)
+			}
+			if !strings.Contains(resolved.UserAgent, wantUAToken) {
+				t.Errorf("%s: profile %q ext/tls UA %q missing %q", tc.name, bp.Name, resolved.UserAgent, wantUAToken)
+			}
+			wantSecCHUA, _ := anansi.ChromiumSecCHUA("Google Chrome", wantMajor, bp.Version)
+			if got := bp.Headers["Sec-Ch-Ua"]; got != wantSecCHUA {
+				t.Errorf("%s: profile %q root Sec-Ch-Ua = %q, want %q", tc.name, bp.Name, got, wantSecCHUA)
+			}
+			if got := resolved.DefaultHeaders.Get("Sec-Ch-Ua"); got != wantSecCHUA {
+				t.Errorf("%s: profile %q ext/tls Sec-Ch-Ua = %q, want %q", tc.name, bp.Name, got, wantSecCHUA)
+			}
+		}
+	}
+
+	for _, osName := range []string{"windows", "macos", "linux"} {
+		for _, major := range []string{"144", "146", "150"} {
+			name := "chrome_" + major + "_" + osName
+			if !seenModernDesktop[name] {
+				t.Errorf("expected modern desktop Chrome profile %q to be produced by ProfilePicker", name)
+			}
+		}
+	}
+}
