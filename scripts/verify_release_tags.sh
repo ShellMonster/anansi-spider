@@ -9,6 +9,7 @@ EXT_MODULES=(
   "ext/tls"
   "ext/selector"
   "ext/mongo"
+  "ext/js"
 )
 
 usage() {
@@ -16,13 +17,13 @@ usage() {
 Usage: scripts/verify_release_tags.sh (<version> | --check-current)
 
 Verify ADR-01 zero-dependency root go.mod, synchronized multi-module versions
-across all 6 ext/* modules, and standalone GOWORK=off vet + test -race in an
+across all 7 ext/* modules, and standalone GOWORK=off vet + test -race in an
 isolated temporary copy without mutating the repository.
 
 Arguments:
   <version>        Release tag version to verify (e.g. v0.1.0). Flags v0.0.0
                    replace-only pins and local replace directives in ext/*/go.mod.
-  --check-current  Verify current workspace consistency (all 6 ext/* modules
+  --check-current  Verify current workspace consistency (all 7 ext/* modules
                    share one root version pin and pass GOWORK=off vet + test -race).
   -h, --help       Show this help message.
 EOF

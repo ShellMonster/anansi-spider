@@ -33,9 +33,9 @@ jobs:
             exit 1
           fi
 
-      - name: Vet all 7 modules (workspace & standalone GOWORK=off)
+      - name: Vet all 8 modules (workspace & standalone GOWORK=off)
         run: |
-          ALL_MODS=". ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo"
+          ALL_MODS=". ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js"
           INTEGRATION_MODS="ext/redis ext/sql ext/rod ext/tls ext/mongo"
 
           for mod in $ALL_MODS; do
@@ -52,16 +52,16 @@ jobs:
             (cd "$mod" && GOWORK=off go vet -tags=integration ./...)
           done
 
-      - name: Test all 7 modules with -race (workspace)
+      - name: Test all 8 modules with -race (workspace)
         run: |
-          for mod in . ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+          for mod in . ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
             echo "==> go test -race (workspace) in $mod"
             (cd "$mod" && go test -race -count=1 ./...)
           done
 
-      - name: Test all 7 modules with -race (GOWORK=off)
+      - name: Test all 8 modules with -race (GOWORK=off)
         run: |
-          for mod in . ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo; do
+          for mod in . ext/redis ext/sql ext/rod ext/tls ext/selector ext/mongo ext/js; do
             echo "==> go test -race (GOWORK=off) in $mod"
             (cd "$mod" && GOWORK=off go test -race -count=1 ./...)
           done

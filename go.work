@@ -8,4 +8,5 @@ use (
 	./ext/tls
 	./ext/selector
 	./ext/mongo
+	./ext/js
 )
