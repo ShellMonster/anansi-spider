@@ -185,7 +185,10 @@ func isCrashedCDPError(err error) bool {
 		strings.Contains(msg, "session with given id not found")
 }
 
-const cdpErrMethodNotFound = -32601
+const (
+	cdpErrMethodNotFound = -32601
+	cdpErrInvalidParams  = -32602
+)
 
 // isUnsupportedCDPError reports whether err is a CDP JSON-RPC method-not-found
 // (-32601) or unsupported-command error returned by lightweight CDP servers
@@ -205,11 +208,26 @@ func isUnsupportedCDPCodeOrMessage(code int, message string) bool {
 	if code == cdpErrMethodNotFound {
 		return true
 	}
+	if code == cdpErrInvalidParams {
+		return false
+	}
 	msg := strings.ToLower(message)
-	return strings.Contains(msg, "wasn't found") ||
-		(strings.Contains(msg, "method") && strings.Contains(msg, "not found")) ||
-		strings.Contains(msg, "not implemented") ||
-		strings.Contains(msg, "unsupported")
+	return strings.Contains(msg, "method not found") ||
+		strings.Contains(msg, "unknown command") ||
+		strings.Contains(msg, "not implemented")
+}
+
+// isFrameNotFoundError reports whether err indicates that the requested
+// PageFrameID is no longer valid (e.g., after a cross-process or top-level
+// frame swap during navigation/redirects).
+func isFrameNotFoundError(err error) bool {
+	if err == nil || isCrashedCDPError(err) || isUnsupportedCDPError(err) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no frame for given id found") ||
+		strings.Contains(msg, "frame with the given id was not found") ||
+		strings.Contains(msg, "frame not found")
 }
 
 // isStaleExecutionContextError reports whether a Runtime.evaluate error was

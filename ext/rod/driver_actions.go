@@ -71,9 +71,15 @@ func (s *rodPageSession) WaitSelector(ctx context.Context, selector string, time
 	for {
 		evalRes, err := s.evalJSInWorld(actCtx, ctx, op, expr, false, true)
 		if err != nil {
-			return err
-		}
-		if evalRes.Result != nil && evalRes.Result.Value.Bool() {
+			if actCtx.Err() == nil && (isStaleExecutionContextError(err) || isFrameNotFoundError(err)) {
+				if fault := s.checkSessionFault(ctx, nil); fault != nil {
+					return fault
+				}
+				s.resetIsolatedWorld()
+			} else {
+				return err
+			}
+		} else if evalRes.Result != nil && evalRes.Result.Value.Bool() {
 			return nil
 		}
 		if err := waitWithContextOrCancel(actCtx, waitSelectorPollInterval, s.crashCh); err != nil {

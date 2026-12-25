@@ -21,6 +21,9 @@ func isChromiumProfile(profile *anansi.BrowserProfile) bool {
 	if strings.EqualFold(strings.TrimSpace(profile.OS), "ios") {
 		return false
 	}
+	if strings.Contains(profile.UA, "CriOS/") {
+		return false
+	}
 	return true
 }
 

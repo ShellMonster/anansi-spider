@@ -653,7 +653,8 @@ func TestW9_BoundedFetchDispatchConcurrency(t *testing.T) {
 func TestW9_StealthLocaleTimezoneAndMaxUsesDefault(t *testing.T) {
 	// 1. Stealth script avoids counter-productive JS prototype over-patching
 	// (no webdriver => undefined, no plain-Array fakePlugins, no arrow-function
-	// permissions.query wrapper) while preserving safe window.chrome initialization.
+	// permissions.query/languages wrappers, no hollow chrome.runtime = {}) while
+	// preserving a minimal enumerable window.chrome fallback guard.
 	for _, forbidden := range []string{
 		"Native Client",
 		"internal-nacl-plugin",
@@ -661,26 +662,28 @@ func TestW9_StealthLocaleTimezoneAndMaxUsesDefault(t *testing.T) {
 		"fakePlugins",
 		"navigator.plugins",
 		"permissions.query",
+		"Navigator.prototype",
+		"navigator.languages",
+		"chrome.runtime",
+		"runtime:",
 	} {
 		if strings.Contains(defaultStealthScript, forbidden) {
 			t.Fatalf("defaultStealthScript must not contain counter-productive patch %q:\n%s", forbidden, defaultStealthScript)
 		}
 	}
-	if !strings.Contains(defaultStealthScript, "window.chrome") {
-		t.Fatalf("defaultStealthScript missing window.chrome guard:\n%s", defaultStealthScript)
+	if !strings.Contains(defaultStealthScript, "window.chrome") || !strings.Contains(defaultStealthScript, "enumerable: true") {
+		t.Fatalf("defaultStealthScript missing enumerable window.chrome guard:\n%s", defaultStealthScript)
 	}
 
-	// 2. Locale-aligned stealth script & helpers.
-	frScript := buildStealthScript("fr-FR")
-	if !strings.Contains(frScript, `["fr-FR","fr"]`) || !strings.Contains(frScript, `"fr-FR"`) {
-		t.Fatalf("fr-FR stealth script did not align navigator.language(s):\n%s", frScript)
+	// 2. Locale helpers (now routed via C++ --lang + Emulation.setLocaleOverride + Emulation.setUserAgentOverride).
+	if got := buildStealthScript("fr-FR"); got != defaultStealthScript {
+		t.Fatalf("buildStealthScript must not inject locale JS getters, got:\n%s", got)
 	}
-	if strings.Contains(frScript, "Native Client") {
-		t.Fatal("locale stealth script unexpectedly contains Native Client")
+	if got := strings.Join(localeLanguages("fr-FR"), ","); got != "fr-FR,fr" {
+		t.Fatalf("localeLanguages(fr-FR) = %q, want fr-FR,fr", got)
 	}
-	jaScript := buildStealthScript("ja")
-	if !strings.Contains(jaScript, `["ja"]`) {
-		t.Fatalf("ja stealth script languages mismatch:\n%s", jaScript)
+	if got := strings.Join(localeLanguages("ja"), ","); got != "ja" {
+		t.Fatalf("localeLanguages(ja) = %q, want ja", got)
 	}
 	if got := normalizeBCP47Locale(" de_DE "); got != "de-DE" {
 		t.Fatalf("normalizeBCP47Locale = %q, want de-DE", got)
@@ -728,10 +731,10 @@ func TestW9_StealthLocaleTimezoneAndMaxUsesDefault(t *testing.T) {
 		t.Fatalf("WithMaxUsesPerBrowser(0) = %d, want 0", dUnlimited.cfg.MaxUsesPerBrowser)
 	}
 
-	// 5. RenderDownloader forwards Locale, Timezone, and locale-aligned stealth script to sessionOptions.
+	// 5. RenderDownloader forwards Locale, Timezone, and minimal stealth init script to sessionOptions.
 	var (
-		mu       sync.Mutex
-		gotOpts  sessionOptions
+		mu      sync.Mutex
+		gotOpts sessionOptions
 	)
 	factory := &fakeFactory{
 		launchFn: func(_ context.Context, id int) (browserDriver, error) {
@@ -764,7 +767,7 @@ func TestW9_StealthLocaleTimezoneAndMaxUsesDefault(t *testing.T) {
 	if gotOpts.Timezone != "Asia/Tokyo" {
 		t.Fatalf("sessionOptions.Timezone = %q, want Asia/Tokyo", gotOpts.Timezone)
 	}
-	if len(gotOpts.InitScripts) == 0 || !strings.Contains(gotOpts.InitScripts[0], `["ja-JP","ja"]`) {
-		t.Fatalf("expected locale-aligned stealth init script, got %v", gotOpts.InitScripts)
+	if len(gotOpts.InitScripts) != 1 || gotOpts.InitScripts[0] != defaultStealthScript {
+		t.Fatalf("expected minimal stealth init script without JS language getters, got %v", gotOpts.InitScripts)
 	}
 }

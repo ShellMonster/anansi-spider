@@ -135,6 +135,12 @@ func (d *RenderDownloader) Download(ctx context.Context, attempt *anansi.Attempt
 		d.pool.Release(pb, healthy)
 	}()
 
+	var sessionStorageState *StorageState
+	if hasStorageState {
+		ss := storageState
+		sessionStorageState = &ss
+	}
+
 	start := time.Now()
 	sess, err := pb.driver.NewIncognitoSession(reqCtx, sessionOptions{
 		TargetURL:         targetURL,
@@ -147,6 +153,7 @@ func (d *RenderDownloader) Download(ctx context.Context, attempt *anansi.Attempt
 		ExtraHeaders:      pageExtraHeaders,
 		SameOriginHeaders: sameOriginHeaders,
 		Cookies:           cookies,
+		StorageState:      sessionStorageState,
 		InitScripts:       initScripts,
 		BlockedResources:  d.cfg.BlockedResourceTypes,
 		Viewport:          d.cfg.Viewport,

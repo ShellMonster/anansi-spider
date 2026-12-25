@@ -41,6 +41,7 @@ type sessionOptions struct {
 	ExtraHeaders      map[string]string
 	SameOriginHeaders map[string]string
 	Cookies           []cookieSpec
+	StorageState      *StorageState
 	InitScripts       []string
 	BlockedResources  []ResourceType
 	Viewport          Viewport
@@ -122,6 +123,10 @@ type rodBrowserDriver struct {
 	remote         bool
 	lightweightCDP bool
 
+	nativeUAMu       sync.Mutex
+	nativeUAResolved bool
+	nativeUA         string
+
 	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
@@ -171,9 +176,15 @@ func (d *rodBrowserDriver) NewIncognitoSession(ctx context.Context, opts session
 
 	var ctxRes proto.TargetCreateBrowserContextResult
 	if err := callCDP(ctx, d.cdpClient, "", createReq, &ctxRes); err != nil {
-		// Never weaken BrowserContext isolation when SafeDialer or Proxy requires
-		// per-context proxy routing.
-		if opts.SafeDialer == nil && opts.Proxy == nil &&
+		// Never weaken BrowserContext isolation when SafeDialer, Proxy,
+		// Cookies, StorageState, or SameOriginHeaders require per-context
+		// isolation.
+		canFallbackDefaultContext := opts.SafeDialer == nil &&
+			opts.Proxy == nil &&
+			len(opts.Cookies) == 0 &&
+			opts.StorageState == nil &&
+			len(opts.SameOriginHeaders) == 0
+		if canFallbackDefaultContext &&
 			ignoreLightweightCDPError(d.lightweightCDP, "Target.createBrowserContext", err) {
 			ctxRes.BrowserContextID = ""
 		} else {

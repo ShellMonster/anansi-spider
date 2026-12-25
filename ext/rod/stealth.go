@@ -1,51 +1,32 @@
 package rod
 
-import (
-	"encoding/json"
-	"fmt"
-	"strings"
-)
+import "strings"
 
 // Canonical stealth in ext/rod relies on Chromium's C++ flag
 // --disable-blink-features=AutomationControlled (which makes
 // navigator.webdriver natively return false with [native code] in both main
 // thread and Web Workers), realistic headless window/screen geometry, coherent
-// Emulation.setUserAgentOverride metadata, and Page.createIsolatedWorld for
+// Emulation.setUserAgentOverride metadata & AcceptLanguage (applied natively
+// in C++ across Window and WorkerNavigator), and Page.createIsolatedWorld for
 // internal DOM queries.
 //
 // Counter-productive JavaScript prototype over-patching — overriding
-// Navigator.prototype.webdriver to undefined, injecting a plain JS Array as
-// navigator.plugins (breaking instanceof PluginArray), and wrapping
-// navigator.permissions.query with an arrow function (leaking non-native
-// toString()) — is intentionally omitted.
-const defaultStealthScript = stealthScriptPrefix + defaultLanguagesSnippet + stealthScriptSuffix
-
-const stealthScriptPrefix = `(() => {
+// Navigator.prototype.webdriver, Navigator.prototype.language(s),
+// navigator.plugins, navigator.permissions.query, or injecting a hollow
+// window.chrome.runtime = {} — is intentionally omitted to avoid
+// Function.prototype.toString / descriptor / Worker-consistency leaks.
+const defaultStealthScript = `(() => {
 	try {
 		if (!window.chrome) {
 			Object.defineProperty(window, 'chrome', {
-				value: { runtime: {} },
+				value: {},
+				enumerable: true,
+				configurable: true,
 				writable: true,
-				configurable: true,
-			});
-		} else if (!window.chrome.runtime) {
-			window.chrome.runtime = {};
-		}
-	} catch (_) {}
-`
-
-const defaultLanguagesSnippet = `
-	try {
-		if (!navigator.languages || navigator.languages.length === 0) {
-			Object.defineProperty(Navigator.prototype, 'languages', {
-				get: () => ['en-US', 'en'],
-				configurable: true,
 			});
 		}
 	} catch (_) {}
-`
-
-const stealthScriptSuffix = `})();`
+})();`
 
 func normalizeBCP47Locale(locale string) string {
 	trimmed := strings.TrimSpace(locale)
@@ -77,27 +58,6 @@ func localeLanguages(locale string) []string {
 	return []string{bcp47}
 }
 
-func buildStealthScript(locale string) string {
-	langs := localeLanguages(locale)
-	if len(langs) == 0 {
-		return defaultStealthScript
-	}
-	primaryJSON, err1 := json.Marshal(langs[0])
-	langsJSON, err2 := json.Marshal(langs)
-	if err1 != nil || err2 != nil {
-		return defaultStealthScript
-	}
-	langSnippet := fmt.Sprintf(`
-	try {
-		Object.defineProperty(Navigator.prototype, 'language', {
-			get: () => %s,
-			configurable: true,
-		});
-		Object.defineProperty(Navigator.prototype, 'languages', {
-			get: () => %s,
-			configurable: true,
-		});
-	} catch (_) {}
-`, string(primaryJSON), string(langsJSON))
-	return stealthScriptPrefix + langSnippet + stealthScriptSuffix
+func buildStealthScript(_ string) string {
+	return defaultStealthScript
 }

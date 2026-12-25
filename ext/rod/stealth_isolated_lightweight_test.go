@@ -242,15 +242,26 @@ func defaultMockCDPHandler(
 }
 
 func TestPRE_StealthScriptLaunchArgsAndExecutableOrder(t *testing.T) {
-	// 1. Stealth init script omits webdriver => undefined, fakePlugins, and permissions.query.
+	// 1. Stealth init script omits webdriver, fakePlugins, permissions.query,
+	// Navigator.prototype.language(s) JS getters, and hollow chrome.runtime = {},
+	// defining window.chrome only when absent with enumerable: true.
 	for _, script := range []string{defaultStealthScript, buildStealthScript("en-US"), buildStealthScript("fr-FR")} {
-		for _, forbidden := range []string{"webdriver", "fakePlugins", "navigator.plugins", "permissions.query"} {
+		for _, forbidden := range []string{
+			"webdriver",
+			"fakePlugins",
+			"navigator.plugins",
+			"permissions.query",
+			"Navigator.prototype",
+			"navigator.languages",
+			"chrome.runtime",
+			"runtime:",
+		} {
 			if strings.Contains(script, forbidden) {
 				t.Fatalf("stealth script must not contain %q:\n%s", forbidden, script)
 			}
 		}
-		if !strings.Contains(script, "window.chrome") {
-			t.Fatalf("stealth script missing window.chrome guard:\n%s", script)
+		if !strings.Contains(script, "window.chrome") || !strings.Contains(script, "enumerable: true") {
+			t.Fatalf("stealth script missing enumerable window.chrome guard:\n%s", script)
 		}
 	}
 
@@ -793,5 +804,491 @@ func TestPRE_ParseSecCHUABrandsMatchesSSOTChromiumSecCHUA(t *testing.T) {
 		if !sawChrome || !sawChromium {
 			t.Fatalf("major=%s missing expected brands in %+v", major, brands)
 		}
+	}
+}
+
+func TestPR14_LightweightCDPSiblingIsolationAndAuthFailClosed(t *testing.T) {
+	// (a) Two concurrent sessions with contextID == "" do NOT close each other's
+	// target, while a popup with OpenerID == s.targetID IS closed.
+	var (
+		mu         sync.Mutex
+		nextID     int
+		closedIDs  []proto.TargetTargetID
+		emitTarget func(mockCDPEvent)
+		popupCh    = make(chan proto.TargetTargetID, 4)
+	)
+	drv, _ := newMockCDPDriver(t, true, defaultMockCDPHandler(
+		func(req mockCDPRequest, emit func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			mu.Lock()
+			emitTarget = emit
+			mu.Unlock()
+			switch req.Method {
+			case "Target.createBrowserContext":
+				return true, nil, &cdp.Error{Code: -32601, Message: "'Target.createBrowserContext' wasn't found"}
+			case "Target.createTarget":
+				mu.Lock()
+				nextID++
+				tid := proto.TargetTargetID("tab-" + string(rune('0'+nextID)))
+				mu.Unlock()
+				// Announce the newly created sibling tab to all browser-level listeners.
+				emit(mockCDPEvent{
+					Method: "Target.targetCreated",
+					Params: proto.TargetTargetCreated{
+						TargetInfo: &proto.TargetTargetInfo{
+							TargetID:         tid,
+							Type:             "page",
+							BrowserContextID: "",
+							OpenerID:         "",
+						},
+					},
+				})
+				return true, proto.TargetCreateTargetResult{TargetID: tid}, nil
+			case "Target.attachToTarget":
+				var p proto.TargetAttachToTarget
+				_ = json.Unmarshal(req.Params, &p)
+				return true, proto.TargetAttachToTargetResult{SessionID: proto.TargetSessionID("sess-" + string(p.TargetID))}, nil
+			case "Target.closeTarget":
+				var p proto.TargetCloseTarget
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				closedIDs = append(closedIDs, p.TargetID)
+				mu.Unlock()
+				select {
+				case popupCh <- p.TargetID:
+				default:
+				}
+				return true, map[string]any{}, nil
+			}
+			return false, nil, nil
+		},
+	))
+
+	s1, err := drv.NewIncognitoSession(context.Background(), sessionOptions{TargetURL: "https://example.com/1"})
+	if err != nil {
+		t.Fatalf("NewIncognitoSession(s1) failed: %v", err)
+	}
+	s2, err := drv.NewIncognitoSession(context.Background(), sessionOptions{TargetURL: "https://example.com/2"})
+	if err != nil {
+		_ = s1.Close(context.Background())
+		t.Fatalf("NewIncognitoSession(s2) failed: %v", err)
+	}
+
+	// Emit a popup explicitly opened by s1 (tab-1).
+	mu.Lock()
+	emitFn := emitTarget
+	mu.Unlock()
+	emitFn(mockCDPEvent{
+		Method: "Target.targetCreated",
+		Params: proto.TargetTargetCreated{
+			TargetInfo: &proto.TargetTargetInfo{
+				TargetID:         "popup-from-tab-1",
+				Type:             "page",
+				BrowserContextID: "",
+				OpenerID:         "tab-1",
+			},
+		},
+	})
+
+	select {
+	case got := <-popupCh:
+		if got != "popup-from-tab-1" {
+			t.Fatalf("unexpected closed target %q, want popup-from-tab-1", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for popup-from-tab-1 to be closed")
+	}
+
+	// Verify neither sibling tab-1 nor tab-2 was closed while both sessions are active.
+	mu.Lock()
+	for _, id := range closedIDs {
+		if id == "tab-1" || id == "tab-2" {
+			mu.Unlock()
+			t.Fatalf("sibling target %q was assassinated under lightweight default context: closed=%v", id, closedIDs)
+		}
+	}
+	mu.Unlock()
+	_ = s1.Close(context.Background())
+	_ = s2.Close(context.Background())
+
+	// (b) Requests with Cookies, StorageState, or SameOriginHeaders MUST fail closed
+	// when Target.createBrowserContext returns -32601.
+	noCtxHandler := defaultMockCDPHandler(
+		func(req mockCDPRequest, _ func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			if req.Method == "Target.createBrowserContext" {
+				return true, nil, &cdp.Error{Code: -32601, Message: "'Target.createBrowserContext' wasn't found"}
+			}
+			return false, nil, nil
+		},
+	)
+	authCases := []struct {
+		name string
+		req  func() *anansi.Request
+	}{
+		{
+			name: "cookies",
+			req: func() *anansi.Request {
+				return anansi.NewRequest("https://example.com/", anansi.WithHeader("Cookie", "sid=secret"))
+			},
+		},
+		{
+			name: "same_origin_headers",
+			req: func() *anansi.Request {
+				return anansi.NewRequest("https://example.com/", anansi.WithHeader("Authorization", "Bearer top-secret"))
+			},
+		},
+		{
+			name: "storage_state",
+			req: func() *anansi.Request {
+				r := anansi.NewRequest("https://example.com/")
+				_ = r.SetMeta(StorageStateMetaKey, StorageState{
+					Cookies: []StorageCookie{{Name: "session", Value: "abc", Domain: "example.com", Path: "/"}},
+				})
+				return r
+			},
+		},
+	}
+	for _, tc := range authCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dAuth, _ := newMockCDPDriver(t, true, noCtxHandler)
+			dl := NewRenderDownloader(
+				withBrowserFactory(&staticDriverFactory{driver: dAuth}),
+				WithLightweightCDP(true),
+			)
+			defer dl.Close()
+			if _, err := dl.Download(context.Background(), &anansi.Attempt{Request: tc.req()}); err == nil {
+				t.Fatalf("expected %s request under LightweightCDP to fail closed when Target.createBrowserContext returns -32601", tc.name)
+			}
+		})
+	}
+}
+
+func TestPR14_NativeUALocaleRoutingAndCriOSGuard(t *testing.T) {
+	// 1. Custom iOS Chrome profile omitting OS is still rejected via CriOS/ guard.
+	customCriOS := &anansi.BrowserProfile{
+		Name:    "custom-ios-chrome",
+		Browser: anansi.BrowserChrome,
+		OS:      "",
+		UA:      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/146.0.0.0 Mobile/15E148 Safari/604.1",
+	}
+	if isChromiumProfile(customCriOS) {
+		t.Fatal("expected isChromiumProfile to return false for CriOS/ UA even when OS is omitted")
+	}
+
+	// 2. Locale without explicit UA resolves native UA once via Browser.getVersion
+	// and propagates AcceptLanguage natively via Emulation.setUserAgentOverride.
+	const nativeUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.7680.153 Safari/537.36"
+	var (
+		mu             sync.Mutex
+		getVersionHits int
+		uaOverrides    []proto.EmulationSetUserAgentOverride
+	)
+	drv, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+		func(req mockCDPRequest, _ func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			switch req.Method {
+			case "Browser.getVersion":
+				mu.Lock()
+				getVersionHits++
+				mu.Unlock()
+				return true, proto.BrowserGetVersionResult{
+					Product:   "Chrome/146.0.7680.153",
+					UserAgent: nativeUA,
+				}, nil
+			case "Emulation.setUserAgentOverride":
+				var p proto.EmulationSetUserAgentOverride
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				uaOverrides = append(uaOverrides, p)
+				mu.Unlock()
+				return true, map[string]any{}, nil
+			}
+			return false, nil, nil
+		},
+	))
+	dl := NewRenderDownloader(
+		withBrowserFactory(&staticDriverFactory{driver: drv}),
+		WithStealth(true),
+		WithLocale("fr-FR"),
+	)
+	defer dl.Close()
+
+	for i := 0; i < 2; i++ {
+		if _, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: anansi.NewRequest("https://example.com/"),
+		}); err != nil {
+			t.Fatalf("Download #%d failed: %v", i+1, err)
+		}
+	}
+
+	mu.Lock()
+	if getVersionHits != 1 {
+		mu.Unlock()
+		t.Fatalf("Browser.getVersion hits = %d, want 1 (cached on rodBrowserDriver)", getVersionHits)
+	}
+	if len(uaOverrides) != 2 {
+		mu.Unlock()
+		t.Fatalf("Emulation.setUserAgentOverride calls = %d, want 2", len(uaOverrides))
+	}
+	for i, ov := range uaOverrides {
+		if ov.UserAgent != nativeUA {
+			mu.Unlock()
+			t.Fatalf("override[%d].UserAgent = %q, want %q", i, ov.UserAgent, nativeUA)
+		}
+		if ov.AcceptLanguage != "fr-FR,fr" {
+			mu.Unlock()
+			t.Fatalf("override[%d].AcceptLanguage = %q, want fr-FR,fr", i, ov.AcceptLanguage)
+		}
+	}
+	mu.Unlock()
+
+	// 3. Browser.getVersion returning -32601 degrades safely without failing Download.
+	drvNoVer, srvNoVer := newMockCDPDriver(t, false, defaultMockCDPHandler(
+		func(req mockCDPRequest, _ func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			if req.Method == "Browser.getVersion" {
+				return true, nil, &cdp.Error{Code: -32601, Message: "'Browser.getVersion' wasn't found"}
+			}
+			return false, nil, nil
+		},
+	))
+	dlNoVer := NewRenderDownloader(
+		withBrowserFactory(&staticDriverFactory{driver: drvNoVer}),
+		WithLocale("de-DE"),
+	)
+	defer dlNoVer.Close()
+	if _, err := dlNoVer.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest("https://example.com/"),
+	}); err != nil {
+		t.Fatalf("Download when Browser.getVersion returns -32601 failed: %v", err)
+	}
+	for _, c := range srvNoVer.recordedCalls() {
+		if c.Method == "Emulation.setUserAgentOverride" {
+			t.Fatalf("unexpected Emulation.setUserAgentOverride when native UA could not be resolved: %s", string(c.Params))
+		}
+	}
+}
+
+func TestPR14_StrictUnsupportedDetectionAndIsolatedWorldSafety(t *testing.T) {
+	// 1. -32602 "Unsupported locale" and generic "wasn't found" MUST NOT be treated
+	// as unsupported CDP methods; -32601 MUST be.
+	cases := []struct {
+		err  *cdp.Error
+		want bool
+	}{
+		{err: &cdp.Error{Code: -32601, Message: "'Page.createIsolatedWorld' wasn't found"}, want: true},
+		{err: &cdp.Error{Code: -32602, Message: "Unsupported locale"}, want: false},
+		{err: &cdp.Error{Code: -32602, Message: "Method not found"}, want: false},
+		{err: &cdp.Error{Code: -32000, Message: "Context wasn't found"}, want: false},
+		{err: &cdp.Error{Code: -32000, Message: "Unsupported parameter"}, want: false},
+		{err: &cdp.Error{Code: -32000, Message: "Method not found"}, want: true},
+		{err: &cdp.Error{Code: -32000, Message: "Unknown command: Foo.bar"}, want: true},
+		{err: &cdp.Error{Code: -32000, Message: "Not implemented"}, want: true},
+	}
+	for _, tc := range cases {
+		if got := isUnsupportedCDPError(tc.err); got != tc.want {
+			t.Fatalf("isUnsupportedCDPError(%+v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+
+	// 2. Non--32601 error from Page.createIsolatedWorld MUST NOT silently fall back
+	// to ContextID: 0 (main world).
+	var sawMainWorldEval bool
+	drvErr, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+		func(req mockCDPRequest, _ func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			switch req.Method {
+			case "Page.createIsolatedWorld":
+				return true, nil, &cdp.Error{Code: -32000, Message: "Internal world creation failure"}
+			case "Runtime.evaluate":
+				var p proto.RuntimeEvaluate
+				_ = json.Unmarshal(req.Params, &p)
+				if p.ContextID == 0 {
+					sawMainWorldEval = true
+				}
+				return true, map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{
+					"tooLarge": false, "html": "<html>leaked</html>",
+				}}}, nil
+			}
+			return false, nil, nil
+		},
+	))
+	dlErr := NewRenderDownloader(withBrowserFactory(&staticDriverFactory{driver: drvErr}))
+	defer dlErr.Close()
+	if _, err := dlErr.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest("https://example.com/"),
+	}); err == nil {
+		t.Fatal("expected Download to return error when Page.createIsolatedWorld fails with non--32601 error")
+	}
+	if sawMainWorldEval {
+		t.Fatal("Runtime.evaluate leaked to main world (ContextID: 0) after non--32601 createIsolatedWorld error")
+	}
+
+	// 3. Frame-not-found refreshes main FrameID via Page.getFrameTree and recreates
+	// the isolated world cleanly (without leaking to main world).
+	var (
+		mu             sync.Mutex
+		frameTreeHits  int
+		createWorldIDs []proto.PageFrameID
+		evalCtxIDs     []proto.RuntimeExecutionContextID
+	)
+	drvFrame, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+		func(req mockCDPRequest, _ func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			switch req.Method {
+			case "Page.createIsolatedWorld":
+				var p proto.PageCreateIsolatedWorld
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				createWorldIDs = append(createWorldIDs, p.FrameID)
+				mu.Unlock()
+				if p.FrameID == "target-1" {
+					return true, nil, &cdp.Error{Code: -32000, Message: "Frame with the given id was not found"}
+				}
+				return true, proto.PageCreateIsolatedWorldResult{ExecutionContextID: 77}, nil
+			case "Page.getFrameTree":
+				mu.Lock()
+				frameTreeHits++
+				mu.Unlock()
+				return true, proto.PageGetFrameTreeResult{
+					FrameTree: &proto.PageFrameTree{
+						Frame: &proto.PageFrame{ID: "frame-swapped"},
+					},
+				}, nil
+			case "Runtime.evaluate":
+				var p proto.RuntimeEvaluate
+				_ = json.Unmarshal(req.Params, &p)
+				mu.Lock()
+				evalCtxIDs = append(evalCtxIDs, p.ContextID)
+				mu.Unlock()
+				return true, map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{
+					"tooLarge": false, "html": "<html><body>refreshed</body></html>",
+				}}}, nil
+			}
+			return false, nil, nil
+		},
+	))
+	dlFrame := NewRenderDownloader(withBrowserFactory(&staticDriverFactory{driver: drvFrame}))
+	defer dlFrame.Close()
+	resp, err := dlFrame.Download(context.Background(), &anansi.Attempt{
+		Request: anansi.NewRequest("https://example.com/"),
+	})
+	if err != nil {
+		t.Fatalf("Download after frame-not-found refresh failed: %v", err)
+	}
+	if resp.Text() != "<html><body>refreshed</body></html>" {
+		t.Fatalf("HTML = %q", resp.Text())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if frameTreeHits != 1 {
+		t.Fatalf("Page.getFrameTree hits = %d, want 1", frameTreeHits)
+	}
+	if len(createWorldIDs) != 2 || createWorldIDs[0] != "target-1" || createWorldIDs[1] != "frame-swapped" {
+		t.Fatalf("Page.createIsolatedWorld frameIDs = %v, want [target-1 frame-swapped]", createWorldIDs)
+	}
+	if len(evalCtxIDs) != 1 || evalCtxIDs[0] != 77 {
+		t.Fatalf("Runtime.evaluate contextIDs = %v, want [77]", evalCtxIDs)
+	}
+
+	// 4. Page.frameNavigated updates top-level FrameID even when e.Frame.ID != curFrame,
+	// and WaitSelector keeps polling across multi-hop frame swaps without leaking to main world.
+	var (
+		hopMu         sync.Mutex
+		hopCreateHits int
+		hopMainLeaks  int
+		hopEvalCtxs   []proto.RuntimeExecutionContextID
+	)
+	drvHop, _ := newMockCDPDriver(t, false, defaultMockCDPHandler(
+		func(req mockCDPRequest, emit func(mockCDPEvent)) (bool, any, *cdp.Error) {
+			switch req.Method {
+			case "Page.navigate":
+				var p proto.PageNavigate
+				_ = json.Unmarshal(req.Params, &p)
+				emit(mockCDPEvent{
+					SessionID: req.SessionID,
+					Method:    "Page.frameNavigated",
+					Params: proto.PageFrameNavigated{
+						Frame: &proto.PageFrame{
+							ID:       "frame-hop-1",
+							LoaderID: "loader-hop-1",
+							URL:      p.URL,
+						},
+					},
+				})
+				emit(mockCDPEvent{
+					SessionID: req.SessionID,
+					Method:    "Network.responseReceived",
+					Params: proto.NetworkResponseReceived{
+						RequestID: "req-hop-1",
+						LoaderID:  "loader-hop-1",
+						FrameID:   "frame-hop-1",
+						Type:      proto.NetworkResourceTypeDocument,
+						Response:  &proto.NetworkResponse{URL: p.URL, Status: http.StatusOK},
+					},
+				})
+				emit(mockCDPEvent{
+					SessionID: req.SessionID,
+					Method:    "Page.lifecycleEvent",
+					Params: proto.PageLifecycleEvent{
+						FrameID:  "frame-hop-1",
+						LoaderID: "loader-hop-1",
+						Name:     proto.PageLifecycleEventNameLoad,
+					},
+				})
+				return true, proto.PageNavigateResult{FrameID: "frame-hop-1", LoaderID: "loader-hop-1"}, nil
+			case "Page.createIsolatedWorld":
+				var p proto.PageCreateIsolatedWorld
+				_ = json.Unmarshal(req.Params, &p)
+				hopMu.Lock()
+				hopCreateHits++
+				hit := hopCreateHits
+				hopMu.Unlock()
+				// First two calls (initial + first getFrameTree retry on poll 1) fail with frame-not-found.
+				if hit <= 2 {
+					return true, nil, &cdp.Error{Code: -32000, Message: "Frame with the given id was not found"}
+				}
+				return true, proto.PageCreateIsolatedWorldResult{ExecutionContextID: 99}, nil
+			case "Page.getFrameTree":
+				return true, proto.PageGetFrameTreeResult{
+					FrameTree: &proto.PageFrameTree{
+						Frame: &proto.PageFrame{ID: "frame-hop-2"},
+					},
+				}, nil
+			case "Runtime.evaluate":
+				var p proto.RuntimeEvaluate
+				_ = json.Unmarshal(req.Params, &p)
+				hopMu.Lock()
+				if p.ContextID == 0 {
+					hopMainLeaks++
+				}
+				hopEvalCtxs = append(hopEvalCtxs, p.ContextID)
+				hopMu.Unlock()
+				if strings.Contains(p.Expression, "!== null") {
+					return true, map[string]any{"result": map[string]any{"type": "boolean", "value": true}}, nil
+				}
+				return true, map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{
+					"tooLarge": false, "html": "<html><body>hop-ok</body></html>",
+				}}}, nil
+			}
+			return false, nil, nil
+		},
+	))
+	dlHop := NewRenderDownloader(withBrowserFactory(&staticDriverFactory{driver: drvHop}))
+	defer dlHop.Close()
+	reqHop := anansi.NewRequest("https://example.com/redirect")
+	_ = reqHop.SetMeta(RenderSpecMetaKey, RenderSpec{
+		WaitSelector:        "#settled",
+		WaitSelectorTimeout: time.Second,
+	})
+	respHop, err := dlHop.Download(context.Background(), &anansi.Attempt{Request: reqHop})
+	if err != nil {
+		t.Fatalf("Download across multi-hop frame swap failed: %v", err)
+	}
+	if respHop.Text() != "<html><body>hop-ok</body></html>" {
+		t.Fatalf("hop HTML = %q", respHop.Text())
+	}
+	hopMu.Lock()
+	defer hopMu.Unlock()
+	if hopMainLeaks != 0 {
+		t.Fatalf("WaitSelector leaked %d evaluations to main world during multi-hop redirect", hopMainLeaks)
+	}
+	if len(hopEvalCtxs) != 2 || hopEvalCtxs[0] != 99 || hopEvalCtxs[1] != 99 {
+		t.Fatalf("hopEvalCtxs = %v, want [99 99]", hopEvalCtxs)
 	}
 }

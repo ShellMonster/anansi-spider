@@ -241,6 +241,34 @@ func (d *rodBrowserDriver) Close(ctx context.Context) error {
 	return d.closeErr
 }
 
+func (d *rodBrowserDriver) resolveNativeUserAgent(ctx context.Context) (string, error) {
+	d.nativeUAMu.Lock()
+	if d.nativeUAResolved {
+		ua := d.nativeUA
+		d.nativeUAMu.Unlock()
+		return ua, nil
+	}
+	d.nativeUAMu.Unlock()
+
+	var ver proto.BrowserGetVersionResult
+	if err := callCDP(ctx, d.cdpClient, "", proto.BrowserGetVersion{}, &ver); err != nil {
+		if isUnsupportedCDPError(err) {
+			d.nativeUAMu.Lock()
+			d.nativeUA = ""
+			d.nativeUAResolved = true
+			d.nativeUAMu.Unlock()
+			return "", nil
+		}
+		return "", err
+	}
+	ua := strings.TrimSpace(ver.UserAgent)
+	d.nativeUAMu.Lock()
+	d.nativeUA = ua
+	d.nativeUAResolved = true
+	d.nativeUAMu.Unlock()
+	return ua, nil
+}
+
 func (d *rodBrowserDriver) configurePageSession(
 	ctx context.Context,
 	sessionID proto.TargetSessionID,
@@ -281,8 +309,18 @@ func (d *rodBrowserDriver) configurePageSession(
 	}
 
 	uaOverride := opts.UserAgentOverride
-	if uaOverride == nil && strings.TrimSpace(opts.UserAgent) != "" {
-		uaOverride = buildUserAgentOverride(opts.UserAgent, opts.AcceptLanguage, opts.Locale, nil)
+	if uaOverride == nil {
+		ua := strings.TrimSpace(opts.UserAgent)
+		if ua == "" && (strings.TrimSpace(opts.AcceptLanguage) != "" || strings.TrimSpace(opts.Locale) != "") {
+			nativeUA, err := d.resolveNativeUserAgent(ctx)
+			if err != nil {
+				return fmt.Errorf("rod: resolve native user-agent: %w", err)
+			}
+			ua = nativeUA
+		}
+		if ua != "" {
+			uaOverride = buildUserAgentOverride(ua, opts.AcceptLanguage, opts.Locale, nil)
+		}
 	}
 	if uaOverride != nil {
 		if err := callCDP(ctx, d.cdpClient, sessionID, *uaOverride, nil); err != nil {

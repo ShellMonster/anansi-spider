@@ -170,8 +170,8 @@ func (s *rodPageSession) Navigate(ctx context.Context, targetURL string, waitUnt
 				if !msg.Load(&e) || e.Frame == nil || e.Frame.ParentID != "" {
 					continue
 				}
-				if curFrame := s.currentFrameID(); e.Frame.ID != "" && curFrame != "" && e.Frame.ID != curFrame {
-					continue
+				if e.Frame.ID != "" {
+					s.setFrameID(e.Frame.ID)
 				}
 				if e.Frame.URL == "about:blank" || e.Frame.LoaderID == "" {
 					continue

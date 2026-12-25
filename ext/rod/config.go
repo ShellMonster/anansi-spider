@@ -165,8 +165,8 @@ type Config struct {
 
 	// Locale overrides the browser locale (e.g. "en-US", "fr-FR"). When set,
 	// local Chromium launches with --lang=<locale>, each incognito session
-	// applies Emulation.setLocaleOverride, and stealth injection aligns
-	// navigator.languages and navigator.language accordingly.
+	// applies Emulation.setLocaleOverride, and Emulation.setUserAgentOverride
+	// propagates AcceptLanguage natively in C++ across Window and Workers.
 	Locale string
 
 	// Timezone overrides the browser timezone via Emulation.setTimezoneOverride

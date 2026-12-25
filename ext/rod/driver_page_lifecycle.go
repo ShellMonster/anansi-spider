@@ -159,54 +159,109 @@ func (s *rodPageSession) invalidateIsolatedWorld(staleID proto.RuntimeExecutionC
 	s.isolatedMu.Unlock()
 }
 
+func (s *rodPageSession) refreshMainFrameID(ctx context.Context) (proto.PageFrameID, error) {
+	if s.cdpClient == nil {
+		return "", errors.New("rod: cdp client is nil")
+	}
+	var tree proto.PageGetFrameTreeResult
+	if err := callCDP(ctx, s.cdpClient, s.sessionID, proto.PageGetFrameTree{}, &tree); err != nil {
+		return "", err
+	}
+	if tree.FrameTree == nil || tree.FrameTree.Frame == nil || tree.FrameTree.Frame.ID == "" {
+		return "", errors.New("rod: empty main frame in Page.getFrameTree")
+	}
+	frameID := tree.FrameTree.Frame.ID
+	s.setFrameID(frameID)
+	return frameID, nil
+}
+
 // isolatedContextID lazily creates and caches an isolated execution context on
 // the main frame so internal DOM extraction and selector polling are invisible
 // to page-world monkey-patches (e.g. document.querySelector or
-// Error.prepareStackTrace hooks). Falls back gracefully to the main world (0)
-// when a minimal CDP backend does not support Page.createIsolatedWorld or
-// returns an error.
-func (s *rodPageSession) isolatedContextID(ctx context.Context) proto.RuntimeExecutionContextID {
+// Error.prepareStackTrace hooks). Falls back to the main world (0, nil) ONLY
+// when the CDP backend reports Page.createIsolatedWorld as unsupported
+// (-32601). On frame-not-found (e.g. top-level frame swap), refreshes the main
+// FrameID via Page.getFrameTree and retries once before returning the error.
+func (s *rodPageSession) isolatedContextID(ctx context.Context) (proto.RuntimeExecutionContextID, error) {
 	s.isolatedMu.Lock()
 	if s.isolatedUnsupported {
 		s.isolatedMu.Unlock()
-		return 0
+		return 0, nil
 	}
 	if s.isolatedCtxID != 0 {
 		id := s.isolatedCtxID
 		s.isolatedMu.Unlock()
-		return id
+		return id, nil
 	}
 	frameID := s.frameID
 	s.isolatedMu.Unlock()
 
-	if frameID == "" || s.cdpClient == nil {
-		return 0
+	if s.cdpClient == nil {
+		return 0, errors.New("rod: cdp client is nil")
 	}
-	var res proto.PageCreateIsolatedWorldResult
-	err := callCDP(ctx, s.cdpClient, s.sessionID, proto.PageCreateIsolatedWorld{
-		FrameID:   frameID,
-		WorldName: isolatedWorldName,
-	}, &res)
+	if frameID == "" {
+		refreshed, err := s.refreshMainFrameID(ctx)
+		if err != nil {
+			if isUnsupportedCDPError(err) {
+				s.isolatedMu.Lock()
+				s.isolatedUnsupported = true
+				s.isolatedMu.Unlock()
+				return 0, nil
+			}
+			return 0, err
+		}
+		frameID = refreshed
+	}
+
+	createWorld := func(fid proto.PageFrameID) (proto.RuntimeExecutionContextID, error) {
+		var res proto.PageCreateIsolatedWorldResult
+		if err := callCDP(ctx, s.cdpClient, s.sessionID, proto.PageCreateIsolatedWorld{
+			FrameID:   fid,
+			WorldName: isolatedWorldName,
+		}, &res); err != nil {
+			return 0, err
+		}
+		if res.ExecutionContextID == 0 {
+			return 0, errors.New("rod: Page.createIsolatedWorld returned empty executionContextId")
+		}
+		return res.ExecutionContextID, nil
+	}
+
+	ctxID, err := createWorld(frameID)
 	if err != nil {
 		if isUnsupportedCDPError(err) {
 			s.isolatedMu.Lock()
 			s.isolatedUnsupported = true
 			s.isolatedMu.Unlock()
 			slog.Debug("rod: Page.createIsolatedWorld unsupported; falling back to main world", "err", err)
-		} else if ctx.Err() == nil && !isCrashedCDPError(err) {
-			slog.Debug("rod: Page.createIsolatedWorld failed; falling back to main world", "err", err)
+			return 0, nil
 		}
-		return 0
+		if !isFrameNotFoundError(err) {
+			return 0, err
+		}
+		refreshed, treeErr := s.refreshMainFrameID(ctx)
+		if treeErr != nil {
+			return 0, fmt.Errorf("refresh main frame: %w", treeErr)
+		}
+		frameID = refreshed
+		ctxID, err = createWorld(frameID)
+		if err != nil {
+			if isUnsupportedCDPError(err) {
+				s.isolatedMu.Lock()
+				s.isolatedUnsupported = true
+				s.isolatedMu.Unlock()
+				return 0, nil
+			}
+			return 0, err
+		}
 	}
-	if res.ExecutionContextID == 0 {
-		return 0
-	}
+
 	s.isolatedMu.Lock()
 	if s.frameID == frameID && !s.isolatedUnsupported {
-		s.isolatedCtxID = res.ExecutionContextID
+		s.isolatedCtxID = ctxID
 	}
 	s.isolatedMu.Unlock()
-	return res.ExecutionContextID
+	return ctxID, nil
 }
 
 // evalJSInWorld evaluates expr via Runtime.evaluate in either the lazily
@@ -219,13 +274,25 @@ func (s *rodPageSession) evalJSInWorld(
 	awaitPromise bool,
 	isolated bool,
 ) (proto.RuntimeEvaluateResult, error) {
-	var ctxID proto.RuntimeExecutionContextID
+	var (
+		ctxID proto.RuntimeExecutionContextID
+		err   error
+	)
 	if isolated {
-		ctxID = s.isolatedContextID(actCtx)
+		ctxID, err = s.isolatedContextID(actCtx)
+		if err != nil {
+			if fault := s.checkSessionFault(callerCtx, err); fault != nil {
+				return proto.RuntimeEvaluateResult{}, fault
+			}
+			if actCtx.Err() != nil {
+				return proto.RuntimeEvaluateResult{}, fmt.Errorf("rod: %s: %w", op, actCtx.Err())
+			}
+			return proto.RuntimeEvaluateResult{}, fmt.Errorf("rod: %s: create isolated world: %w", op, err)
+		}
 	}
 
 	var evalRes proto.RuntimeEvaluateResult
-	err := callCDP(actCtx, s.cdpClient, s.sessionID, proto.RuntimeEvaluate{
+	err = callCDP(actCtx, s.cdpClient, s.sessionID, proto.RuntimeEvaluate{
 		Expression:    expr,
 		ContextID:     ctxID,
 		AwaitPromise:  awaitPromise,
@@ -233,14 +300,16 @@ func (s *rodPageSession) evalJSInWorld(
 	}, &evalRes)
 	if err != nil && isolated && ctxID != 0 && isStaleExecutionContextError(err) {
 		s.invalidateIsolatedWorld(ctxID)
-		ctxID = s.isolatedContextID(actCtx)
-		evalRes = proto.RuntimeEvaluateResult{}
-		err = callCDP(actCtx, s.cdpClient, s.sessionID, proto.RuntimeEvaluate{
-			Expression:    expr,
-			ContextID:     ctxID,
-			AwaitPromise:  awaitPromise,
-			ReturnByValue: true,
-		}, &evalRes)
+		ctxID, err = s.isolatedContextID(actCtx)
+		if err == nil {
+			evalRes = proto.RuntimeEvaluateResult{}
+			err = callCDP(actCtx, s.cdpClient, s.sessionID, proto.RuntimeEvaluate{
+				Expression:    expr,
+				ContextID:     ctxID,
+				AwaitPromise:  awaitPromise,
+				ReturnByValue: true,
+			}, &evalRes)
+		}
 	}
 	if fault := s.checkSessionFault(callerCtx, err); fault != nil {
 		return proto.RuntimeEvaluateResult{}, fault
