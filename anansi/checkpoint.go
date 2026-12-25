@@ -30,6 +30,13 @@ type CheckpointFrontier interface {
 	ExportPending() ([]*Request, error)
 }
 
+// CheckpointCooldownFrontier is an optional extension interface implemented by
+// Frontiers (such as MemoryFrontier) that can export active bucket cooldown
+// deadlines for durable disk checkpointing.
+type CheckpointCooldownFrontier interface {
+	ExportBucketCooldowns(now time.Time) (map[string]time.Time, error)
+}
+
 // CheckpointFilter is an optional extension interface implemented by Filters
 // (such as MemorySetFilter and MemoryBloomFilter) that can export and restore
 // deduplication state across single-node restarts.
@@ -41,12 +48,13 @@ type CheckpointFilter interface {
 // CheckpointSnapshot captures single-node crawl state serialized inside a
 // versioned WireEnvelope (ADR-08).
 type CheckpointSnapshot struct {
-	Version     int        `json:"version"`
-	SpiderName  string     `json:"spider_name,omitempty"`
-	SavedAt     time.Time  `json:"saved_at"`
-	SeedDone    bool       `json:"seed_done,omitempty"`
-	Pending     []*Request `json:"pending,omitempty"`
-	FilterState []byte     `json:"filter_state,omitempty"`
+	Version         int                  `json:"version"`
+	SpiderName      string               `json:"spider_name,omitempty"`
+	SavedAt         time.Time            `json:"saved_at"`
+	SeedDone        bool                 `json:"seed_done,omitempty"`
+	Pending         []*Request           `json:"pending,omitempty"`
+	FilterState     []byte               `json:"filter_state,omitempty"`
+	BucketCooldowns map[string]time.Time `json:"bucket_cooldowns,omitempty"`
 }
 
 func (r *engineRun) restoreCheckpoint(ctx context.Context) (seedDone bool, err error) {
@@ -83,6 +91,18 @@ func (r *engineRun) restoreCheckpoint(ctx context.Context) (seedDone bool, err e
 		}
 	}
 
+	if len(snap.BucketCooldowns) > 0 {
+		now := time.Now()
+		for bucket, until := range snap.BucketCooldowns {
+			if bucket == "" || !until.After(now) {
+				continue
+			}
+			if err := r.cfg.frontier.CooldownBucket(ctx, bucket, until); err != nil {
+				return false, fmt.Errorf("anansi: restore bucket cooldown %q: %w", bucket, err)
+			}
+		}
+	}
+
 	if snap.SeedDone {
 		r.seedCompleted.Store(true)
 	}
@@ -94,6 +114,8 @@ func (r *engineRun) saveCheckpoint() error {
 		return nil
 	}
 
+	now := time.Now().UTC()
+
 	// Capture Frontier pending requests BEFORE Filter state so a lease that
 	// transitions InFlight -> Ack -> Filter.AddBatch concurrently during a
 	// periodic save can appear in both (deduplicated on restore) and never
@@ -104,6 +126,18 @@ func (r *engineRun) saveCheckpoint() error {
 		pending, err = cf.ExportPending()
 		if err != nil {
 			return fmt.Errorf("anansi: export frontier checkpoint: %w", err)
+		}
+	}
+
+	var cooldowns map[string]time.Time
+	if ccf, ok := r.cfg.frontier.(CheckpointCooldownFrontier); ok {
+		var err error
+		cooldowns, err = ccf.ExportBucketCooldowns(now)
+		if err != nil {
+			return fmt.Errorf("anansi: export frontier bucket cooldowns: %w", err)
+		}
+		if len(cooldowns) == 0 {
+			cooldowns = nil
 		}
 	}
 
@@ -119,12 +153,13 @@ func (r *engineRun) saveCheckpoint() error {
 	}
 
 	snap := CheckpointSnapshot{
-		Version:     CheckpointFormatVersion,
-		SpiderName:  r.spider.Name(),
-		SavedAt:     time.Now().UTC(),
-		SeedDone:    r.seedCompleted.Load(),
-		Pending:     pending,
-		FilterState: filterState,
+		Version:         CheckpointFormatVersion,
+		SpiderName:      r.spider.Name(),
+		SavedAt:         now,
+		SeedDone:        r.seedCompleted.Load(),
+		Pending:         pending,
+		FilterState:     filterState,
+		BucketCooldowns: cooldowns,
 	}
 	return SaveCheckpoint(r.cfg.checkpointDir, snap)
 }

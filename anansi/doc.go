@@ -22,7 +22,8 @@
 // and resumable single-node execution are supported via [Engine.Pause],
 // [Engine.Resume], [Engine.Paused], and atomic disk checkpoints
 // ([WithCheckpointDir], [WithCheckpointInterval], [CheckpointSnapshot],
-// [SaveCheckpoint], [LoadCheckpoint], [CheckpointFrontier], [CheckpointFilter]).
+// [SaveCheckpoint], [LoadCheckpoint], [CheckpointFrontier],
+// [CheckpointCooldownFrontier], [CheckpointFilter]).
 // Inside handlers, [Scope] emits child requests ([Scope.EmitRequest]), columnar
 // items ([Scope.EmitItem], [Scope.EmitUpdateItem]), sub-fetches ([Scope.Fetch]),
 // and post-commit callbacks.
@@ -43,13 +44,13 @@
 //   - Request, Depth & Crawl Budget: [Request], [NewRequest], [RequestOption], [MetaKey], [NewMetaKey], [BodyMode], [DepthMetaKey], [RequestDepth], [WithMaxDepth], [WithDepthPriority], [CrawlBudget], [WithCrawlBudget]
 //   - Crawler Utility Helpers: [ParseCookieHeader], [ParseCURL], [StripTrackingParams], [CleanText], [ParseWebTime], [WebTimeOption], [WithWebTimeNow], [WithWebTimeLocation], [RetryDo]
 //   - Response, Sitemap & Feed Helpers: [Response], [ParseSitemap], [SitemapEntry], [SitemapOption], [SitemapRequests], [ParseFeed], [FeedEntry], [FeedOption], [ExtractLinks], [ExtractAttrValues], [ResolveURL], [RegexFindFirst], [RegexFindAll], [RegexFindSubmatch], [ParseRetryAfter], [ResolveRetryAfter], [HasNoResponseBody]
-//   - Error Classification, Soft-Blocks & Backoff: [Retry], [RetryError], [WithRetryAfter], [SoftBlock], [SoftBlockError], [IsSoftBlock], [SoftBlockOption], [Fatal], [FatalError], [ErrDrop], [IsRetryable], [IsFatal], [IsDrop], [IsNonFallbackError], [RetryAfter], [ExponentialBackoff], [SleepContext]
+//   - Error Classification, Soft-Blocks & Backoff: [Retry], [RetryError], [WithRetryAfter], [SoftBlock], [SoftBlockError], [IsSoftBlock], [SoftBlockOption], [WithSoftBlockDefer], [Fatal], [FatalError], [ErrDrop], [IsRetryable], [IsFatal], [IsDrop], [IsNonFallbackError], [RetryAfter], [ExponentialBackoff], [SleepContext]
 //   - Closed-Component Sentinels: [ErrEngineClosed], [ErrDownloaderClosed], [ErrClientClosed], [ErrDeadLetterSinkClosed], [ErrFrontierClosed], [ErrFilterClosed], [ErrRateLimiterClosed], [ErrProxyPoolClosed], [ErrAccountPoolClosed], [ErrPipelineClosed], [ErrFreshnessStoreClosed], [ErrBlobStoreClosed]
 //
 // # Downloaders, Middlewares, Browser Identity & SSRF Defense
 //
 //   - Downloaders: [Downloader], [Attempt], [HTTPDownloader] ([NewHTTPDownloader]), [FallbackDownloader] ([NewFallbackDownloader], [DefaultShouldFallback])
-//   - Middlewares: [Middleware], [Chain], [IdentityMiddleware], [RandomUAMiddleware], [ResponseClassifierMiddleware], [ConditionalFetchMiddleware], [AllowedHostsMiddleware], [BreakerMiddleware], [MemoryResponseCacheMiddleware], [BeforeRequest], [DefaultHeadersMiddleware], [SetHeadersMiddleware], [HeaderFuncMiddleware]
+//   - Middlewares: [Middleware], [Chain], [IdentityMiddleware], [RandomUAMiddleware], [ResponseClassifierMiddleware], [AntiBotClassifierMiddleware], [NewAntiBotClassifier], [AntiBotOption], [ConditionalFetchMiddleware], [AllowedHostsMiddleware], [BreakerMiddleware], [MemoryResponseCacheMiddleware], [BeforeRequest], [DefaultHeadersMiddleware], [SetHeadersMiddleware], [HeaderFuncMiddleware]
 //   - Browser Identity: [BrowserProfile], [BuiltinProfiles], [ChromiumSecCHUA], [ProfilePicker] ([NewProfilePicker]), [AcceptCHCache], [BrowserCategory], [RequestMode] ([ModeDocument], [ModeFetch], [ModeTransportOnly]), [CanonicalOrigin], [IsNavOnlyHeader], [IsFetchOverrideHeader]
 //   - Security & Protocol Primitives: [SafeDialer] ([NewSafeDialer], [ResolveSafeDialer], [WithHappyEyeballsDelay], [ErrBlockedAddress], [IsBlockedIP]), [ValidateHTTPURL], [CanonicalHost], [DefaultBucketKeyFromURL], [ExtractTargetIPHost], [OverrideDialAddr], [CheckAllowedHost], [ErrHostNotAllowed], [CheckResponseContentType], [CheckContentType], [NormalizeContentTypePrefixes], [ErrDisallowedContentType], [DisallowedContentTypeError], [SameOrigin], [IsSensitiveAuthHeader], [AccountHeaderKeys], [StripSensitiveRedirectHeaders], [RedactURL], [DeriveProxyID], [RedactProxyID], [SanitizeURLError], [IsCacheableRequest], [IsCacheableResponse], [ResponseCacheKey]
 //   - Discovery & Governance (Opt-In RFC 9309 Robots Guard — OFF by default): [RobotsGuard] ([NewRobotsGuard], [WithRobotsGuard]), [RobotsPolicy], [ParseRobotsTxt], [RobotsStore], [MemoryRobotsStore] ([NewMemoryRobotsStore]), [RobotsCacheEntry], [ErrRobotsDisallowed]

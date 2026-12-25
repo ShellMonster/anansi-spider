@@ -114,6 +114,52 @@ func (r *engineRun) deferLease(ctx context.Context, lease Lease, delay time.Dura
 	r.recordCounterMetric(MetricDefersTotal, 1)
 }
 
+func (r *engineRun) resolveSoftBlockDefer(ctx context.Context, err error, retryAfter time.Duration) (*SoftBlockError, time.Duration, bool) {
+	sb, ok := IsSoftBlock(err)
+	if !ok || !sb.Defer {
+		return nil, retryAfter, false
+	}
+	if !IsRetryable(err) || IsDrop(err) || IsFatal(err) || errors.Is(err, ErrLeaseLost) || r.isShutdownInterrupted(ctx, err) {
+		return nil, retryAfter, false
+	}
+	delay := max(sb.Cooldown, retryAfter)
+	if delay <= 0 {
+		delay = r.effectiveThrottleCooldown()
+	}
+	return sb, delay, true
+}
+
+func (r *engineRun) deferSoftBlock(
+	ctx context.Context,
+	lease Lease,
+	plan EgressPlan,
+	bucketKey string,
+	resp *Response,
+	sb *SoftBlockError,
+	origErr error,
+	delay time.Duration,
+) {
+	if r.cfg.maxThrottleDefers > 0 && r.incThrottleDefer(lease.ID) > r.cfg.maxThrottleDefers {
+		r.deadLetterLease(ctx, lease, resp, fmt.Errorf("anansi: soft block deferrals exhausted (%d): %w", r.cfg.maxThrottleDefers, origErr))
+		return
+	}
+	if delay <= 0 {
+		delay = max(sb.Cooldown, r.effectiveThrottleCooldown())
+	}
+	reason := "soft block"
+	if sb.Reason != "" {
+		reason = "soft block: " + sb.Reason
+	}
+	if plan.Proxy != nil {
+		r.deferLease(ctx, lease, 0, reason)
+		return
+	}
+	if delay > 0 && bucketKey != "" {
+		_ = r.cfg.frontier.CooldownBucket(ctx, bucketKey, time.Now().Add(delay))
+	}
+	r.deferLease(ctx, lease, delay, reason)
+}
+
 func (r *engineRun) handleTerminalOrRetry(ctx context.Context, lease Lease, resp *Response, err error) {
 	if err == nil {
 		r.ackLease(ctx, lease)

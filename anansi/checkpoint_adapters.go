@@ -16,9 +16,10 @@ import (
 )
 
 var (
-	_ CheckpointFrontier = (*MemoryFrontier)(nil)
-	_ CheckpointFilter   = (*MemorySetFilter)(nil)
-	_ CheckpointFilter   = (*MemoryBloomFilter)(nil)
+	_ CheckpointFrontier         = (*MemoryFrontier)(nil)
+	_ CheckpointCooldownFrontier = (*MemoryFrontier)(nil)
+	_ CheckpointFilter           = (*MemorySetFilter)(nil)
+	_ CheckpointFilter           = (*MemoryBloomFilter)(nil)
 )
 
 // ExportPending implements CheckpointFrontier, returning priority-ordered

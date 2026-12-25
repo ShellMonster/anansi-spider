@@ -243,12 +243,17 @@ func (r *engineRun) processLease(fetchCtx, workCtx context.Context, lease Lease)
 			downloaded = true
 			r.markRequestBudgetDownloaded()
 		}
-		r.observeEgress(workCtx, plan, host, statusCode, elapsed, retryAfter, dlErr)
+		deferSB, obsRetryAfter, deferring := r.resolveSoftBlockDefer(workCtx, dlErr, retryAfter)
+		r.observeEgress(workCtx, plan, host, statusCode, elapsed, obsRetryAfter, dlErr)
 		if !isNonEgressPoisonError(dlErr) {
-			reportAccount(statusCode, retryAfter, dlErr)
+			reportAccount(statusCode, obsRetryAfter, dlErr)
 			recordSession(statusCode, dlErr)
 		}
 		releaseAccount()
+		if deferring {
+			r.deferSoftBlock(workCtx, lease, plan, bucketKey, hookResp, deferSB, dlErr, obsRetryAfter)
+			return
+		}
 		r.handleTerminalOrRetry(workCtx, lease, hookResp, dlErr)
 		return
 	}
@@ -301,18 +306,23 @@ func (r *engineRun) processLease(fetchCtx, workCtx context.Context, lease Lease)
 			if d, ok := RetryAfter(valErr); ok && d > valRetryAfter {
 				valRetryAfter = d
 			}
+			deferSB, obsRetryAfter, deferring := r.resolveSoftBlockDefer(workCtx, valErr, valRetryAfter)
 			if IsDrop(valErr) {
 				r.observeEgress(workCtx, plan, host, resp.StatusCode, elapsed, 0, nil)
 				reportAccount(resp.StatusCode, 0, nil)
 				recordSession(resp.StatusCode, valErr)
 			} else {
-				r.observeEgress(workCtx, plan, host, resp.StatusCode, elapsed, valRetryAfter, valErr)
+				r.observeEgress(workCtx, plan, host, resp.StatusCode, elapsed, obsRetryAfter, valErr)
 				if !isNonEgressPoisonError(valErr) {
-					reportAccount(resp.StatusCode, valRetryAfter, valErr)
+					reportAccount(resp.StatusCode, obsRetryAfter, valErr)
 					recordSession(resp.StatusCode, valErr)
 				}
 			}
 			releaseAccount()
+			if deferring {
+				r.deferSoftBlock(workCtx, lease, plan, bucketKey, resp, deferSB, valErr, obsRetryAfter)
+				return
+			}
 			r.handleTerminalOrRetry(workCtx, lease, resp, valErr)
 			return
 		}

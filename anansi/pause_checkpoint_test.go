@@ -730,3 +730,249 @@ func TestHealthMonitorPauseAwareAndHealthzAfterResumeSynctest(t *testing.T) {
 		})
 	})
 }
+
+func TestMemoryFrontierExportBucketCooldowns(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	f := anansi.NewMemoryFrontier(anansi.WithFrontierClock(func() time.Time { return now }))
+
+	ctx := context.Background()
+	activeUntil := now.Add(30 * time.Second)
+	exactUntil := now
+	pastUntil := now.Add(-5 * time.Second)
+
+	if err := f.CooldownBucket(ctx, "active.example.com", activeUntil); err != nil {
+		t.Fatalf("CooldownBucket active: %v", err)
+	}
+	if err := f.CooldownBucket(ctx, "exact.example.com", exactUntil); err != nil {
+		t.Fatalf("CooldownBucket exact: %v", err)
+	}
+	if err := f.CooldownBucket(ctx, "past.example.com", pastUntil); err != nil {
+		t.Fatalf("CooldownBucket past: %v", err)
+	}
+
+	// Zero now uses frontier clock.
+	got, err := f.ExportBucketCooldowns(time.Time{})
+	if err != nil {
+		t.Fatalf("ExportBucketCooldowns(zero): %v", err)
+	}
+	if len(got) != 1 || !got["active.example.com"].Equal(activeUntil) {
+		t.Fatalf("ExportBucketCooldowns(zero) = %v, want only active.example.com=%v", got, activeUntil)
+	}
+
+	// Returned map is a fresh copy (mutations do not affect frontier state).
+	got["active.example.com"] = now.Add(time.Hour)
+	got["injected.example.com"] = now.Add(time.Hour)
+	got2, err := f.ExportBucketCooldowns(now)
+	if err != nil {
+		t.Fatalf("ExportBucketCooldowns(now): %v", err)
+	}
+	if len(got2) != 1 || !got2["active.example.com"].Equal(activeUntil) {
+		t.Fatalf("frontier state mutated by caller map edit: %v", got2)
+	}
+
+	// Querying after activeUntil returns empty.
+	gotAfter, err := f.ExportBucketCooldowns(activeUntil)
+	if err != nil {
+		t.Fatalf("ExportBucketCooldowns(activeUntil): %v", err)
+	}
+	if len(gotAfter) != 0 {
+		t.Fatalf("expected empty cooldowns at deadline, got %v", gotAfter)
+	}
+
+	// Closed frontier returns ErrFrontierClosed.
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := f.ExportBucketCooldowns(now); !errors.Is(err, anansi.ErrFrontierClosed) {
+		t.Fatalf("ExportBucketCooldowns on closed frontier = %v, want ErrFrontierClosed", err)
+	}
+}
+
+func TestCheckpointBucketCooldownPersistenceSynctest(t *testing.T) {
+	t.Run("ActiveCooldownSurvivesRestartWhileSiblingProceeds", func(t *testing.T) {
+		cpDir := filepath.Join(t.TempDir(), "cp-cooldown")
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			startTime := time.Now()
+			cooldownDur := 5 * time.Second
+			cooldownDeadline := startTime.Add(cooldownDur)
+
+			f1 := anansi.NewMemoryFrontier()
+			defer f1.Close()
+
+			if err := f1.PushBatch(ctx, []*anansi.Request{
+				anansi.NewRequest("https://slow.example.com/1"),
+				anansi.NewRequest("https://fast.example.com/1"),
+			}); err != nil {
+				t.Fatalf("PushBatch: %v", err)
+			}
+			if err := f1.CooldownBucket(ctx, "slow.example.com", cooldownDeadline); err != nil {
+				t.Fatalf("CooldownBucket: %v", err)
+			}
+
+			// Run 1 starts paused, persists checkpoint on Stop without popping.
+			eng1 := anansi.NewEngine(
+				anansi.WithConcurrency(2),
+				anansi.WithFrontier(f1),
+				anansi.WithDownloader(stubDownloaderFunc(func(_ context.Context, att *anansi.Attempt) (*anansi.Response, error) {
+					return &anansi.Response{Request: att.Request, StatusCode: http.StatusOK}, nil
+				})),
+				anansi.WithCheckpointDir(cpDir),
+				anansi.WithPollInterval(5*time.Millisecond),
+			)
+			defer eng1.Close()
+			eng1.Pause()
+
+			emptySpider := &staticSpider{
+				name:    "cooldown-cp",
+				urls:    nil,
+				handler: func(context.Context, *anansi.Scope, *anansi.Response) error { return nil },
+			}
+			run1Done := make(chan error, 1)
+			go func() {
+				run1Done <- eng1.Run(ctx, emptySpider)
+			}()
+			time.Sleep(20 * time.Millisecond)
+			synctest.Wait()
+			eng1.Stop()
+			if err := <-run1Done; err != nil {
+				t.Fatalf("Run 1 failed: %v", err)
+			}
+
+			snap, err := anansi.LoadCheckpoint(cpDir)
+			if err != nil || snap == nil {
+				t.Fatalf("LoadCheckpoint: snap=%v err=%v", snap, err)
+			}
+			if len(snap.BucketCooldowns) != 1 || !snap.BucketCooldowns["slow.example.com"].Equal(cooldownDeadline) {
+				t.Fatalf("BucketCooldowns = %v, want slow.example.com=%v", snap.BucketCooldowns, cooldownDeadline)
+			}
+
+			// Run 2 restores into a fresh Engine + MemoryFrontier.
+			var mu sync.Mutex
+			downloadTimes := map[string]time.Time{}
+			dl2 := stubDownloaderFunc(func(_ context.Context, att *anansi.Attempt) (*anansi.Response, error) {
+				mu.Lock()
+				downloadTimes[att.Request.URL] = time.Now()
+				mu.Unlock()
+				return &anansi.Response{Request: att.Request, StatusCode: http.StatusOK, Body: []byte("ok")}, nil
+			})
+
+			eng2 := anansi.NewEngine(
+				anansi.WithConcurrency(2),
+				anansi.WithDownloader(dl2),
+				anansi.WithCheckpointDir(cpDir),
+				anansi.WithPollInterval(10*time.Millisecond),
+			)
+			defer eng2.Close()
+
+			if err := eng2.Run(ctx, emptySpider); err != nil {
+				t.Fatalf("Run 2 failed: %v", err)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			fastAt, okFast := downloadTimes["https://fast.example.com/1"]
+			slowAt, okSlow := downloadTimes["https://slow.example.com/1"]
+			if !okFast || !okSlow {
+				t.Fatalf("missing downloads: %v", downloadTimes)
+			}
+			if !fastAt.Before(cooldownDeadline) {
+				t.Fatalf("fast.example.com should proceed before slow cooldown deadline: fastAt=%v deadline=%v", fastAt, cooldownDeadline)
+			}
+			if slowAt.Before(cooldownDeadline) {
+				t.Fatalf("slow.example.com downloaded before restored cooldown deadline: slowAt=%v deadline=%v", slowAt, cooldownDeadline)
+			}
+		})
+	})
+
+	t.Run("ExpiredCooldownsIgnoredOnRestore", func(t *testing.T) {
+		cpDir := filepath.Join(t.TempDir(), "cp-expired-cd")
+
+		synctest.Test(t, func(t *testing.T) {
+			now := time.Now().UTC()
+			snap := anansi.CheckpointSnapshot{
+				Version:    anansi.CheckpointFormatVersion,
+				SpiderName: "expired-cd",
+				SavedAt:    now.Add(-time.Minute),
+				SeedDone:   true,
+				Pending:    []*anansi.Request{anansi.NewRequest("https://expired.example.com/1")},
+				BucketCooldowns: map[string]time.Time{
+					"expired.example.com": now.Add(-10 * time.Second),
+					"":                    now.Add(time.Hour),
+				},
+			}
+			if err := anansi.SaveCheckpoint(cpDir, snap); err != nil {
+				t.Fatalf("SaveCheckpoint: %v", err)
+			}
+
+			var downloadedAt time.Time
+			dl := stubDownloaderFunc(func(_ context.Context, att *anansi.Attempt) (*anansi.Response, error) {
+				downloadedAt = time.Now().UTC()
+				return &anansi.Response{Request: att.Request, StatusCode: http.StatusOK}, nil
+			})
+
+			eng := anansi.NewEngine(
+				anansi.WithConcurrency(1),
+				anansi.WithDownloader(dl),
+				anansi.WithCheckpointDir(cpDir),
+				anansi.WithPollInterval(5*time.Millisecond),
+			)
+			defer eng.Close()
+
+			spider := &staticSpider{
+				name:    "expired-cd",
+				urls:    nil,
+				handler: func(context.Context, *anansi.Scope, *anansi.Response) error { return nil },
+			}
+			if err := eng.Run(context.Background(), spider); err != nil {
+				t.Fatalf("Engine.Run failed: %v", err)
+			}
+			if downloadedAt.IsZero() || downloadedAt.Sub(now) > time.Second {
+				t.Fatalf("expected expired cooldown to be ignored immediately, downloaded delta=%v", downloadedAt.Sub(now))
+			}
+		})
+	})
+
+	t.Run("BackwardCompatibleV1SnapshotWithoutBucketCooldowns", func(t *testing.T) {
+		cpDir := t.TempDir()
+		legacyJSON := `{"v":1,"p":{"version":1,"spider_name":"legacy-v1","saved_at":"2026-12-25T00:00:00Z","seed_done":true,"pending":[{"id":"req-1","url":"https://legacy.example.com/page","method":"GET","filter_repeat":true}]}}`
+		if err := os.WriteFile(filepath.Join(cpDir, anansi.CheckpointFileName), []byte(legacyJSON), 0o600); err != nil {
+			t.Fatalf("write legacy checkpoint: %v", err)
+		}
+
+		snap, err := anansi.LoadCheckpoint(cpDir)
+		if err != nil || snap == nil {
+			t.Fatalf("LoadCheckpoint legacy v1: snap=%v err=%v", snap, err)
+		}
+		if len(snap.BucketCooldowns) != 0 || len(snap.Pending) != 1 || snap.Pending[0].URL != "https://legacy.example.com/page" {
+			t.Fatalf("unexpected legacy snapshot: %+v", snap)
+		}
+
+		var gotURL string
+		eng := anansi.NewEngine(
+			anansi.WithConcurrency(1),
+			anansi.WithDownloader(stubDownloaderFunc(func(_ context.Context, att *anansi.Attempt) (*anansi.Response, error) {
+				gotURL = att.Request.URL
+				return &anansi.Response{Request: att.Request, StatusCode: http.StatusOK}, nil
+			})),
+			anansi.WithCheckpointDir(cpDir),
+			anansi.WithPollInterval(5*time.Millisecond),
+		)
+		defer eng.Close()
+
+		spider := &staticSpider{
+			name:    "legacy-v1",
+			urls:    nil,
+			handler: func(context.Context, *anansi.Scope, *anansi.Response) error { return nil },
+		}
+		if err := eng.Run(context.Background(), spider); err != nil {
+			t.Fatalf("Engine.Run legacy restore failed: %v", err)
+		}
+		if gotURL != "https://legacy.example.com/page" {
+			t.Fatalf("restored URL = %q, want https://legacy.example.com/page", gotURL)
+		}
+	})
+}
