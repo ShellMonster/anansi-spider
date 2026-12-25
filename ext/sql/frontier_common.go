@@ -1,0 +1,224 @@
+package sql
+
+import (
+	"fmt"
+	"time"
+	"uuid"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+)
+
+const (
+	frontierStateReady    int16 = 0
+	frontierStateInFlight int16 = 1
+
+	defaultFrontierLeaseTTL = 30 * time.Second
+)
+
+// FrontierOption configures PostgresFrontier and MySQLFrontier.
+type FrontierOption func(*frontierConfig)
+
+type frontierConfig struct {
+	requestsTable   string
+	bucketsTable    string
+	policy          anansi.PolicyProvider
+	nowFn           func() time.Time
+	defaultLeaseTTL time.Duration
+}
+
+// WithFrontierTable overrides DefaultFrontierRequestsTable
+// ("anansi_frontier_requests"). Validated against SQL injection via QuoteTable.
+func WithFrontierTable(table string) FrontierOption {
+	return func(c *frontierConfig) {
+		c.requestsTable = table
+	}
+}
+
+// WithFrontierBucketsTable overrides DefaultFrontierBucketsTable
+// ("anansi_frontier_buckets"). Validated against SQL injection via QuoteTable.
+func WithFrontierBucketsTable(table string) FrontierOption {
+	return func(c *frontierConfig) {
+		c.bucketsTable = table
+	}
+}
+
+// WithFrontierPolicy sets an optional PolicyProvider used to resolve bucket
+// keys for requests whose Request.BucketKey is empty.
+func WithFrontierPolicy(policy anansi.PolicyProvider) FrontierOption {
+	return func(c *frontierConfig) {
+		c.policy = policy
+	}
+}
+
+// WithFrontierClock overrides the clock used for lease calculation, expiry
+// checks, and timestamps. Defaults to time.Now.
+func WithFrontierClock(fn func() time.Time) FrontierOption {
+	return func(c *frontierConfig) {
+		if fn != nil {
+			c.nowFn = fn
+		}
+	}
+}
+
+// WithFrontierDefaultLeaseTTL sets the fallback lease duration used when
+// PopParams.LeaseTTL or ExtendBatch ttl <= 0. Defaults to 30s.
+func WithFrontierDefaultLeaseTTL(ttl time.Duration) FrontierOption {
+	return func(c *frontierConfig) {
+		if ttl > 0 {
+			c.defaultLeaseTTL = ttl
+		}
+	}
+}
+
+type resolvedFrontierConfig struct {
+	spider          string
+	quotedRequests  string
+	quotedBuckets   string
+	policy          anansi.PolicyProvider
+	nowFn           func() time.Time
+	defaultLeaseTTL time.Duration
+}
+
+func resolveFrontierConfig(dialect Dialect, spider string, opts ...FrontierOption) (resolvedFrontierConfig, error) {
+	cfg := frontierConfig{
+		defaultLeaseTTL: defaultFrontierLeaseTTL,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	quotedReq, nowFn, err := resolveStoreTableAndClock(dialect, cfg.requestsTable, DefaultFrontierRequestsTable, cfg.nowFn)
+	if err != nil {
+		return resolvedFrontierConfig{}, err
+	}
+	bucketsTable := cfg.bucketsTable
+	if bucketsTable == "" {
+		bucketsTable = DefaultFrontierBucketsTable
+	}
+	quotedBuckets, err := QuoteTable(dialect, bucketsTable)
+	if err != nil {
+		return resolvedFrontierConfig{}, err
+	}
+	return resolvedFrontierConfig{
+		spider:          normalizeSpiderName(spider),
+		quotedRequests:  quotedReq,
+		quotedBuckets:   quotedBuckets,
+		policy:          cfg.policy,
+		nowFn:           nowFn,
+		defaultLeaseTTL: cfg.defaultLeaseTTL,
+	}, nil
+}
+
+type preparedFrontierReq struct {
+	id        string
+	bucketKey string
+	priority  int64
+	payload   []byte
+}
+
+func prepareFrontierPushBatch(reqs []*anansi.Request, policy anansi.PolicyProvider) ([]preparedFrontierReq, error) {
+	out := make([]preparedFrontierReq, 0, len(reqs))
+	for _, r := range reqs {
+		if r == nil {
+			continue
+		}
+		cp := r.CloneForAttempt()
+		if cp.ID == "" {
+			cp.ID = uuid.NewV7().String()
+		}
+		bk := anansi.ResolveBucketKey(cp, policy)
+		cp.BucketKey = bk
+		wire, err := anansi.MarshalWire(cp)
+		if err != nil {
+			return nil, fmt.Errorf("anansi/sql: marshal frontier request %q: %w", cp.ID, err)
+		}
+		out = append(out, preparedFrontierReq{
+			id:        cp.ID,
+			bucketKey: bk,
+			priority:  int64(cp.Priority),
+			payload:   wire,
+		})
+	}
+	return out, nil
+}
+
+type pickedFrontierRow struct {
+	reqID      string
+	bucketKey  string
+	state      int16
+	deliveries int
+	failures   int
+	payload    []byte
+}
+
+func scanPickedFrontierRow(scan func(dest ...any) error) (pickedFrontierRow, error) {
+	var row pickedFrontierRow
+	if err := scan(
+		&row.reqID,
+		&row.bucketKey,
+		&row.state,
+		&row.deliveries,
+		&row.failures,
+		&row.payload,
+	); err != nil {
+		return pickedFrontierRow{}, err
+	}
+	return row, nil
+}
+
+func decodePickedFrontierLease(row pickedFrontierRow, token string) (anansi.Lease, error) {
+	req, err := anansi.UnmarshalWire[*anansi.Request](row.payload)
+	if err != nil {
+		return anansi.Lease{}, fmt.Errorf("anansi/sql: unmarshal frontier request %q: %w", row.reqID, err)
+	}
+	if req == nil {
+		return anansi.Lease{}, fmt.Errorf("anansi/sql: frontier request %q decoded to nil", row.reqID)
+	}
+	req.ID = row.reqID
+	req.BucketKey = row.bucketKey
+
+	failures := row.failures
+	if row.state == frontierStateInFlight {
+		failures++
+	}
+	return anansi.Lease{
+		ID:         row.reqID,
+		BucketKey:  row.bucketKey,
+		Token:      token,
+		Deliveries: row.deliveries + 1,
+		Failures:   failures,
+		Request:    req,
+	}, nil
+}
+
+func resolvePopTiming(params anansi.PopParams, nowFn func() time.Time, defaultTTL time.Duration) (time.Time, time.Time) {
+	now := params.Now
+	if now.IsZero() {
+		now = nowFn()
+	}
+	now = now.UTC()
+	ttl := params.LeaseTTL
+	if ttl <= 0 {
+		ttl = defaultTTL
+	}
+	return now, now.Add(ttl)
+}
+
+func prepareNackRetryUpdate(
+	d anansi.NackDecision,
+	policy anansi.PolicyProvider,
+) (bucketKey string, priority int64, payload []byte, hasReq bool, err error) {
+	if d.Lease.Request == nil {
+		return "", 0, nil, false, nil
+	}
+	cp := d.Lease.Request.CloneForAttempt()
+	cp.ID = d.Lease.ID
+	bk := anansi.ResolveBucketKey(cp, policy)
+	cp.BucketKey = bk
+	wire, err := anansi.MarshalWire(cp)
+	if err != nil {
+		return "", 0, nil, false, fmt.Errorf("anansi/sql: marshal retry request %q: %w", d.Lease.ID, err)
+	}
+	return bk, int64(cp.Priority), wire, true, nil
+}

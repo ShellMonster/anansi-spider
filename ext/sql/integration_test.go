@@ -348,3 +348,198 @@ func TestMySQLIntegration_PipelineAndControlPlaneStores(t *testing.T) {
 		t.Fatalf("mysql CurrentBatch = (%+v, %v)", cur, err)
 	}
 }
+
+func TestPostgresIntegration_CooldownAndFrontier(t *testing.T) {
+	dsn := os.Getenv("ANANSI_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("ANANSI_TEST_PG_DSN not set; skipping PostgreSQL cooldown/frontier integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	if err := EnsurePostgresCooldownSchema(ctx, pool); err != nil {
+		t.Fatalf("EnsurePostgresCooldownSchema: %v", err)
+	}
+	if err := EnsurePostgresFrontierSchema(ctx, pool); err != nil {
+		t.Fatalf("EnsurePostgresFrontierSchema: %v", err)
+	}
+
+	spider := fmt.Sprintf("it_pg_cf_%d", time.Now().UnixNano())
+	defer func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM "anansi_host_cooldowns" WHERE "spider" = $1`, spider)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM "anansi_frontier_requests" WHERE "spider" = $1`, spider)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM "anansi_frontier_buckets" WHERE "spider" = $1`, spider)
+	}()
+
+	// 1. PostgresCooldownStore monotonic persistence & clear.
+	cs, err := NewPostgresCooldownStore(pool, spider)
+	if err != nil {
+		t.Fatalf("NewPostgresCooldownStore: %v", err)
+	}
+	defer cs.Close()
+
+	tLong := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Microsecond)
+	tShort := time.Now().UTC().Add(1 * time.Minute).Truncate(time.Microsecond)
+	if err := cs.SetCooldown(ctx, " Example.COM ", tLong); err != nil {
+		t.Fatalf("SetCooldown(long): %v", err)
+	}
+	if err := cs.SetCooldown(ctx, "example.com", tShort); err != nil {
+		t.Fatalf("SetCooldown(short): %v", err)
+	}
+	gotUntil, ok, err := cs.GetCooldown(ctx, "example.com")
+	if err != nil || !ok || !gotUntil.Equal(tLong) {
+		t.Fatalf("GetCooldown = (%v, %v, %v), want (%v, true, nil)", gotUntil, ok, err, tLong)
+	}
+	if err := cs.ClearCooldown(ctx, "example.com"); err != nil {
+		t.Fatalf("ClearCooldown: %v", err)
+	}
+	if _, ok, err := cs.GetCooldown(ctx, "example.com"); err != nil || ok {
+		t.Fatalf("GetCooldown after clear = (ok=%v, err=%v), want false", ok, err)
+	}
+
+	// 2. PostgresFrontier push/dedup, concurrent SKIP LOCKED pop, fencing, defer, ack.
+	f, err := NewPostgresFrontier(pool, spider)
+	if err != nil {
+		t.Fatalf("NewPostgresFrontier: %v", err)
+	}
+	defer f.Close()
+
+	reqs := make([]*anansi.Request, 8)
+	for i := range reqs {
+		r := anansi.NewRequest(fmt.Sprintf("https://pg.example.com/%d", i), anansi.WithBucketKey("fast"), anansi.WithPriority(i))
+		r.ID = fmt.Sprintf("%s-req-%d", spider, i)
+		reqs[i] = r
+	}
+	n, err := f.PushBatchWithCount(ctx, append(reqs, reqs[0]))
+	if err != nil || n != 8 {
+		t.Fatalf("PushBatchWithCount = (%d, %v), want (8, nil)", n, err)
+	}
+
+	var (
+		mu      sync.Mutex
+		claimed = make(map[string]int)
+		wg      sync.WaitGroup
+	)
+	for range 4 {
+		wg.Go(func() {
+			leases, err := f.PopBatch(ctx, anansi.PopParams{Limit: 4, LeaseTTL: 5 * time.Second})
+			if err != nil {
+				t.Errorf("PopBatch: %v", err)
+				return
+			}
+			mu.Lock()
+			for _, l := range leases {
+				claimed[l.ID]++
+			}
+			mu.Unlock()
+			if err := f.AckBatch(ctx, leases); err != nil {
+				t.Errorf("AckBatch: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if len(claimed) != 8 {
+		t.Fatalf("distinct claimed = %d, want 8", len(claimed))
+	}
+	for id, cnt := range claimed {
+		if cnt != 1 {
+			t.Fatalf("req %s claimed %d times", id, cnt)
+		}
+	}
+}
+
+func TestMySQLIntegration_CooldownAndFrontier(t *testing.T) {
+	dsn := os.Getenv("ANANSI_TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("ANANSI_TEST_MYSQL_DSN not set; skipping MySQL cooldown/frontier integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	db, err := stdsql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatalf("sql.Open mysql: %v", err)
+	}
+	defer db.Close()
+
+	if err := EnsureMySQLCooldownSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureMySQLCooldownSchema: %v", err)
+	}
+	if err := EnsureMySQLFrontierSchema(ctx, db); err != nil {
+		t.Fatalf("EnsureMySQLFrontierSchema: %v", err)
+	}
+
+	spider := fmt.Sprintf("it_my_cf_%d", time.Now().UnixNano())
+	defer func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM `anansi_host_cooldowns` WHERE `spider` = ?", spider)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM `anansi_frontier_requests` WHERE `spider` = ?", spider)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM `anansi_frontier_buckets` WHERE `spider` = ?", spider)
+	}()
+
+	// 1. MySQLCooldownStore monotonic persistence & clear.
+	cs, err := NewMySQLCooldownStore(db, spider)
+	if err != nil {
+		t.Fatalf("NewMySQLCooldownStore: %v", err)
+	}
+	defer cs.Close()
+
+	tLong := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Microsecond)
+	tShort := time.Now().UTC().Add(1 * time.Minute).Truncate(time.Microsecond)
+	if err := cs.SetCooldown(ctx, " Example.COM ", tLong); err != nil {
+		t.Fatalf("SetCooldown(long): %v", err)
+	}
+	if err := cs.SetCooldown(ctx, "example.com", tShort); err != nil {
+		t.Fatalf("SetCooldown(short): %v", err)
+	}
+	gotUntil, ok, err := cs.GetCooldown(ctx, "example.com")
+	if err != nil || !ok || !gotUntil.Equal(tLong) {
+		t.Fatalf("GetCooldown = (%v, %v, %v), want (%v, true, nil)", gotUntil, ok, err, tLong)
+	}
+	if err := cs.ClearCooldown(ctx, "example.com"); err != nil {
+		t.Fatalf("ClearCooldown: %v", err)
+	}
+	if _, ok, err := cs.GetCooldown(ctx, "example.com"); err != nil || ok {
+		t.Fatalf("GetCooldown after clear = (ok=%v, err=%v), want false", ok, err)
+	}
+
+	// 2. MySQLFrontier push/dedup, SKIP LOCKED pop, defer, retry, ack.
+	f, err := NewMySQLFrontier(db, spider)
+	if err != nil {
+		t.Fatalf("NewMySQLFrontier: %v", err)
+	}
+	defer f.Close()
+
+	r1 := anansi.NewRequest("https://my.example.com/1", anansi.WithBucketKey("fast"), anansi.WithPriority(1))
+	r1.ID = spider + "-r1"
+	r2 := anansi.NewRequest("https://my.example.com/2", anansi.WithBucketKey("slow"), anansi.WithPriority(0))
+	r2.ID = spider + "-r2"
+	n, err := f.PushBatchWithCount(ctx, []*anansi.Request{r1, r2, r1})
+	if err != nil || n != 2 {
+		t.Fatalf("PushBatchWithCount = (%d, %v), want (2, nil)", n, err)
+	}
+	if err := f.CooldownBucket(ctx, "slow", time.Now().UTC().Add(time.Minute)); err != nil {
+		t.Fatalf("CooldownBucket: %v", err)
+	}
+	leases, err := f.PopBatch(ctx, anansi.PopParams{Limit: 5, LeaseTTL: 5 * time.Second})
+	if err != nil || len(leases) != 1 || leases[0].ID != r1.ID {
+		t.Fatalf("PopBatch(cooled) = (%+v, %v), want only %s", leases, err, r1.ID)
+	}
+	if err := f.NackBatch(ctx, []anansi.NackDecision{{Lease: leases[0], Action: anansi.NackDefer}}); err != nil {
+		t.Fatalf("NackDefer: %v", err)
+	}
+	repop, err := f.PopBatch(ctx, anansi.PopParams{Limit: 5, LeaseTTL: 5 * time.Second})
+	if err != nil || len(repop) != 1 || repop[0].Failures != 0 || repop[0].Deliveries != 2 {
+		t.Fatalf("PopBatch after defer = (%+v, %v)", repop, err)
+	}
+	if err := f.AckBatch(ctx, repop); err != nil {
+		t.Fatalf("AckBatch: %v", err)
+	}
+}
