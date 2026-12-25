@@ -2,14 +2,14 @@
 
 **模块：** `anansi`、`cmd/anansi`、`testkit` · **GoDoc：** [testkit](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/testkit)
 
-Anansi Spider 内置 Day-2 运行时控制、无锁延迟直方图观测、只读运维 HTTP 端点、面向 DLQ/检查点/VCR 的命令行工具、确定性 SPI 一致性/VCR 测试套件以及混沌长稳压测工具。
+Anansi Spider 内置生产级运行时控制、无锁延迟直方图指标、只读运维 HTTP 接口、面向死信/断点文件/VCR 的命令行工具、确定性接口一致性与 VCR 测试套件，以及混沌长稳压测工具。
 
 ## 暂停恢复、健康监控与 Admin HTTP
 
-- **运行时流控**：`eng.Pause()` 挂起 `Frontier.PopBatch`，同时让在途下载、解析、数据刷盘与 Ack 安全完成；`eng.Resume()` 唤醒 Worker 并重置 `HealthMonitor` 停滞检测计时；`eng.Paused()` 返回当前状态。
-- **无锁延迟直方图**：`eng.Stats()` 返回 `StatsSnapshot`，包含下载/数据/死信计数以及零分配 32 桶对数延迟直方图（`DownloadLatencyP50`、`DownloadLatencyP95`、`DownloadLatencyP99`、`LatencyBuckets`）。
-- **`HealthMonitor` 与 `Notifier`**：周期评估失败率、死信阈值与队列停滞窗口（暂停期间自动抑制误报），支持通过 `WebhookNotifier`、`FeishuNotifier`、`DingTalkNotifier`、`WeComNotifier` 与 `RateLimitedNotifier` 发送告警。
-- **只读 `NewAdminHandler`**：零依赖只读（仅 `GET`/`HEAD`）`http.Handler`，提供 `/healthz`、`/stats`、`/batch` 与 Prometheus `/metrics` 端点，并支持常量时间比较的 Bearer Token 鉴权（`WithAdminBearerToken`）。
+- **在线暂停与恢复**：`eng.Pause()` 立即停止 `Frontier.PopBatch` 拉取新任务，同时让在途下载、解析、落盘与 Ack 安全收尾；`eng.Resume()` 恢复抓取并重置 `HealthMonitor` 停滞检测计时；`eng.Paused()` 查询当前状态。
+- **无锁延迟直方图**：`eng.Stats()` 返回 `StatsSnapshot`，提供下载、落盘与死信计数以及零分配 32 桶对数延迟直方图（`DownloadLatencyP50`、`DownloadLatencyP95`、`DownloadLatencyP99`、`LatencyBuckets`）。
+- **`HealthMonitor` 与 `Notifier`**：定时巡检失败率、死信告警阈值与队列停滞窗口（暂停期间自动抑制误报），支持通过 `WebhookNotifier`、`FeishuNotifier`、`DingTalkNotifier`、`WeComNotifier` 与 `RateLimitedNotifier` 推送告警。
+- **只读 `NewAdminHandler`**：零外部依赖的只读（仅允许 `GET`/`HEAD`）`http.Handler`，暴露 `/healthz`、`/stats`、`/batch` 与 Prometheus `/metrics` 端点，支持常量时间比对的 Bearer Token 鉴权（`WithAdminBearerToken`）。
 
 ```go
 package main
@@ -96,20 +96,20 @@ curl -H "Authorization: Bearer $ANANSI_ADMIN_TOKEN" http://127.0.0.1:9090/stats
 
 ## CLI（`cmd/anansi`）运维工作流
 
-使用 `cmd/anansi` 检查死信文件、磁盘检查点或 VCR 磁带（自动经 `RedactURL` 脱敏），并在故障恢复期间安全重放失败请求：
+使用 `cmd/anansi` 检查死信文件、本地断点文件或 VCR 磁带（所有 URL 输出自动经 `RedactURL` 脱敏），并在故障恢复时安全重放失败请求：
 
 ```bash
-# 0. 检查 CLI 版本与 Go 运行时
+# 0. 查看 CLI 版本与 Go 运行时
 go run ./cmd/anansi version
 
-# 1. 检查 DLQ 文件、磁盘检查点或 testkit VCR 磁带
+# 1. 检查 DLQ 文件、磁盘断点文件或 testkit VCR 磁带
 go run ./cmd/anansi inspect -file ./deadletters.jsonl -kind dlq -limit 10
 go run ./cmd/anansi inspect -file ./checkpoints/checkpoint.json -kind checkpoint -limit 10
 
 # 2. 按规范化 fp1: 指纹做只读校验与去重预演
 go run ./cmd/anansi replay -input ./deadletters.jsonl -validate-only
 
-# 3. 按爬虫名过滤、分配全新 UUIDv7 请求 ID，并导出 WireEnvelope 重放批次
+# 3. 按爬虫名过滤、重新分配 UUIDv7 请求 ID，并导出 WireEnvelope 重放批次
 go run ./cmd/anansi replay \
   -input ./deadletters.jsonl \
   -spider catalog \
@@ -130,9 +130,9 @@ go run ./cmd/anansi replay \
 
 ## 测试、VCR 与混沌长稳压测
 
-- **SPI 一致性测试套件（`testkit`）**：使用 `RunFrontierConformance`、`RunFilterConformance`、`RunRateLimiterConformance`、`RunProxyPoolConformance`、`RunAccountPoolConformance`、`RunDownloaderSecurityConformance`、`RunPipelineConformance`、`RunTaskStoreConformance` 与 `RunBatchStoreConformance` 校验自定义 SPI 实现。
-- **混沌与故障注入（`testkit`）**：内置 `NewChaosServer(t)`、`FaultyFrontier`、`FaultyDownloader`、`FaultyFilter`、`FaultyPipeline` 及 `AssertNoGoroutineLeak`。
-- **SSOT 脱敏 VCR 磁带（`testkit.OpenCassette`）**：用 `VCRRecord` / `VCRRecordMissing` 录制一次夹具，随后在 CI 中严格以 `testkit.VCRReplayOnly` 离线回放（未录制 URL 快速失败返回 `testkit.ErrVCRMiss`）。
+- **核心接口（SPI）一致性测试套件（`testkit`）**：调用 `RunFrontierConformance`、`RunFilterConformance`、`RunRateLimiterConformance`、`RunProxyPoolConformance`、`RunAccountPoolConformance`、`RunDownloaderSecurityConformance`、`RunPipelineConformance`、`RunTaskStoreConformance` 与 `RunBatchStoreConformance` 一键验证自定义后端实现。
+- **混沌与故障注入（`testkit`）**：内置 `NewChaosServer(t)`、`FaultyFrontier`、`FaultyDownloader`、`FaultyFilter`、`FaultyPipeline` 与 `AssertNoGoroutineLeak` 协程泄漏检测。
+- **SSOT 脱敏 VCR 录制回放（`testkit.OpenCassette`）**：用 `VCRRecord` / `VCRRecordMissing` 录制一次响应样本，之后在 CI 中严格以 `testkit.VCRReplayOnly` 离线回放（未录制的 URL 会立即返回 `testkit.ErrVCRMiss`）。
 
 <details class="anansi-fold">
 <summary>展开完整 <code>testkit</code> VCR 录制/回放单元测试（130 行）</summary>
@@ -286,10 +286,10 @@ done
 ```
 
 > [!TIP]
-> 独立 `GOWORK=off` 校验、`./scripts/verify_release_tags.sh` 以及完整 `//go:build integration` 集成测试矩阵见 [模块与 SPI 速查](../recipes.md)。
+> 独立 `GOWORK=off` 校验、`./scripts/verify_release_tags.sh` 以及完整 `//go:build integration` 集成测试矩阵见 [模块与接口速查](../recipes.md)。
 
 ## 下一步
 
-- [模块与 SPI 速查](../recipes.md) — 完整 8 模块目录、哨兵错误与集成测试套件
+- [模块与接口速查](../recipes.md) — 完整 8 模块索引、预定义错误与集成测试套件
 - [架构设计 v5](../architecture.md) — 六大系统不变量与 AST 架构守卫规则
-- [常见问题](faq.md) — 常见运行时错误与本地文档预览指南
+- [常见问题](faq.md) — 常见线上排查思路与本地文档预览指南

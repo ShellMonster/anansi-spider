@@ -8,10 +8,10 @@
     <h1 class="anansi-hero-title">Anansi Spider</h1>
   </div>
   <p class="anansi-hero-subtitle">
-    高性能分布式 <strong>Go 1.27</strong> 网络爬虫框架，基于零依赖核心 SPI（<code>package anansi</code>）、Mercator 双层调度、两阶段 GCRA + TTL 并发槽限速、M:N 延迟提交屏障与列式批量入库管线构建。
+    高性能分布式 <strong>Go 1.27</strong> 网络爬虫框架。核心接口（<code>package anansi</code>）零外部依赖，内置 Mercator 双层调度、两阶段 GCRA + TTL 并发槽限速、M:N 延迟提交屏障与列式批量入库管线。
   </p>
   <div class="anansi-hero-actions">
-    <a class="anansi-btn anansi-btn-primary" href="#/zh-cn/guide/quickstart">快速开始 &rarr;</a>
+    <a class="anansi-btn anansi-btn-primary" href="#/zh-cn/guide/quickstart">快速上手 &rarr;</a>
     <a class="anansi-btn anansi-btn-secondary" href="#/zh-cn/architecture">架构设计 v5</a>
   </div>
 </div>
@@ -29,7 +29,7 @@
   </div>
   <div class="anansi-stat">
     <div class="anansi-stat-value">0 外部依赖</div>
-    <div class="anansi-stat-label">核心 SPI 模块</div>
+    <div class="anansi-stat-label">核心模块</div>
     <div class="anansi-stat-note">纯 Go 1.27 标准库</div>
   </div>
   <div class="anansi-stat">
@@ -48,7 +48,7 @@
       <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
     </div>
     <div class="anansi-card-title">快速上手</div>
-    <div class="anansi-card-desc">安装 Go 1.27+，编写你的第一个 <code>AirSpider</code>，输出强类型数据并运行内置自包含示例。</div>
+    <div class="anansi-card-desc">安装 Go 1.27+，编写你的第一个 <code>AirSpider</code>，产出强类型数据并跑通内置自包含示例。</div>
   </a>
   <a class="anansi-card" href="#/zh-cn/guide/spiders">
     <div class="anansi-card-top">
@@ -57,8 +57,8 @@
       </span>
       <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
     </div>
-    <div class="anansi-card-title">运行模式与协调器</div>
-    <div class="anansi-card-desc">从单机内存 <code>AirSpider</code> 平滑演进到分布式 Redis <code>Engine</code> 与 SQL 任务/批次协调器。</div>
+    <div class="anansi-card-title">爬虫与运行模式</div>
+    <div class="anansi-card-desc">从单机内存 <code>AirSpider</code> 平滑演进至分布式 Redis <code>Engine</code> 与 SQL 任务/批次协调器。</div>
   </a>
   <a class="anansi-card" href="#/zh-cn/guide/anti-bot-sessions">
     <div class="anansi-card-top">
@@ -67,8 +67,8 @@
       </span>
       <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
     </div>
-    <div class="anansi-card-title">反爬对抗与浏览器</div>
-    <div class="anansi-card-desc">软封禁分类、会话与代理池、TLS 指纹（<code>ext/tls</code>）、纯 Go JS（<code>ext/js</code>）与隐身 Chromium（<code>ext/rod</code>）。</div>
+    <div class="anansi-card-title">反爬、会话与 TLS 指纹</div>
+    <div class="anansi-card-desc">软封禁识别与退避、会话与代理池、TLS 指纹（<code>ext/tls</code>）、纯 Go JS 沙箱（<code>ext/js</code>）与隐身 Chromium（<code>ext/rod</code>）。</div>
   </a>
   <a class="anansi-card" href="#/zh-cn/guide/pipelines-storage">
     <div class="anansi-card-top">
@@ -77,33 +77,33 @@
       </span>
       <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
     </div>
-    <div class="anansi-card-title">列式管线与持久化</div>
-    <div class="anansi-card-desc">列式 <code>ItemBatch</code> 批量写入，默认幂等 Upsert，支持 PostgreSQL、MySQL、MongoDB、CSV 与 JSONL。</div>
+    <div class="anansi-card-title">数据入库与文件下载</div>
+    <div class="anansi-card-desc">列式 <code>ItemBatch</code> 批量写入，默认幂等 Upsert，覆盖 PostgreSQL、MySQL、MongoDB、CSV 与 JSONL。</div>
   </a>
 </div>
 
 ## 为什么选择 Anansi Spider？
 
-- **零依赖 Go 1.27 核心**：核心包 `github.com/ShellMonster/anansi-spider/anansi`（根模块 `github.com/ShellMonster/anansi-spider`）仅依赖 Go 1.27 标准库（`encoding/json/v2`、`uuid.NewV7()`、`iter.Seq2`、泛型方法）。重型驱动全部解耦在 7 个独立 `ext/*` 子模块中（`ext/redis`、`ext/sql`、`ext/mongo`、`ext/tls`、`ext/rod`、`ext/selector`、`ext/js`）。
-- **六大系统不变量**：作用域并发槽、Lua 原子围栏校验、保留失败预算的延迟退避（`NackDefer`）、Ack 后去重、幂等 Upsert 默认语义与两阶段优雅关停。
-- **务实默认策略**：`robots.txt` 合规检查**默认严格关闭**（需通过 `WithRobotsGuard` 显式启用）。启用 `SafeDialer` 后，开箱拦截回环地址、私有网段与云元数据 IP。
+- **零依赖 Go 1.27 核心**：核心包 `github.com/ShellMonster/anansi-spider/anansi`（根模块 `github.com/ShellMonster/anansi-spider`）仅依赖 Go 1.27 标准库（`encoding/json/v2`、`uuid.NewV7()`、`iter.Seq2`、泛型方法）。各类数据库、浏览器与指纹驱动拆分为 7 个独立的 `ext/*` 子模块（`ext/redis`、`ext/sql`、`ext/mongo`、`ext/tls`、`ext/rod`、`ext/selector`、`ext/js`），按需引入、互不拖累。
+- **六大系统不变量**：并发槽仅包裹网络下载、Lua 原子校验租约令牌防止过期节点误提交、限速或软封禁退避不扣重试次数（`NackDefer`）、确认提交（Ack）后再写入去重池、内置数据库管线默认幂等 Upsert，以及两阶段优雅关停。
+- **务实默认策略**：`robots.txt` 合规校验**默认关闭**（需通过 `WithRobotsGuard` 显式开启）。启用 `SafeDialer` 后，开箱拦截本地回环、内网私网段与云元数据 IP，避免 SSRF 风险。
 
 ## 四种运行模式
 
-按业务规模选用最轻量的模式，后续平滑升级而无需重写任何 `Handler`：
+按业务规模从最轻量的模式起步，后续平滑升级而无需重写任何 `Handler`：
 
 | 模式 | 入口 | 状态后端 | 适用场景 |
 | :--- | :--- | :--- | :--- |
-| **AirSpider** | `anansi.NewAirSpider` | 纯内存（可选 `WithCheckpointDir` 磁盘检查点） | 单机抓取、快速原型、轻量本地任务 |
-| **分布式 Engine** | `anansi.NewEngine` | `ext/redis` 或 `ext/sql`（`Frontier`、`CooldownStore`）+ `BloomFilter`、`RateLimiter`、`ProxyPool`、`AccountPool` | 多节点水平扩展抓取，共享限速、冷却与去重 |
-| **TaskCoordinator** | `anansi.NewTaskCoordinator` | `ext/sql`（`PostgresTaskStore` / `MySQLTaskStore`）+ `Frontier` | 持久化种子任务队列，支持 `lease_until` 崩溃回收与 1:N 扇出追踪 |
-| **BatchCoordinator** | `anansi.NewBatchCoordinator` | `TaskStore` + `BatchStore` + `DistributedLock` | 周期性批次调度，支持 `batch_version` 围栏推进与 ETA 进度统计 |
+| **AirSpider** | `anansi.NewAirSpider` | 纯内存（可选 `WithCheckpointDir` 开启本地断点续爬） | 单机抓取、快速验证、轻量本地任务 |
+| **分布式 Engine** | `anansi.NewEngine` | `ext/redis` 或 `ext/sql`（`Frontier`、`CooldownStore`）+ `BloomFilter`、`RateLimiter`、`ProxyPool`、`AccountPool` | 多节点水平扩展抓取，共享限速、域名冷却与去重 |
+| **TaskCoordinator** | `anansi.NewTaskCoordinator` | `ext/sql`（`PostgresTaskStore` / `MySQLTaskStore`）+ `Frontier` | 持久化种子任务队列，支持 `lease_until` 宕机自动回收与 1:N 子请求追踪 |
+| **BatchCoordinator** | `anansi.NewBatchCoordinator` | `TaskStore` + `BatchStore` + `DistributedLock` | 周期性批次调度，支持 `batch_version` 版本防冲突推进与 ETA 进度统计 |
 
-如果只需浏览器级出站 HTTP 客户端而无需爬虫循环或 `Frontier`，可直接使用独立的 [`anansi.Client`](guide/client.md)。
+如果只需具备浏览器指纹与反爬能力的独立 HTTP 客户端，而不需要爬虫调度循环或队列，可直接使用 [`anansi.Client`](guide/client.md)。
 
 ## 实测性能基准摘要
 
-大规模本地端到端抓取（**`10,001`** 唯一页、**`300k`** 链接、**`16`** 并发，3 次运行中位数），测试环境：Apple M5 Pro、`go1.27.3`、`colly v2.3.0`、`feapder 1.9.3`：
+大规模本地端到端抓取（**`10,001`** 唯一页、**`300k`** 链接、**`16`** 并发，取 3 次运行中位数），测试环境：Apple M5 Pro、`go1.27.3`、`colly v2.3.0`、`feapder 1.9.3`：
 
 | 框架 | 有效抓取耗时 | 去重吞吐（页/秒） | 进程墙钟耗时 | 峰值 RSS（MiB） | CPU User + Sys | 原始请求页数 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -111,31 +111,31 @@
 | **`gocolly/colly/v2`** | 1,977.11 ms | 5,058.4 QPS | 2,017.22 ms | 3,817.52 MiB | 23.88 s (21.26u + 2.62s) | 24,658 (12,583.7 raw QPS) |
 | <strong>Python `feapder 1.9.3`</strong>（active / full\*） | 10,613.72 ms / 11,050.57 ms | 942.3 / 905.0 QPS | 11,775.35 ms | 71.38 MiB | 13.06 s (11.34u + 1.72s) | 10,001 (942.3 raw QPS) |
 
-- **冷启动与空闲 RSS**：冷启动 `6.29 ms`、空闲 RSS 仅 `11.98 MiB`（`MemoryBloomFilter` 存储 100 万 URL 仅占 `2.09 MiB` / `2.2 B/URL`）。
-- **列式管线热路径**：`BuildItemBatchAny` 处理 `100k` 条记录吞吐达 `32.00M items/s`，全程恒定 `8` 次内存分配。
-- <strong>\*`feapder` 完成轮询</strong>：`feapder.AirSpider` 以 1 秒周期轮询完成状态（`tools.delay_time(1)`），因此表中同时展示有效抓取耗时与完整 `start()/join()` 耗时。
-- 全规模（`500` / `2k` / `10k`）与微基准测试方法论详见：[`benchmarks/RESULTS.md`](https://github.com/ShellMonster/anansi-spider/blob/main/benchmarks/RESULTS.md)。
+- **冷启动与空闲内存**：冷启动 `6.29 ms`、空闲 RSS 仅 `11.98 MiB`（`MemoryBloomFilter` 容纳 100 万 URL 仅占 `2.09 MiB`，约 `2.2 B/URL`）。
+- **列式批量入库热路径**：`BuildItemBatchAny` 处理 `100k` 条记录吞吐达 `32.00M items/s`，全程恒定 `8` 次堆分配。
+- <strong>\*`feapder` 完成轮询</strong>：`feapder.AirSpider` 每 1 秒轮询一次任务结束状态（`tools.delay_time(1)`），因此表中同时列出有效抓取耗时与完整 `start()/join()` 耗时。
+- 全规模（`500` / `2k` / `10k`）对比与微基准测试方法详见：[`benchmarks/RESULTS.md`](https://github.com/ShellMonster/anansi-spider/blob/main/benchmarks/RESULTS.md)。
 
 ## 开始阅读
 
-1. [快速上手](guide/quickstart.md) — 安装 Go 1.27+，编写你的第一个 `AirSpider` 并运行内置自包含示例。
-2. [爬虫与运行模式](guide/spiders.md) — 对比单机、分布式 Redis 与 SQL 控制面拓扑。
-3. [模块与 SPI 速查](recipes.md) — 全部 8 个模块、SPI 后端矩阵、哨兵错误与工作区命令速查。
-4. [架构设计 v5](architecture.md) — 数据流图、Redis 键/Lua 布局、ADR 决策与六大系统不变量。
+1. [快速上手](guide/quickstart.md) — 安装 Go 1.27+，写出第一个 `AirSpider` 并运行内置自包含示例。
+2. [爬虫与运行模式](guide/spiders.md) — 对比单机、分布式 Redis 与 SQL 控制面部署拓扑。
+3. [模块与接口速查](recipes.md) — 全部 8 个模块、内置后端矩阵、预定义错误与工作区命令速查。
+4. [架构设计 v5](architecture.md) — 端到端数据流、Redis 键与 Lua 脚本设计、架构决策与六大系统不变量。
 
 ## 本地预览与 GitHub Pages 部署
 
-无需 Node/npm 构建步骤，直接本地启动 Docsify 文档站：
+无需 Node/npm 构建流程，一条命令即可在本地启动 Docsify 文档站：
 
 ```bash
 python3 -m http.server -d docs 3000
 # 浏览器打开 http://localhost:3000
 ```
 
-发布到 **GitHub Pages** 时，在仓库中打开 **Settings → Pages → Build and deployment**，将 **Source** 设为 **Deploy from a branch**，分支选择 <strong>`main`</strong>、目录选择 <strong>`/docs`</strong> 即可。
+发布到 **GitHub Pages** 时，进入仓库 **Settings → Pages → Build and deployment**，将 **Source** 设为 **Deploy from a branch**，选择分支 <strong>`main`</strong> 与目录 <strong>`/docs`</strong> 即可自动生效。
 
 ## 致谢
 
-特别感谢 <strong>[feapder](https://github.com/Boris-code/feapder)</strong>，其 `AirSpider` 轻量上手体验、分布式任务/批次分层与结构化 Item 管线流等设计为 Anansi Spider 提供了重要启发。
+特别感谢 <strong>[feapder](https://github.com/Boris-code/feapder)</strong>，其轻量的 `AirSpider` 开发体验、任务/批次分层调度以及结构化 Item 入库思路，为 Anansi Spider 的设计提供了宝贵启发。
 
-> 工程规范手册与 ADR 见 [`AGENTS.md`](https://github.com/ShellMonster/anansi-spider/blob/main/AGENTS.md)；完整源码托管在 [GitHub](https://github.com/ShellMonster/anansi-spider)。
+> 工程规范与架构决策详见 [`AGENTS.md`](https://github.com/ShellMonster/anansi-spider/blob/main/AGENTS.md)；完整源码托管于 [GitHub](https://github.com/ShellMonster/anansi-spider)。

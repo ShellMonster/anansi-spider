@@ -2,10 +2,10 @@
 
 **模块：** `github.com/ShellMonster/anansi-spider/anansi` · **GoDoc：** [pkg.go.dev](https://pkg.go.dev/github.com/ShellMonster/anansi-spider/anansi)
 
-使用 **Go 1.27+**，两分钟内运行你的第一个 Anansi Spider 爬虫。
+借助 **Go 1.27+**，两分钟内跑通你的第一个 Anansi Spider 爬虫。
 
 > [!IMPORTANT]
-> **需要 Go 1.27+**（使用标准库 `encoding/json/v2`、`uuid.NewV7()` 与泛型方法）。**`robots.txt` 默认严格关闭**——除非显式传入 `anansi.WithRobotsGuard(...)`，否则框架不会发送任何 `/robots.txt` 请求。
+> **需要 Go 1.27+**（使用标准库 `encoding/json/v2`、`uuid.NewV7()` 与泛型方法）。**`robots.txt` 默认严格关闭**——除非显式传入 `anansi.WithRobotsGuard(...)`，否则框架不会发起任何 `/robots.txt` 请求。
 
 ## 安装
 
@@ -18,10 +18,10 @@ go get github.com/ShellMonster/anansi-spider
 # 分布式 Frontier、Bloom、限速器与代理/账号池
 go get github.com/ShellMonster/anansi-spider/ext/redis
 
-# PostgreSQL (pgx/v5) 与 MySQL 管线及控制面存储
+# PostgreSQL (pgx/v5) 与 MySQL 列式管线及控制面存储
 go get github.com/ShellMonster/anansi-spider/ext/sql
 
-# MongoDB v2 分块 BulkWrite 管线
+# MongoDB v2 分块 BulkWrite 列式管线
 go get github.com/ShellMonster/anansi-spider/ext/mongo
 
 # 浏览器 TLS / HTTP/2 / HTTP/3 指纹模拟
@@ -38,11 +38,11 @@ go get github.com/ShellMonster/anansi-spider/ext/js
 ```
 
 > [!NOTE]
-> 所有 `ext/*` 子模块均与根模块保持同步版本打标（如 `v0.1.0` 与 `ext/<name>/v0.1.0`）。完整模块能力矩阵见 [模块与 SPI 速查](../recipes.md)。
+> 所有 `ext/*` 子模块均与根模块保持统一版本发布（如 `v0.1.0` 与 `ext/<name>/v0.1.0`）。完整模块能力矩阵见 [模块与接口速查](../recipes.md)。
 
 ## 最小 `AirSpider` 示例
 
-实现 `anansi.Spider`（`Name`、`Seed`、`Register`），定义实现 `TableNamer` 的数据模型，并通过 `anansi.NewAirSpider` 启动：
+实现 `anansi.Spider`（`Name`、`Seed`、`Register`），为数据模型实现 `TableNamer`，再通过 `anansi.NewAirSpider` 启动即可：
 
 ```go
 package main
@@ -122,12 +122,12 @@ func main() {
 
 ### 需要了解的关键默认行为
 
-- **Ack 后去重**：历史去重按需启用（`WithMemoryDedup()`、`WithMemoryBloomDedup(...)` 或 `WithFilter(...)`），且严格在 `Frontier.AckBatch` **成功之后**才写入 `Filter`（不变量 4）。
-- **两阶段优雅关停**：取消 `ctx` 或调用 `eng.Stop()` 会立即停止拉取新请求，并在 `ShutdownTimeout` 窗口内安全排空在途解析、刷盘与 Ack（不变量 6）。
+- **Ack 后去重**：历史去重按需开启（`WithMemoryDedup()`、`WithMemoryBloomDedup(...)` 或 `WithFilter(...)`），且严格在 `Frontier.AckBatch` **成功之后**才写入去重池（不变量 4），避免失败请求被误判为已抓取。
+- **两阶段优雅关停**：取消 `ctx` 或调用 `eng.Stop()` 后会立刻停止拉取新请求，并在 `ShutdownTimeout` 时间内安全排空在途解析、批量落盘与 Ack（不变量 6）。
 
 ## POST JSON 与 `Response.JSON[T]`
 
-通过 `WithMethod`、`WithHeader`、`WithBody` 与 `WithTimeout` 构造 `POST` 请求，并用 `resp.JSON[T]()` 解码结构化响应（独立调用可直接使用 `client.PostJSON` / `client.PostForm`）：
+使用 `WithMethod`、`WithHeader`、`WithBody` 与 `WithTimeout` 构造 `POST` 请求，并用 `resp.JSON[T]()` 解析结构化响应（单次独立调用可直接使用 `client.PostJSON` / `client.PostForm`）：
 
 ```go
 package main
@@ -228,11 +228,11 @@ func submitForms(ctx context.Context) error {
 
 </details>
 
-更多泛型 `MetaKey[T]` 多级翻页见 [请求与路由](request-response.md)，完整独立客户端栈见 [独立客户端](client.md) 及 [`examples/standalone_client`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go)。
+更多强类型 `MetaKey[T]` 多级翻页技巧见 [请求、表单与路由](request-response.md)，完整独立客户端用法见 [独立 HTTP 客户端](client.md) 及 [`examples/standalone_client`](https://github.com/ShellMonster/anansi-spider/blob/main/examples/standalone_client/main.go)。
 
 ## 运行内置自包含示例
 
-仓库内置 **12 个可直接运行的实战示例**，涵盖零依赖 `examples/*`（7 个自带本地服务的示例）与 `examples/ext/*`（5 个扩展模块示例）：
+仓库自带 **12 个开箱即跑的实战示例**，涵盖零依赖 `examples/*`（7 个内置本地测试服务的示例）与 `examples/ext/*`（5 个扩展模块示例）：
 
 ```bash
 # 单机 AirSpider 并输出列式 JSONL
@@ -247,6 +247,6 @@ go run ./examples/control_plane_pipeline
 
 ## 下一步
 
-- [示例与食谱](examples.md) — 浏览全部 12 个可运行示例与单文件自包含模板
+- [实战示例](examples.md) — 浏览全部 12 个可运行示例与单文件自包含模板
 - [爬虫与运行模式](spiders.md) — 从 `AirSpider` 平滑扩展至分布式 Redis `Engine` 与 SQL 协调器
-- [请求与路由](request-response.md) — 掌握强类型 `MetaKey[T]`、`BodyStream`、`Scope` 与错误钩子
+- [请求、表单与路由](request-response.md) — 掌握强类型 `MetaKey[T]`、`BodyStream`、`Scope` 与错误钩子
