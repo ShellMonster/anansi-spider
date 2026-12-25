@@ -68,7 +68,7 @@
       <span class="anansi-card-arrow" aria-hidden="true">&rarr;</span>
     </div>
     <div class="anansi-card-title">Anti-Bot &amp; Browsers</div>
-    <div class="anansi-card-desc">Soft-block detection, session &amp; proxy pools, TLS fingerprints (<code>ext/tls</code>), and SSRF-guarded Chromium (<code>ext/rod</code>).</div>
+    <div class="anansi-card-desc">Soft-block classifier, session &amp; proxy pools, TLS profiles (<code>ext/tls</code>), pure-Go JS (<code>ext/js</code>), and stealth Chromium (<code>ext/rod</code>).</div>
   </a>
   <a class="anansi-card" href="#/guide/pipelines-storage">
     <div class="anansi-card-top">
@@ -84,7 +84,7 @@
 
 ## Why Anansi Spider?
 
-- **Zero-dependency Go 1.27 core**: Core package `github.com/ShellMonster/anansi-spider/anansi` (root module `github.com/ShellMonster/anansi-spider`) uses only the Go 1.27 standard library (`encoding/json/v2`, `uuid.NewV7()`, `iter.Seq2`, generic methods). Heavy backends live in 6 independent `ext/*` submodules (`ext/redis`, `ext/sql`, `ext/mongo`, `ext/tls`, `ext/rod`, `ext/selector`).
+- **Zero-dependency Go 1.27 core**: Core package `github.com/ShellMonster/anansi-spider/anansi` (root module `github.com/ShellMonster/anansi-spider`) uses only the Go 1.27 standard library (`encoding/json/v2`, `uuid.NewV7()`, `iter.Seq2`, generic methods). Heavy backends live in 7 independent `ext/*` submodules (`ext/redis`, `ext/sql`, `ext/mongo`, `ext/tls`, `ext/rod`, `ext/selector`, `ext/js`).
 - **Six System Invariants**: Scoped concurrency slots, Lua-verified fencing tokens, failure-preserving deferrals (`NackDefer`), Post-Ack deduplication, idempotent Upsert defaults, and two-phase graceful shutdown.
 - **Pragmatic defaults**: `robots.txt` enforcement is **strictly OFF by default** (opt in explicitly via `WithRobotsGuard`). `SafeDialer` blocks loopback, private CIDRs, and cloud metadata IPs out of the box when enabled.
 
@@ -95,7 +95,7 @@ Choose the lightest mode that fits your workload and upgrade without rewriting h
 | Mode | Entry Point | State Backend | Best For |
 | :--- | :--- | :--- | :--- |
 | **AirSpider** | `anansi.NewAirSpider` | In-memory (+ optional `WithCheckpointDir`) | Single-node crawls, prototypes, fast local jobs |
-| **Distributed Engine** | `anansi.NewEngine` | `ext/redis` (`Frontier`, `BloomFilter`, `RateLimiter`, `ProxyPool`, `AccountPool`) | Multi-worker horizontal crawling with shared pacing & dedup |
+| **Distributed Engine** | `anansi.NewEngine` | `ext/redis` or `ext/sql` (`Frontier`, `CooldownStore`) + `BloomFilter`, `RateLimiter`, `ProxyPool`, `AccountPool` | Multi-worker horizontal crawling with shared pacing, cooldowns & dedup |
 | **TaskCoordinator** | `anansi.NewTaskCoordinator` | `ext/sql` (`PostgresTaskStore` / `MySQLTaskStore`) + `Frontier` | Durable seed task queues with `lease_until` crash recovery & 1:N fan-out tracking |
 | **BatchCoordinator** | `anansi.NewBatchCoordinator` | `TaskStore` + `BatchStore` + `DistributedLock` | Scheduled recurring crawl cycles with `batch_version` fencing & ETA progress |
 

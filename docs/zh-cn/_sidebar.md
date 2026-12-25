@@ -13,7 +13,7 @@
   * [限速、代理池与账号池](/zh-cn/guide/rate-limit-egress.md)
   * [去重、检查点与抓取预算](/zh-cn/guide/dedup-checkpoint.md)
   * [软封禁、会话与 TLS 指纹](/zh-cn/guide/anti-bot-sessions.md)
-  * [无头浏览器（ext/rod）](/zh-cn/guide/browser-rod.md)
+  * [JS 执行与无头浏览器（ext/js、ext/rod）](/zh-cn/guide/browser-rod.md)
 
 * **解析与存储**
   * [解析、Selector 与订阅源](/zh-cn/guide/selector-parsing.md)

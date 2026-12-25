@@ -63,6 +63,8 @@ func buildFilePipelines() (*anansi.CSVPipeline, *anansi.JSONLPipeline) {
 | :--- | :--- | :--- |
 | **`ext/sql`（PostgreSQL）** | `extsql.NewPostgresPipeline(pool, cfg)` | `pgx/v5` 类型数组 `UNNEST` Upsert（默认 `ConflictUpsert`，批内唯一键去重） |
 | **`ext/sql`（MySQL）** | `extsql.NewMySQLPipeline(db, cfg)` | 分块多行 `ON DUPLICATE KEY UPDATE`（遵守 `65535` 占位符与 `max_allowed_packet` 上限，支持 InnoDB 死锁重试） |
+| **`ext/sql`（Frontier）** | `extsql.NewPostgresFrontier` / `NewMySQLFrontier` | 关系型 Mercator 队列（`FOR UPDATE SKIP LOCKED`、围栏令牌、`NackDefer`、分桶冷却） |
+| **`ext/sql`（冷却存储）** | `extsql.NewPostgresCooldownStore` / `NewMySQLCooldownStore` | 持久化分布式 `HostBreaker` 冷却截止时间（单调 `GREATEST` Upsert） |
 | **`ext/sql`（分布式锁）** | `extsql.NewMySQLDistributedLock(db, opts...)` | 无 Redis 场景下基于固定 `*sql.Conn` 会话级 `GET_LOCK` 的分布式锁，异常时通过 `driver.ErrBadConn` 淘汰污染连接 |
 | **`ext/mongo`** | `extmongo.NewMongoPipeline(db, opts...)` | 分块 MongoDB v2 `BulkWrite` Upsert/Ignore（`WithAutoEnsureUniqueIndex`、防循环引用 `bson:",inline"`） |
 | **`ext/redis`** | `extredis.NewStreamPipeline(cfg, opts...)` | Pipeline 分块 `XADD`，支持 `MAXLEN ~ 100,000` 裁剪（`WireEnvelope` 编码 `StreamRecord`） |
@@ -135,6 +137,83 @@ func buildStorageBackends(
 		return err
 	}
 	return streamPipe.Close()
+}
+```
+
+## 关系型 Frontier 与冷却存储（`ext/sql`）
+
+面向无需 Redis 的 PostgreSQL 或 MySQL 8+ 分布式抓取场景，`ext/sql` 提供关系型 `anansi.Frontier`（同时实现 `anansi.CountingFrontier`）与 `anansi.CooldownStore` 后端：
+
+- **关系型 Frontier（`PostgresFrontier` / `MySQLFrontier`）**：通过 `extsql.EnsurePostgresFrontierSchema` / `extsql.EnsureMySQLFrontierSchema` 幂等建表（`anansi_frontier_requests`、`anansi_frontier_buckets`）。采用事务性 `FOR UPDATE SKIP LOCKED` 认领、原子围栏令牌（不变量 2）、保留失败预算的 `NackDefer`（不变量 3）、分桶 Mercator 冷却，并在 MySQL 中按主键排序写入与自动重试 InnoDB 死锁。
+- **Frontier 配置项（`FrontierOption`）**：`WithFrontierTable`、`WithFrontierBucketsTable`、`WithFrontierPolicy`、`WithFrontierClock` 与 `WithFrontierDefaultLeaseTTL`（默认 `30s`）。
+- **冷却存储（`PostgresCooldownStore` / `MySQLCooldownStore`）**：通过 `extsql.EnsurePostgresCooldownSchema` / `extsql.EnsureMySQLCooldownSchema` 初始化 `anansi_host_cooldowns`，注入 `anansi.NewHostBreaker(anansi.WithBreakerCooldownStore(store))` 即可跨节点共享（支持 `WithCooldownTable`、`WithCooldownClock`）。
+
+```go
+package main
+
+import (
+	"context"
+	stdsql "database/sql"
+	"time"
+
+	"github.com/ShellMonster/anansi-spider/anansi"
+	extsql "github.com/ShellMonster/anansi-spider/ext/sql"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func buildSQLFrontiersAndCooldowns(
+	ctx context.Context,
+	pgPool *pgxpool.Pool,
+	mysqlDB *stdsql.DB,
+) error {
+	// PostgreSQL 关系型 Frontier 与 CooldownStore
+	if err := extsql.EnsurePostgresFrontierSchema(ctx, pgPool); err != nil {
+		return err
+	}
+	if err := extsql.EnsurePostgresCooldownSchema(ctx, pgPool); err != nil {
+		return err
+	}
+	pgFrontier, err := extsql.NewPostgresFrontier(
+		pgPool,
+		"catalog",
+		extsql.WithFrontierDefaultLeaseTTL(45*time.Second),
+	)
+	if err != nil {
+		return err
+	}
+	defer pgFrontier.Close()
+
+	pgCooldowns, err := extsql.NewPostgresCooldownStore(pgPool, "catalog")
+	if err != nil {
+		return err
+	}
+	defer pgCooldowns.Close()
+
+	// MySQL 8+ 关系型 Frontier 与 CooldownStore
+	if err := extsql.EnsureMySQLFrontierSchema(ctx, mysqlDB); err != nil {
+		return err
+	}
+	if err := extsql.EnsureMySQLCooldownSchema(ctx, mysqlDB); err != nil {
+		return err
+	}
+	mysqlFrontier, err := extsql.NewMySQLFrontier(
+		mysqlDB,
+		"catalog",
+		extsql.WithFrontierDefaultLeaseTTL(45*time.Second),
+	)
+	if err != nil {
+		return err
+	}
+	defer mysqlFrontier.Close()
+
+	mysqlCooldowns, err := extsql.NewMySQLCooldownStore(mysqlDB, "catalog")
+	if err != nil {
+		return err
+	}
+	defer mysqlCooldowns.Close()
+
+	_ = anansi.NewHostBreaker(anansi.WithBreakerCooldownStore(pgCooldowns))
+	return nil
 }
 ```
 

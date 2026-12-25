@@ -13,7 +13,7 @@
   * [Rate Limiting, Proxies & Accounts](/guide/rate-limit-egress.md)
   * [Dedup, Checkpoints & Budgets](/guide/dedup-checkpoint.md)
   * [Soft-Block, Sessions & TLS](/guide/anti-bot-sessions.md)
-  * [Headless Browser (ext/rod)](/guide/browser-rod.md)
+  * [JS Execution & Browser (ext/js, ext/rod)](/guide/browser-rod.md)
 
 * **Parsing & Storage**
   * [Parsing, Selector & Feeds](/guide/selector-parsing.md)

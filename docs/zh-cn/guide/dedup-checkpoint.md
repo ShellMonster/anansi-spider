@@ -73,13 +73,13 @@ func selectDedupFilter(ctx context.Context, mode string, rdb goredis.UniversalCl
 
 ## 单机断点续爬检查点（`WithCheckpointDir`）
 
-将 `MemoryFrontier` 中的待抓 URL 与 `MemorySetFilter` / `MemoryBloomFilter` 状态以原子 `WireEnvelope` 文件持久化到 `<dir>/checkpoint.json`（`0700`/`0600` 权限，临时文件 + `fsync` + 原子重命名）：
+将 `MemoryFrontier` 中的待抓 URL、活跃分桶冷却截止时间与 `MemorySetFilter` / `MemoryBloomFilter` 状态以原子 `WireEnvelope` 文件持久化到 `<dir>/checkpoint.json`（`0700`/`0600` 权限，临时文件 + `fsync` + 原子重命名）：
 
 - 按周期自动保存（`WithCheckpointInterval`，默认 `30s`），并在优雅关停时自动落盘一次。
-- 严格**先导出** `CheckpointFrontier.ExportPending()` **再导出** `CheckpointFilter.ExportCheckpoints()`，避免并发的 `InFlight -> Ack -> Filter.AddBatch` 切换产生状态空洞。
-- 使用同一 `WithCheckpointDir` 重启后，`Engine` 自动恢复待抓队列与历史去重状态。
+- 严格**先导出** `CheckpointFrontier.ExportPending()` 与可选的 `CheckpointCooldownFrontier.ExportBucketCooldowns(now)`（持久化至 `CheckpointSnapshot.BucketCooldowns`），**再导出** `CheckpointFilter.ExportCheckpoints()`，避免并发的 `InFlight -> Ack -> Filter.AddBatch` 切换产生状态空洞。
+- 使用同一 `WithCheckpointDir` 重启后，`Engine` 自动恢复待抓队列、历史去重状态以及尚未过期的 `CheckpointSnapshot.BucketCooldowns`（经 `Frontier.CooldownBucket` 写回），确保暂停/重启后不会立即重新冲击仍在冷却中的域名。
 
-在**分布式环境**下，`ext/redis.Frontier` 与 `ext/redis.BloomFilter` 本身即持久化在 Redis 中，重启 Worker 后会自动回收过期的 `:inflight` 租约继续抓取。
+在**分布式环境**下，`ext/redis.Frontier` + `ext/redis.BloomFilter` 以及关系型 `ext/sql` 队列（`PostgresFrontier` / `MySQLFrontier`）本身即持久化待抓请求与分桶冷却状态，重启 Worker 后会自动回收过期租约继续抓取。
 
 ## 深度边界、优先级与 `CrawlBudget`
 

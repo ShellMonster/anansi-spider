@@ -73,13 +73,13 @@ func selectDedupFilter(ctx context.Context, mode string, rdb goredis.UniversalCl
 
 ## Single-Node Resumable Checkpoints (`WithCheckpointDir`)
 
-Persist `MemoryFrontier` pending URLs and `MemorySetFilter` / `MemoryBloomFilter` state to `<dir>/checkpoint.json` as an atomic `WireEnvelope` file (`0700`/`0600` permissions, temp-file + `fsync` + rename):
+Persist `MemoryFrontier` pending URLs, active bucket cooldowns, and `MemorySetFilter` / `MemoryBloomFilter` state to `<dir>/checkpoint.json` as an atomic `WireEnvelope` file (`0700`/`0600` permissions, temp-file + `fsync` + rename):
 
 - Captured periodically (`WithCheckpointInterval`, default `30s`) and automatically on graceful shutdown.
-- Exports `CheckpointFrontier.ExportPending()` **before** `CheckpointFilter.ExportCheckpoints()` so concurrent `InFlight -> Ack -> Filter.AddBatch` transitions can never fall through the gap.
-- On restart with the same `WithCheckpointDir`, `Engine` automatically restores pending requests and dedup state.
+- Exports `CheckpointFrontier.ExportPending()` and optional `CheckpointCooldownFrontier.ExportBucketCooldowns(now)` (persisted in `CheckpointSnapshot.BucketCooldowns`) **before** `CheckpointFilter.ExportCheckpoints()` so concurrent `InFlight -> Ack -> Filter.AddBatch` transitions can never fall through the gap.
+- On restart with the same `WithCheckpointDir`, `Engine` automatically restores pending requests, dedup state, and any unexpired `CheckpointSnapshot.BucketCooldowns` via `Frontier.CooldownBucket` so cooled-down domains are never hammered immediately after pause/resume.
 
-For **distributed resume**, `ext/redis.Frontier` and `ext/redis.BloomFilter` are already durable in Redis; restarting workers reclaims expired `:inflight` leases automatically.
+For **distributed resume**, `ext/redis.Frontier` + `ext/redis.BloomFilter` and relational `ext/sql` frontiers (`PostgresFrontier` / `MySQLFrontier`) persist both queued URLs and bucket cooldowns durably; restarting workers reclaim expired leases automatically.
 
 ## Depth Bounds, Priority & `CrawlBudget`
 

@@ -153,6 +153,6 @@ func buildMemoryAccountPool() *anansi.MemoryAccountPool {
 
 ## Circuit Breaking (`HostBreaker` + `CooldownStore`)
 
-Attach `anansi.BreakerMiddleware(breaker)` to trip exponential host cooldowns (`WithBreakerBase`, `WithBreakerMax`, bounded host map via `WithBreakerMaxHosts`). Optionally attach a persistent `CooldownStore` (`WithBreakerCooldownStore`) to share cooldown deadlines across restarts or replicas.
+Attach `anansi.BreakerMiddleware(breaker)` to trip exponential host cooldowns (`WithBreakerBase`, `WithBreakerMax`, bounded host map via `WithBreakerMaxHosts`). Optionally attach a distributed `CooldownStore` (`WithBreakerCooldownStore`) backed by `ext/redis.NewCooldownStore`, `ext/sql.NewPostgresCooldownStore`, or `ext/sql.NewMySQLCooldownStore` to share monotonic cooldown deadlines across restarts and replicas (see [Soft-Block, Sessions & TLS](anti-bot-sessions.md) and [Pipelines, Delta & Blobs](pipelines-storage.md)).
 
 Local `ErrHostCoolingDown` short-circuits never poison `EgressPlanner`, `ProxyPool`, or `AccountPool`; in `Engine`, they defer cleanly via `NackDefer` + `CooldownBucket` (Invariant 3).
