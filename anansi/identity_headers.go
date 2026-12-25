@@ -113,10 +113,13 @@ var multiLabelPublicSuffixes = map[string]struct{}{
 // value ("none", "same-origin", "same-site", or "cross-site") for a request
 // initiated from sourceURL (e.g., Origin or Referer) to targetURL.
 //
-// It returns "none" when sourceURL is empty or either URL fails CanonicalOrigin,
-// "same-origin" when canonical origins match, "same-site" when schemes match
-// and both hosts share the same registrable domain (eTLD+1), and "cross-site"
-// otherwise (including scheme mismatches, IP literals, and localhost).
+// It returns "none" when sourceURL is empty/whitespace-only, "cross-site" when
+// sourceURL is non-empty but either URL is opaque or fails CanonicalOrigin
+// (e.g., "null", "data:", "file:", "ftp://", or malformed URLs), "same-origin"
+// when canonical origins match, "same-site" when schemes match and both hosts
+// resolve to the same WHATWG HTML §7.1.5 site (registrable domain eTLD+1, or
+// falling back to the canonical host/normalized IP literal when no registrable
+// domain exists, ignoring port), and "cross-site" otherwise.
 func DeriveSecFetchSite(sourceURL, targetURL string) string {
 	if strings.TrimSpace(sourceURL) == "" {
 		return "none"
@@ -124,7 +127,7 @@ func DeriveSecFetchSite(sourceURL, targetURL string) string {
 	srcOrigin, ok1 := CanonicalOrigin(sourceURL)
 	dstOrigin, ok2 := CanonicalOrigin(targetURL)
 	if !ok1 || !ok2 {
-		return "none"
+		return "cross-site"
 	}
 	if srcOrigin == dstOrigin {
 		return "same-origin"
@@ -134,12 +137,26 @@ func DeriveSecFetchSite(sourceURL, targetURL string) string {
 	if srcScheme != dstScheme {
 		return "cross-site"
 	}
-	srcSite := registrableSite(srcHost)
-	dstSite := registrableSite(dstHost)
+	srcSite := siteForHost(srcHost)
+	dstSite := siteForHost(dstHost)
 	if srcSite != "" && srcSite == dstSite {
 		return "same-site"
 	}
 	return "cross-site"
+}
+
+func siteForHost(host string) string {
+	if site := registrableSite(host); site != "" {
+		return site
+	}
+	host = CanonicalHost(host)
+	if host == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.String()
+	}
+	return host
 }
 
 func splitCanonicalOrigin(origin string) (scheme, host string) {

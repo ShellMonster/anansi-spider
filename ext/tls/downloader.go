@@ -109,7 +109,7 @@ func NewDownloaderWithConfig(cfg Config) *Downloader {
 	}
 	d.defaultProfile.compileTemplate()
 
-	effectiveDisableH3 := cfg.DisableHTTP3 || safeDialer != nil || cfg.DialContext != nil
+	effectiveDisableH3 := cfg.DisableHTTP3 || cfg.DisableHTTP2 || safeDialer != nil || cfg.DialContext != nil
 	if cfg.CustomFingerprint != nil {
 		compiled, err := cfg.CustomFingerprint.toProfileWithDisableH3(effectiveDisableH3)
 		if err != nil {

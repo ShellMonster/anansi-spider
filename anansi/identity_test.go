@@ -808,9 +808,12 @@ func TestDeriveSecFetchSite(t *testing.T) {
 	}{
 		{"empty_source", "", "https://example.com/a", "none"},
 		{"whitespace_source", "   ", "https://example.com/a", "none"},
-		{"invalid_source", "null", "https://example.com/a", "none"},
-		{"non_http_source", "ftp://example.com/a", "https://example.com/b", "none"},
-		{"invalid_target", "https://example.com/a", "not-a-url", "none"},
+		{"opaque_null_source", "null", "https://example.com/a", "cross-site"},
+		{"non_http_ftp_source", "ftp://example.com/a", "https://example.com/b", "cross-site"},
+		{"opaque_data_source", "data:text/html,hello", "https://example.com/b", "cross-site"},
+		{"opaque_file_source", "file:///tmp/index.html", "https://example.com/b", "cross-site"},
+		{"malformed_source", "://not-a-valid-url", "https://example.com/b", "cross-site"},
+		{"invalid_target", "https://example.com/a", "not-a-url", "cross-site"},
 		{"exact_same_origin", "https://example.com/a", "https://example.com/b", "same-origin"},
 		{"same_origin_default_port_and_fqdn_dot", "HTTPS://Example.COM.:443/a", "https://example.com/b", "same-origin"},
 		{"same_origin_http_default_port", "http://example.com:80/a", "http://example.com/b", "same-origin"},
@@ -825,15 +828,19 @@ func TestDeriveSecFetchSite(t *testing.T) {
 		{"same_site_co_jp", "https://a.service.co.jp/", "https://b.service.co.jp/", "same-site"},
 		{"cross_site_co_uk_siblings", "https://alpha.co.uk/", "https://beta.co.uk/", "cross-site"},
 		{"cross_site_bare_public_suffix", "https://co.uk/", "https://shop.co.uk/", "cross-site"},
+		{"same_site_bare_public_suffix_different_port", "https://co.uk:8080/a", "https://co.uk:9090/b", "same-site"},
 		{"cross_site_scheme_mismatch_same_host", "http://example.com/a", "https://example.com/b", "cross-site"},
 		{"cross_site_scheme_mismatch_subdomain", "https://app.example.com/a", "http://api.example.com/b", "cross-site"},
 		{"cross_site_different_domains", "https://origin.example.com/", "https://target.other.org/api", "cross-site"},
-		{"cross_site_ipv4_different_port", "https://127.0.0.1:8080/a", "https://127.0.0.1:9090/b", "cross-site"},
+		{"same_site_ipv4_different_port", "https://127.0.0.1:8080/a", "https://127.0.0.1:9090/b", "same-site"},
+		{"cross_site_ipv4_scheme_mismatch", "http://127.0.0.1:8080/a", "https://127.0.0.1:9090/b", "cross-site"},
 		{"cross_site_ipv4_different_ip", "https://1.1.1.1/", "https://8.8.8.8/", "cross-site"},
-		{"cross_site_ipv6_different_port", "https://[::1]:8080/a", "https://[::1]:9090/b", "cross-site"},
-		{"cross_site_localhost_different_port", "https://localhost:8080/a", "https://localhost:9090/b", "cross-site"},
+		{"same_site_ipv6_different_port", "https://[::1]:8080/a", "https://[::1]:9090/b", "same-site"},
+		{"same_site_ipv6_unnormalized_different_port", "https://[0:0::1]:8080/a", "https://[::1]:9090/b", "same-site"},
+		{"same_site_localhost_different_port", "https://localhost:8080/a", "https://localhost:9090/b", "same-site"},
+		{"same_site_localhost_fqdn_dot_different_port", "https://localhost.:8080/a", "https://localhost:9090/b", "same-site"},
 		{"cross_site_localhost_subdomains", "https://a.localhost/x", "https://b.localhost/y", "cross-site"},
-		{"cross_site_single_label_intranet", "https://intranet:8080/a", "https://intranet:9090/b", "cross-site"},
+		{"same_site_single_label_intranet", "https://intranet:8080/a", "https://intranet:9090/b", "same-site"},
 	}
 
 	for _, tc := range cases {
@@ -899,21 +906,33 @@ func TestIdentityMiddlewareSecFetchSiteDerivation(t *testing.T) {
 		t.Fatalf("ModeFetch Referer fallback Sec-Fetch-Site = %q, want cross-site", got)
 	}
 
-	// ModeDocument: derives Sec-Fetch-Site from Referer (same-origin, same-site, cross-site, none).
+	// ModeDocument: derives Sec-Fetch-Site from Origin (first) or Referer (fallback).
 	docCases := []struct {
 		name    string
+		method  string
+		origin  string
 		referer string
 		want    string
 	}{
-		{"no_referer", "", "none"},
-		{"same_origin", "https://api.shop.co.uk/prev", "same-origin"},
-		{"same_site", "https://www.shop.co.uk/home", "same-site"},
-		{"cross_site", "https://search.other.org/q", "cross-site"},
-		{"scheme_downgrade_ref", "http://api.shop.co.uk/prev", "cross-site"},
+		{"no_initiator", http.MethodGet, "", "", "none"},
+		{"same_origin", http.MethodGet, "", "https://api.shop.co.uk/prev", "same-origin"},
+		{"same_site", http.MethodGet, "", "https://www.shop.co.uk/home", "same-site"},
+		{"cross_site", http.MethodGet, "", "https://search.other.org/q", "cross-site"},
+		{"scheme_downgrade_ref", http.MethodGet, "", "http://api.shop.co.uk/prev", "cross-site"},
+		{"post_cross_site_origin_no_referer", http.MethodPost, "https://other.example", "", "cross-site"},
+		{"post_null_origin_no_referer", http.MethodPost, "null", "", "cross-site"},
+		{"post_origin_precedes_referer", http.MethodPost, "https://other.example", "https://api.shop.co.uk/form", "cross-site"},
+		{"post_same_site_origin_no_referer", http.MethodPost, "https://www.shop.co.uk", "", "same-site"},
 	}
 	for _, tc := range docCases {
 		t.Run("mode_document_"+tc.name, func(t *testing.T) {
 			var opts []anansi.RequestOption
+			if tc.method != "" {
+				opts = append(opts, anansi.WithMethod(tc.method))
+			}
+			if tc.origin != "" {
+				opts = append(opts, anansi.WithHeader("Origin", tc.origin))
+			}
 			if tc.referer != "" {
 				opts = append(opts, anansi.WithHeader("Referer", tc.referer))
 			}

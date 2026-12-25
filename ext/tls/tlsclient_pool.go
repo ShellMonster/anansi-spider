@@ -132,10 +132,12 @@ func (e *tlsClientEngine) getClient(
 	}
 
 	// QUIC/UDP dials in tls-client bypass custom DialContext, SafeDialer, and
-	// TargetIP routing, and non-SOCKS5 proxies (HTTP/HTTPS/SOCKS4) only
-	// support TCP and cannot tunnel QUIC/UDP. Force HTTP/3 off whenever any of
-	// those are active.
+	// TargetIP routing; DisableHTTP2 forces HTTP/1.1 (incompatible with HTTP/3
+	// protocol racing); and non-SOCKS5 proxies (HTTP/HTTPS/SOCKS4) only support
+	// TCP and cannot tunnel QUIC/UDP. Force HTTP/3 off whenever any of those
+	// are active.
 	enableH3 := !e.cfg.DisableHTTP3 &&
+		!e.cfg.DisableHTTP2 &&
 		e.safeDialer == nil &&
 		e.cfg.DialContext == nil &&
 		boundIP == "" &&
@@ -279,7 +281,7 @@ func (e *tlsClientEngine) newClient(
 
 	if !enableH3 {
 		opts = append(opts, tls_client.WithDisableHttp3())
-	} else if !e.cfg.DisableHTTP2 && proxySupportsHTTP3(proxyURL) {
+	} else {
 		opts = append(opts, tls_client.WithProtocolRacing())
 	}
 	if e.cfg.DisableHTTP2 {

@@ -1950,6 +1950,7 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 		cases := []struct {
 			name     string
 			mode     anansi.RequestMode
+			method   string
 			url      string
 			headers  map[string]string
 			wantSite string
@@ -1957,12 +1958,14 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 			{
 				name:     "doc_no_referer",
 				mode:     anansi.ModeDocument,
+				method:   http.MethodGet,
 				url:      "https://api.shop.co.uk/page",
 				wantSite: "none",
 			},
 			{
 				name:     "doc_same_origin_referer",
 				mode:     anansi.ModeDocument,
+				method:   http.MethodGet,
 				url:      "https://api.shop.co.uk/page",
 				headers:  map[string]string{"Referer": "https://api.shop.co.uk/home"},
 				wantSite: "same-origin",
@@ -1970,6 +1973,7 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 			{
 				name:     "doc_same_site_referer",
 				mode:     anansi.ModeDocument,
+				method:   http.MethodGet,
 				url:      "https://api.shop.co.uk/page",
 				headers:  map[string]string{"Referer": "https://www.shop.co.uk/home"},
 				wantSite: "same-site",
@@ -1977,14 +1981,43 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 			{
 				name:     "doc_cross_site_referer",
 				mode:     anansi.ModeDocument,
+				method:   http.MethodGet,
 				url:      "https://api.shop.co.uk/page",
 				headers:  map[string]string{"Referer": "https://other.example.com/"},
 				wantSite: "cross-site",
 			},
 			{
-				name: "doc_explicit_sec_fetch_site_preserved",
-				mode: anansi.ModeDocument,
-				url:  "https://api.shop.co.uk/page",
+				name:     "doc_post_cross_site_origin_no_referer",
+				mode:     anansi.ModeDocument,
+				method:   http.MethodPost,
+				url:      "https://api.shop.co.uk/submit",
+				headers:  map[string]string{"Origin": "https://other.example"},
+				wantSite: "cross-site",
+			},
+			{
+				name:     "doc_post_null_origin_no_referer",
+				mode:     anansi.ModeDocument,
+				method:   http.MethodPost,
+				url:      "https://api.shop.co.uk/submit",
+				headers:  map[string]string{"Origin": "null"},
+				wantSite: "cross-site",
+			},
+			{
+				name:   "doc_post_origin_precedes_referer",
+				mode:   anansi.ModeDocument,
+				method: http.MethodPost,
+				url:    "https://api.shop.co.uk/submit",
+				headers: map[string]string{
+					"Origin":  "https://other.example",
+					"Referer": "https://api.shop.co.uk/form",
+				},
+				wantSite: "cross-site",
+			},
+			{
+				name:   "doc_explicit_sec_fetch_site_preserved",
+				mode:   anansi.ModeDocument,
+				method: http.MethodGet,
+				url:    "https://api.shop.co.uk/page",
 				headers: map[string]string{
 					"Referer":        "https://other.example.com/",
 					"Sec-Fetch-Site": "same-origin",
@@ -1994,6 +2027,7 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 			{
 				name:     "fetch_origin_precedes_referer",
 				mode:     anansi.ModeFetch,
+				method:   http.MethodGet,
 				url:      "https://api.shop.co.uk/v1",
 				headers:  map[string]string{"Origin": "https://other.example.com", "Referer": "https://api.shop.co.uk/app"},
 				wantSite: "cross-site",
@@ -2001,6 +2035,7 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 			{
 				name:     "fetch_same_site_origin",
 				mode:     anansi.ModeFetch,
+				method:   http.MethodGet,
 				url:      "https://api.shop.co.uk/v1",
 				headers:  map[string]string{"Origin": "https://www.shop.co.uk"},
 				wantSite: "same-site",
@@ -2008,6 +2043,7 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 			{
 				name:     "fetch_referer_fallback",
 				mode:     anansi.ModeFetch,
+				method:   http.MethodGet,
 				url:      "https://api.shop.co.uk/v1",
 				headers:  map[string]string{"Referer": "https://www.shop.co.uk/app"},
 				wantSite: "same-site",
@@ -2015,13 +2051,23 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 			{
 				name:     "fetch_none_without_origin_or_referer",
 				mode:     anansi.ModeFetch,
+				method:   http.MethodGet,
 				url:      "https://api.shop.co.uk/v1",
 				wantSite: "none",
 			},
 			{
-				name: "fetch_explicit_sec_fetch_site_preserved",
-				mode: anansi.ModeFetch,
-				url:  "https://api.shop.co.uk/v1",
+				name:     "fetch_null_origin_cross_site",
+				mode:     anansi.ModeFetch,
+				method:   http.MethodPost,
+				url:      "https://api.shop.co.uk/v1",
+				headers:  map[string]string{"Origin": "null"},
+				wantSite: "cross-site",
+			},
+			{
+				name:   "fetch_explicit_sec_fetch_site_preserved",
+				mode:   anansi.ModeFetch,
+				method: http.MethodGet,
+				url:    "https://api.shop.co.uk/v1",
 				headers: map[string]string{
 					"Origin":         "https://other.example.com",
 					"Sec-Fetch-Site": "same-site",
@@ -2034,6 +2080,9 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				makeReq := func() *anansi.Request {
 					var opts []anansi.RequestOption
+					if tc.method != "" {
+						opts = append(opts, anansi.WithMethod(tc.method))
+					}
 					for k, v := range tc.headers {
 						opts = append(opts, anansi.WithHeader(k, v))
 					}
@@ -2045,7 +2094,7 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 				}
 
 				// 1. Standalone template path (browserProfile == nil).
-				freqStandalone, err := buildFHTTPRequest(context.Background(), makeReq(), nil, http.MethodGet, ProfileChrome150, true)
+				freqStandalone, err := buildFHTTPRequest(context.Background(), makeReq(), nil, tc.method, ProfileChrome150, true)
 				if err != nil {
 					t.Fatalf("standalone buildFHTTPRequest: %v", err)
 				}
@@ -2055,7 +2104,7 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 
 				// 2. Direct Attempt.Profile path (without IdentityMiddleware).
 				bp := chromeBP.Clone()
-				freqDirect, err := buildFHTTPRequest(context.Background(), makeReq(), &bp, http.MethodGet, ProfileChrome150, true)
+				freqDirect, err := buildFHTTPRequest(context.Background(), makeReq(), &bp, tc.method, ProfileChrome150, true)
 				if err != nil {
 					t.Fatalf("direct buildFHTTPRequest: %v", err)
 				}
@@ -2109,6 +2158,22 @@ func TestSecFetchSiteParityStandaloneAndMiddleware(t *testing.T) {
 				name: "doc_cross_site_referer",
 				mode: anansi.ModeDocument,
 				opts: []anansi.RequestOption{anansi.WithHeader("Referer", "https://other.example.com/link")},
+			},
+			{
+				name: "doc_post_cross_site_origin_no_referer",
+				mode: anansi.ModeDocument,
+				opts: []anansi.RequestOption{
+					anansi.WithMethod(http.MethodPost),
+					anansi.WithHeader("Origin", "https://other.example"),
+				},
+			},
+			{
+				name: "doc_post_null_origin_no_referer",
+				mode: anansi.ModeDocument,
+				opts: []anansi.RequestOption{
+					anansi.WithMethod(http.MethodPost),
+					anansi.WithHeader("Origin", "null"),
+				},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -2184,6 +2249,37 @@ func TestEnableHTTP3ProtocolRacingConfigurations(t *testing.T) {
 		}
 		if string(resp.Body) != "h3-config-ok" {
 			t.Fatalf("body = %q, want h3-config-ok", resp.Body)
+		}
+		dl.tlsClient.mu.RLock()
+		defer dl.tlsClient.mu.RUnlock()
+		if len(dl.tlsClient.pool) != 1 {
+			t.Fatalf("pool size = %d, want 1", len(dl.tlsClient.pool))
+		}
+		for k := range dl.tlsClient.pool {
+			if k.enableH3 {
+				t.Fatalf("expected DisableHTTP2 client enableH3=false, got %+v", k)
+			}
+		}
+	})
+
+	t.Run("disable_http2_with_enable_http3_rejects_h3_only_alpn_eagerly", func(t *testing.T) {
+		dl := NewDownloader(
+			WithEnableHTTP3(true),
+			WithDisableHTTP2(true),
+			WithCustomFingerprint(CustomFingerprint{
+				JA3:           testChromeJA3,
+				ALPNProtocols: []string{"h3"},
+			}),
+		)
+		defer dl.Close()
+		if !errors.Is(dl.Err(), ErrInvalidFingerprint) {
+			t.Fatalf("Downloader.Err() = %v, want ErrInvalidFingerprint", dl.Err())
+		}
+		_, err := dl.Download(context.Background(), &anansi.Attempt{
+			Request: anansi.NewRequest(srv.URL + "/"),
+		})
+		if !errors.Is(err, ErrInvalidFingerprint) {
+			t.Fatalf("Download() err = %v, want ErrInvalidFingerprint", err)
 		}
 	})
 

@@ -192,16 +192,13 @@ func buildFHTTPRequestForAttempt(
 			recordExtra("Sec-Fetch-Mode")
 		}
 		if freq.Header.Get("Sec-Fetch-Site") == "" {
-			src := strings.TrimSpace(freq.Header.Get("Origin"))
-			if src == "" {
-				src = strings.TrimSpace(freq.Header.Get("Referer"))
-			}
-			freq.Header["Sec-Fetch-Site"] = []string{anansi.DeriveSecFetchSite(src, req.URL)}
+			site, _ := deriveRequestSecFetchSite(freq.Header, req.URL)
+			freq.Header["Sec-Fetch-Site"] = []string{site}
 			recordExtra("Sec-Fetch-Site")
 		}
-	} else if applyDefaults && !explicitFetchMode && !callerSetSecFetchSite && emitBrowserFetchDefaults && freq.Header.Get("Sec-Fetch-Site") != "" {
-		if ref := strings.TrimSpace(freq.Header.Get("Referer")); ref != "" {
-			freq.Header["Sec-Fetch-Site"] = []string{anansi.DeriveSecFetchSite(ref, req.URL)}
+	} else if applyDefaults && !explicitFetchMode && !callerSetSecFetchSite && emitBrowserFetchDefaults && strings.EqualFold(strings.TrimSpace(freq.Header.Get("Sec-Fetch-Site")), "none") {
+		if site, ok := deriveRequestSecFetchSite(freq.Header, req.URL); ok {
+			freq.Header["Sec-Fetch-Site"] = []string{site}
 		}
 	}
 
@@ -317,16 +314,22 @@ func isStampedByOverriddenProfile(req *anansi.Request, key string, vals []string
 		case strings.EqualFold(key, "Sec-Fetch-Mode"):
 			return val == "cors"
 		case strings.EqualFold(key, "Sec-Fetch-Site"):
-			return val == deriveRequestSecFetchSite(req, true)
+			var site string
+			if req != nil {
+				site, _ = deriveRequestSecFetchSite(req.Headers, req.URL)
+			} else {
+				site = "none"
+			}
+			return val == site
 		case anansi.IsNavOnlyHeader(key):
 			return false
 		}
 	}
 	if !explicitFetchMode && overridden.Kind != anansi.ProfileCrawler && strings.EqualFold(key, "Sec-Fetch-Site") {
-		if _, hasDefault := overridden.LookupHeader(key); hasDefault {
-			if req != nil && req.Headers != nil {
-				if ref := strings.TrimSpace(req.Headers.Get("Referer")); ref != "" {
-					return val == anansi.DeriveSecFetchSite(ref, req.URL)
+		if expected, hasDefault := overridden.LookupHeader(key); hasDefault && strings.EqualFold(strings.TrimSpace(expected), "none") {
+			if req != nil {
+				if site, ok := deriveRequestSecFetchSite(req.Headers, req.URL); ok {
+					return val == site
 				}
 			}
 		}
@@ -337,18 +340,18 @@ func isStampedByOverriddenProfile(req *anansi.Request, key string, vals []string
 	return false
 }
 
-func deriveRequestSecFetchSite(req *anansi.Request, fetchMode bool) string {
-	if req == nil || req.Headers == nil {
-		return "none"
+func deriveRequestSecFetchSite(headers interface{ Get(string) string }, targetURL string) (string, bool) {
+	if headers == nil {
+		return "none", false
 	}
-	src := ""
-	if fetchMode {
-		src = strings.TrimSpace(req.Headers.Get("Origin"))
+	src := strings.TrimSpace(headers.Get("Origin"))
+	if src == "" {
+		src = strings.TrimSpace(headers.Get("Referer"))
 	}
 	if src == "" {
-		src = strings.TrimSpace(req.Headers.Get("Referer"))
+		return "none", false
 	}
-	return anansi.DeriveSecFetchSite(src, req.URL)
+	return anansi.DeriveSecFetchSite(src, targetURL), true
 }
 
 func isRequestFetchMode(req *anansi.Request) bool {
