@@ -29,29 +29,65 @@
   <link rel="stylesheet" href="assets/theme.css">
 </head>
 <body>
-  <div class="anansi-topbar" aria-hidden="true"></div>
-  <button
-    id="theme-toggle"
-    class="theme-toggle"
-    type="button"
-    aria-label="Toggle dark mode"
-    title="Toggle light/dark mode"
-  >
-    <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-    </svg>
-    <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="5"></circle>
-      <line x1="12" y1="1" x2="12" y2="3"></line>
-      <line x1="12" y1="21" x2="12" y2="23"></line>
-      <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-      <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-      <line x1="1" y1="12" x2="3" y2="12"></line>
-      <line x1="21" y1="12" x2="23" y2="12"></line>
-      <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-      <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-    </svg>
-  </button>
+  <header class="anansi-topbar" role="banner">
+    <a id="anansi-mobile-brand" class="anansi-mobile-brand" href="#/" aria-label="Anansi Spider">
+      <img src="assets/logo.svg" alt="Anansi Spider" width="22" height="22">
+      <span>Anansi Spider</span>
+    </a>
+    <div class="anansi-topbar-actions">
+      <button
+        id="locale-toggle"
+        class="topbar-btn topbar-locale-btn"
+        type="button"
+        aria-label="Switch to Simplified Chinese"
+        title="切换到简体中文"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="2" y1="12" x2="22" y2="12"></line>
+          <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+        </svg>
+        <span id="locale-toggle-label">中文</span>
+      </button>
+      <button
+        id="theme-toggle"
+        class="topbar-btn theme-toggle"
+        type="button"
+        aria-label="Toggle dark mode"
+        title="Toggle light/dark mode"
+      >
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="5"></circle>
+          <line x1="12" y1="1" x2="12" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="23"></line>
+          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+          <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+          <line x1="1" y1="12" x2="3" y2="12"></line>
+          <line x1="21" y1="12" x2="23" y2="12"></line>
+          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+          <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+        </svg>
+      </button>
+      <a
+        id="github-link"
+        class="topbar-btn topbar-github-btn"
+        href="https://github.com/ShellMonster/anansi-spider"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="GitHub repository"
+        title="GitHub"
+      >
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"></path>
+        </svg>
+      </a>
+    </div>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
   <div id="app">Loading Anansi Spider docs...</div>
 
@@ -71,6 +107,7 @@
 
   <script>
     var ANANSI_THEME_KEY = 'anansi-docs-theme';
+    var ANANSI_REPO_URL = 'https://github.com/ShellMonster/anansi-spider';
     var ANANSI_MERMAID_CDN = 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js';
     var anansiMermaidQueue = Promise.resolve();
     var anansiMermaidLoadPromise = null;
@@ -81,6 +118,38 @@
 
     function isZhLocale() {
       return /^#\/zh-cn(?:\/|$|\?)/.test(window.location.hash || '');
+    }
+
+    function getOppositeLocaleHash(hash) {
+      var raw = String(hash || '#/').split('?')[0];
+      var matchZh = raw.match(/^#\/zh-cn(\/.*)?$/);
+      if (matchZh) {
+        var restEn = matchZh[1] || '/';
+        return '#' + (restEn === '/' ? '/' : restEn);
+      }
+      var rest = raw.replace(/^#/, '') || '/';
+      if (rest === '/' || rest === '') {
+        return '#/zh-cn/';
+      }
+      return '#/zh-cn' + (rest.charAt(0) === '/' ? rest : '/' + rest);
+    }
+
+    function syncLocaleUI() {
+      var zh = isZhLocale();
+      document.documentElement.setAttribute('lang', zh ? 'zh-CN' : 'en');
+      var localeBtn = document.getElementById('locale-toggle');
+      var localeLabel = document.getElementById('locale-toggle-label');
+      if (localeLabel) {
+        localeLabel.textContent = zh ? 'EN' : '中文';
+      }
+      if (localeBtn) {
+        localeBtn.setAttribute('aria-label', zh ? 'Switch to English' : '切换到简体中文');
+        localeBtn.setAttribute('title', zh ? 'Switch to English' : '切换到简体中文');
+      }
+      var mobileBrand = document.getElementById('anansi-mobile-brand');
+      if (mobileBrand) {
+        mobileBrand.setAttribute('href', zh ? '#/zh-cn/' : '#/');
+      }
     }
 
     function escapeMermaidHTML(str) {
@@ -97,6 +166,181 @@
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+    }
+
+    /* ========================================================================
+       CJK Bold Preprocessor (beforeEach)
+       Safely converts **...** adjacent to CJK/full-width punctuation or
+       containing boundary punctuation/backticks into <strong>...</strong>
+       while skipping fenced code blocks, inline code spans, and HTML tags.
+       ======================================================================== */
+
+    var ANANSI_CJK_BOUNDARY_RE = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\u2018-\u201f]/;
+    var ANANSI_PUNCT_BOUNDARY_RE = /[^\w\u4e00-\u9fff]/;
+
+    function preprocessCJKStrongLine(line) {
+      if (line.indexOf('**') === -1) {
+        return line;
+      }
+      var isTableRow = /^\s*\|/.test(line);
+      var out = '';
+      var i = 0;
+      var len = line.length;
+
+      while (i < len) {
+        var ch = line.charAt(i);
+
+        // Preserve escaped characters verbatim
+        if (ch === '\\' && i + 1 < len) {
+          out += line.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+
+        // Preserve inline code spans verbatim
+        if (ch === '`') {
+          var tickEnd = i;
+          while (tickEnd < len && line.charAt(tickEnd) === '`') {
+            tickEnd++;
+          }
+          var ticks = line.slice(i, tickEnd);
+          var closeIdx = line.indexOf(ticks, tickEnd);
+          if (closeIdx !== -1) {
+            out += line.slice(i, closeIdx + ticks.length);
+            i = closeIdx + ticks.length;
+            continue;
+          }
+          out += ticks;
+          i = tickEnd;
+          continue;
+        }
+
+        // Preserve HTML tags verbatim
+        if (ch === '<' && /^<[a-zA-Z/!][^>]*>/.test(line.slice(i))) {
+          var gtIdx = line.indexOf('>', i);
+          if (gtIdx !== -1) {
+            out += line.slice(i, gtIdx + 1);
+            i = gtIdx + 1;
+            continue;
+          }
+        }
+
+        // Match **...**
+        if (
+          ch === '*' &&
+          i + 1 < len &&
+          line.charAt(i + 1) === '*' &&
+          (i === 0 || line.charAt(i - 1) !== '*') &&
+          line.charAt(i + 2) !== '*' &&
+          i + 2 < len &&
+          !/\s/.test(line.charAt(i + 2))
+        ) {
+          var j = i + 2;
+          var found = -1;
+          while (j < len) {
+            var cj = line.charAt(j);
+            if (cj === '\\' && j + 1 < len) {
+              j += 2;
+              continue;
+            }
+            if (cj === '`') {
+              var innerTickEnd = j;
+              while (innerTickEnd < len && line.charAt(innerTickEnd) === '`') {
+                innerTickEnd++;
+              }
+              var innerTicks = line.slice(j, innerTickEnd);
+              var innerClose = line.indexOf(innerTicks, innerTickEnd);
+              if (innerClose !== -1) {
+                j = innerClose + innerTicks.length;
+                continue;
+              }
+              j = innerTickEnd;
+              continue;
+            }
+            if (isTableRow && cj === '|') {
+              break;
+            }
+            if (
+              cj === '*' &&
+              j + 1 < len &&
+              line.charAt(j + 1) === '*' &&
+              line.charAt(j + 2) !== '*' &&
+              j > i + 2 &&
+              !/\s/.test(line.charAt(j - 1))
+            ) {
+              found = j;
+              break;
+            }
+            j++;
+          }
+
+          if (found !== -1) {
+            var inner = line.slice(i + 2, found);
+            var before = i > 0 ? line.charAt(i - 1) : '';
+            var after = found + 2 < len ? line.charAt(found + 2) : '';
+            var first = inner.charAt(0);
+            var last = inner.charAt(inner.length - 1);
+            var needsStrong =
+              ANANSI_CJK_BOUNDARY_RE.test(before) ||
+              ANANSI_CJK_BOUNDARY_RE.test(after) ||
+              ANANSI_CJK_BOUNDARY_RE.test(first) ||
+              ANANSI_CJK_BOUNDARY_RE.test(last) ||
+              ANANSI_PUNCT_BOUNDARY_RE.test(first) ||
+              ANANSI_PUNCT_BOUNDARY_RE.test(last);
+
+            if (needsStrong) {
+              out += '<strong>' + inner + '</strong>';
+            } else {
+              out += '**' + inner + '**';
+            }
+            i = found + 2;
+            continue;
+          }
+        }
+
+        out += ch;
+        i++;
+      }
+
+      return out;
+    }
+
+    function preprocessCJKStrong(markdown) {
+      if (!markdown || markdown.indexOf('**') === -1) {
+        return markdown;
+      }
+      var lines = String(markdown).split('\n');
+      var inFence = false;
+      var fenceChar = '';
+      var fenceLen = 0;
+
+      for (var idx = 0; idx < lines.length; idx++) {
+        var line = lines[idx];
+        var fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+        if (fenceMatch) {
+          var marker = fenceMatch[1];
+          if (!inFence) {
+            inFence = true;
+            fenceChar = marker.charAt(0);
+            fenceLen = marker.length;
+          } else if (
+            marker.charAt(0) === fenceChar &&
+            marker.length >= fenceLen &&
+            /^\s*(`{3,}|~{3,})\s*$/.test(line)
+          ) {
+            inFence = false;
+            fenceChar = '';
+            fenceLen = 0;
+          }
+          continue;
+        }
+        if (inFence) {
+          continue;
+        }
+        lines[idx] = preprocessCJKStrongLine(line);
+      }
+
+      return lines.join('\n');
     }
 
     function normalizeMermaidCode(code) {
@@ -157,9 +401,9 @@
         theme: 'base',
         fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', 'Microsoft YaHei', sans-serif",
         flowchart: {
-          nodeSpacing: 22,
-          rankSpacing: 36,
-          wrappingWidth: 170,
+          nodeSpacing: 16,
+          rankSpacing: 30,
+          wrappingWidth: 150,
           useMaxWidth: true
         },
         themeVariables: isDark
@@ -725,15 +969,81 @@
     }
 
     syncThemeToggleLabel(getAnansiTheme());
+    syncLocaleUI();
 
-    (function bindThemeToggle() {
-      var btn = document.getElementById('theme-toggle');
-      if (btn) {
-        btn.addEventListener('click', function () {
+    (function bindGlobalControls() {
+      var themeBtn = document.getElementById('theme-toggle');
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
           var next = getAnansiTheme() === 'dark' ? 'light' : 'dark';
           applyAnansiTheme(next, true);
         });
       }
+
+      var localeBtn = document.getElementById('locale-toggle');
+      if (localeBtn) {
+        localeBtn.addEventListener('click', function () {
+          var nextHash = getOppositeLocaleHash(window.location.hash || '#/');
+          if (window.location.hash !== nextHash) {
+            window.location.hash = nextHash;
+          }
+        });
+      }
+
+      var backdrop = document.getElementById('sidebar-backdrop');
+      if (backdrop) {
+        backdrop.addEventListener('click', function () {
+          document.body.classList.remove('close');
+        });
+      }
+
+      window.addEventListener('hashchange', function () {
+        syncLocaleUI();
+        if (window.innerWidth <= 768) {
+          document.body.classList.remove('close');
+        }
+      });
+
+      // Global search shortcuts: Cmd/Ctrl+K or '/' to focus search; Escape to clear & blur
+      document.addEventListener('keydown', function (ev) {
+        if (anansiLightbox && anansiLightbox.isOpen()) {
+          return;
+        }
+        var searchInput = document.querySelector('.search input[type="search"], .search input');
+        if (!searchInput) {
+          return;
+        }
+        var isK = (ev.metaKey || ev.ctrlKey) && ev.key && ev.key.toLowerCase() === 'k';
+        var activeEl = document.activeElement;
+        var inEditable =
+          activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.tagName === 'SELECT' ||
+            activeEl.isContentEditable);
+        var isSlash = !ev.metaKey && !ev.ctrlKey && !ev.altKey && ev.key === '/' && !inEditable;
+
+        if (isK || isSlash) {
+          ev.preventDefault();
+          if (window.innerWidth <= 768 && !document.body.classList.contains('close')) {
+            document.body.classList.add('close');
+          }
+          searchInput.focus();
+          if (typeof searchInput.select === 'function') {
+            searchInput.select();
+          }
+          return;
+        }
+
+        if (ev.key === 'Escape' && activeEl === searchInput) {
+          if (searchInput.value) {
+            searchInput.value = '';
+            searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          searchInput.blur();
+        }
+      });
+
       if (window.matchMedia) {
         var mq = window.matchMedia('(prefers-color-scheme: dark)');
         var onSystemChange = function (ev) {
@@ -751,6 +1061,680 @@
         }
       }
     })();
+
+    /* ========================================================================
+       Search Input UX (Magnifier + ⌘K / / badge + floating results)
+       ======================================================================== */
+
+    function enhanceSearch() {
+      var wrap = document.querySelector('.search .input-wrap');
+      if (!wrap || wrap.dataset.anansiEnhanced === '1') {
+        return;
+      }
+      var input = wrap.querySelector('input');
+      if (!input) {
+        return;
+      }
+      wrap.dataset.anansiEnhanced = '1';
+
+      var svgNS = 'http://www.w3.org/2000/svg';
+      var icon = document.createElementNS(svgNS, 'svg');
+      icon.setAttribute('class', 'search-icon');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('fill', 'none');
+      icon.setAttribute('stroke', 'currentColor');
+      icon.setAttribute('stroke-width', '2');
+      icon.setAttribute('stroke-linecap', 'round');
+      icon.setAttribute('stroke-linejoin', 'round');
+      icon.setAttribute('aria-hidden', 'true');
+      var circle = document.createElementNS(svgNS, 'circle');
+      circle.setAttribute('cx', '11');
+      circle.setAttribute('cy', '11');
+      circle.setAttribute('r', '7');
+      var line = document.createElementNS(svgNS, 'line');
+      line.setAttribute('x1', '21');
+      line.setAttribute('y1', '21');
+      line.setAttribute('x2', '16.65');
+      line.setAttribute('y2', '16.65');
+      icon.appendChild(circle);
+      icon.appendChild(line);
+      wrap.insertBefore(icon, wrap.firstChild);
+
+      var isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+      var kbd = document.createElement('kbd');
+      kbd.className = 'search-kbd';
+      kbd.setAttribute('aria-hidden', 'true');
+      kbd.textContent = isMac ? '⌘K' : '/';
+      wrap.appendChild(kbd);
+
+      var syncHasValue = function () {
+        wrap.classList.toggle('has-value', Boolean(input.value && input.value.length > 0));
+      };
+      input.addEventListener('input', syncHasValue);
+      var clearBtn = wrap.querySelector('.clear-button');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', function () {
+          window.setTimeout(syncHasValue, 0);
+        });
+      }
+      syncHasValue();
+    }
+
+    /* ========================================================================
+       Sticky Right TOC + Mobile Collapsible TOC + Scrollspy
+       ======================================================================== */
+
+    var anansiTocCleanup = null;
+
+    function buildTOC() {
+      if (typeof anansiTocCleanup === 'function') {
+        anansiTocCleanup();
+        anansiTocCleanup = null;
+      }
+
+      var oldAside = document.querySelector('.anansi-toc');
+      if (oldAside && oldAside.parentNode) {
+        oldAside.parentNode.removeChild(oldAside);
+      }
+      var oldMobile = document.querySelector('.anansi-toc-mobile');
+      if (oldMobile && oldMobile.parentNode) {
+        oldMobile.parentNode.removeChild(oldMobile);
+      }
+
+      var section = document.querySelector('.markdown-section');
+      var content = document.querySelector('.content');
+      if (!section || !content) {
+        document.body.classList.remove('has-toc');
+        return;
+      }
+
+      var headings = Array.prototype.slice.call(section.querySelectorAll('h2[id], h3[id]'));
+      if (headings.length < 2) {
+        document.body.classList.remove('has-toc');
+        return;
+      }
+
+      var zh = isZhLocale();
+      var titleText = zh ? '本页目录' : 'On this page';
+      var baseHash = (window.location.hash || '#/').split('?')[0];
+
+      function cleanHeadingText(el) {
+        var anchor = el.querySelector('a.anchor');
+        var raw = anchor ? anchor.textContent : el.textContent;
+        return String(raw || '').replace(/\s+/g, ' ').trim();
+      }
+
+      function createTocList(isMobile, detailsEl) {
+        var ul = document.createElement('ul');
+        ul.className = 'anansi-toc-list';
+        headings.forEach(function (h) {
+          var id = h.id;
+          var level = h.tagName.toLowerCase() === 'h3' ? 'h3' : 'h2';
+          var li = document.createElement('li');
+          li.className = 'anansi-toc-item anansi-toc-' + level;
+
+          var a = document.createElement('a');
+          a.className = 'anansi-toc-link';
+          a.href = baseHash + '?id=' + encodeURIComponent(id);
+          a.setAttribute('data-target-id', id);
+          a.textContent = cleanHeadingText(h);
+          a.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            var target = document.getElementById(id);
+            if (target) {
+              target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              setActive(id);
+              if (window.history && typeof window.history.replaceState === 'function') {
+                try {
+                  window.history.replaceState(null, '', baseHash + '?id=' + encodeURIComponent(id));
+                } catch (_) {
+                  // Ignore history restrictions.
+                }
+              }
+            }
+            if (isMobile && detailsEl) {
+              detailsEl.open = false;
+            }
+          });
+          li.appendChild(a);
+          ul.appendChild(li);
+        });
+        return ul;
+      }
+
+      // Desktop Sticky Right Rail
+      var aside = document.createElement('aside');
+      aside.className = 'anansi-toc';
+      aside.setAttribute('aria-label', titleText);
+
+      var tocInner = document.createElement('div');
+      tocInner.className = 'anansi-toc-inner';
+
+      var headingLabel = document.createElement('div');
+      headingLabel.className = 'anansi-toc-title';
+      headingLabel.textContent = titleText;
+
+      var nav = document.createElement('nav');
+      nav.className = 'anansi-toc-nav';
+      var desktopList = createTocList(false, null);
+      nav.appendChild(desktopList);
+
+      tocInner.appendChild(headingLabel);
+      tocInner.appendChild(nav);
+      aside.appendChild(tocInner);
+      content.appendChild(aside);
+      document.body.classList.add('has-toc');
+
+      // Mobile / Tablet Collapsible TOC (< 1280px, when >= 3 headings)
+      if (headings.length >= 3) {
+        var details = document.createElement('details');
+        details.className = 'anansi-toc-mobile';
+
+        var summary = document.createElement('summary');
+        summary.className = 'anansi-toc-mobile-summary';
+
+        var sumLabel = document.createElement('span');
+        sumLabel.textContent = titleText;
+
+        var svgNS = 'http://www.w3.org/2000/svg';
+        var chev = document.createElementNS(svgNS, 'svg');
+        chev.setAttribute('class', 'anansi-toc-mobile-chevron');
+        chev.setAttribute('viewBox', '0 0 24 24');
+        chev.setAttribute('fill', 'none');
+        chev.setAttribute('stroke', 'currentColor');
+        chev.setAttribute('stroke-width', '2');
+        chev.setAttribute('stroke-linecap', 'round');
+        chev.setAttribute('stroke-linejoin', 'round');
+        chev.setAttribute('aria-hidden', 'true');
+        var poly = document.createElementNS(svgNS, 'polyline');
+        poly.setAttribute('points', '6 9 12 15 18 9');
+        chev.appendChild(poly);
+
+        summary.appendChild(sumLabel);
+        summary.appendChild(chev);
+        details.appendChild(summary);
+        details.appendChild(createTocList(true, details));
+
+        var heroCards = section.querySelector('.anansi-cards');
+        var heroBox = section.querySelector('.anansi-hero');
+        var h1 = section.querySelector('h1');
+        if (heroCards && heroCards.parentNode === section) {
+          section.insertBefore(details, heroCards.nextSibling);
+        } else if (heroBox && heroBox.parentNode === section) {
+          section.insertBefore(details, heroBox.nextSibling);
+        } else if (h1 && h1.parentNode === section) {
+          section.insertBefore(details, h1.nextSibling);
+        } else {
+          section.insertBefore(details, section.firstChild);
+        }
+      }
+
+      // Scrollspy: IntersectionObserver + scroll-top tie-breaker
+      var linkById = Object.create(null);
+      var desktopLinks = desktopList.querySelectorAll('a.anansi-toc-link');
+      for (var i = 0; i < desktopLinks.length; i++) {
+        var tid = desktopLinks[i].getAttribute('data-target-id');
+        if (tid) {
+          linkById[tid] = desktopLinks[i];
+        }
+      }
+
+      var currentActiveId = '';
+      function setActive(id) {
+        if (!id || id === currentActiveId) {
+          return;
+        }
+        if (currentActiveId && linkById[currentActiveId]) {
+          linkById[currentActiveId].classList.remove('active');
+        }
+        currentActiveId = id;
+        var nextLink = linkById[id];
+        if (nextLink) {
+          nextLink.classList.add('active');
+        }
+      }
+
+      function computeActiveHeadingId() {
+        var docEl = document.documentElement;
+        var scrollTop = window.pageYOffset || docEl.scrollTop || 0;
+        var maxScroll = docEl.scrollHeight - window.innerHeight;
+        if (maxScroll > 0 && scrollTop >= maxScroll - 4) {
+          return headings[headings.length - 1].id;
+        }
+        var threshold = 112;
+        var chosen = headings[0].id;
+        for (var k = 0; k < headings.length; k++) {
+          var rect = headings[k].getBoundingClientRect();
+          if (rect.top <= threshold) {
+            chosen = headings[k].id;
+          } else {
+            break;
+          }
+        }
+        return chosen;
+      }
+
+      var rafPending = false;
+      function syncScrollSpy() {
+        if (rafPending) {
+          return;
+        }
+        rafPending = true;
+        window.requestAnimationFrame(function () {
+          rafPending = false;
+          setActive(computeActiveHeadingId());
+        });
+      }
+
+      var observer = null;
+      if (typeof window.IntersectionObserver === 'function') {
+        observer = new IntersectionObserver(
+          function () {
+            syncScrollSpy();
+          },
+          {
+            rootMargin: '-72px 0px -65% 0px',
+            threshold: [0, 1]
+          }
+        );
+        headings.forEach(function (h) {
+          observer.observe(h);
+        });
+      }
+
+      window.addEventListener('scroll', syncScrollSpy, { passive: true });
+      setActive(computeActiveHeadingId());
+
+      anansiTocCleanup = function () {
+        if (observer) {
+          observer.disconnect();
+          observer = null;
+        }
+        window.removeEventListener('scroll', syncScrollSpy);
+      };
+    }
+
+    /* ========================================================================
+       34px Code Block Header Bar + Built-in Copy Button
+       ======================================================================== */
+
+    var ANANSI_LANG_LABELS = {
+      go: 'Go',
+      golang: 'Go',
+      bash: 'Bash',
+      sh: 'Bash',
+      shell: 'Shell',
+      zsh: 'Shell',
+      sql: 'SQL',
+      postgres: 'SQL',
+      postgresql: 'SQL',
+      mysql: 'SQL',
+      json: 'JSON',
+      jsonc: 'JSON',
+      yaml: 'YAML',
+      yml: 'YAML',
+      text: 'Text',
+      txt: 'Text',
+      plaintext: 'Text',
+      lua: 'Lua',
+      toml: 'TOML',
+      html: 'HTML',
+      xml: 'XML',
+      css: 'CSS',
+      js: 'JavaScript',
+      javascript: 'JavaScript',
+      ts: 'TypeScript',
+      typescript: 'TypeScript',
+      md: 'Markdown',
+      markdown: 'Markdown',
+      py: 'Python',
+      python: 'Python',
+      dockerfile: 'Dockerfile',
+      docker: 'Dockerfile',
+      http: 'HTTP',
+      diff: 'Diff'
+    };
+
+    function formatCodeLang(raw) {
+      var key = String(raw || '').trim().toLowerCase();
+      if (!key) {
+        return 'Text';
+      }
+      if (Object.prototype.hasOwnProperty.call(ANANSI_LANG_LABELS, key)) {
+        return ANANSI_LANG_LABELS[key];
+      }
+      return key.length <= 4 ? key.toUpperCase() : key.charAt(0).toUpperCase() + key.slice(1);
+    }
+
+    function copyTextToClipboard(text) {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return navigator.clipboard.writeText(text);
+      }
+      return new Promise(function (resolve, reject) {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          var ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          if (ok) {
+            resolve();
+          } else {
+            reject(new Error('execCommand copy failed'));
+          }
+        } catch (err) {
+          reject(err);
+        }
+      });
+    }
+
+    function buildCopyButtonContent(copied, zh) {
+      var label = copied ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy');
+      var icon = copied
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+      return icon + '<span>' + label + '</span>';
+    }
+
+    function enhanceCodeBlocks() {
+      var section = document.querySelector('.markdown-section');
+      if (!section) {
+        return;
+      }
+      var zh = isZhLocale();
+      var pres = section.querySelectorAll('pre');
+      for (var i = 0; i < pres.length; i++) {
+        var pre = pres[i];
+        if (
+          !pre.parentNode ||
+          pre.classList.contains('mermaid') ||
+          pre.querySelector('.mermaid') ||
+          pre.parentElement.classList.contains('anansi-code-frame')
+        ) {
+          continue;
+        }
+        var langAttr = pre.getAttribute('data-lang') || '';
+        if (!langAttr) {
+          var codeEl = pre.querySelector('code');
+          if (codeEl && codeEl.className) {
+            var m = codeEl.className.match(/lang(?:uage)?-([a-zA-Z0-9_-]+)/);
+            if (m) {
+              langAttr = m[1];
+            }
+          }
+        }
+
+        var frame = document.createElement('div');
+        frame.className = 'anansi-code-frame';
+
+        var header = document.createElement('div');
+        header.className = 'anansi-code-header';
+
+        var langBadge = document.createElement('span');
+        langBadge.className = 'anansi-code-lang';
+        langBadge.textContent = formatCodeLang(langAttr);
+
+        var copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'anansi-code-copy';
+        copyBtn.setAttribute('aria-label', zh ? '复制代码' : 'Copy code');
+        copyBtn.innerHTML = buildCopyButtonContent(false, zh);
+
+        (function (targetPre, btn, isZh) {
+          var resetTimer = null;
+          btn.addEventListener('click', function () {
+            var code = targetPre.querySelector('code');
+            var text = code ? code.textContent : targetPre.textContent;
+            copyTextToClipboard(text || '').then(function () {
+              btn.classList.add('is-copied');
+              btn.innerHTML = buildCopyButtonContent(true, isZh);
+              if (resetTimer) {
+                window.clearTimeout(resetTimer);
+              }
+              resetTimer = window.setTimeout(function () {
+                btn.classList.remove('is-copied');
+                btn.innerHTML = buildCopyButtonContent(false, isZh);
+              }, 1800);
+            }).catch(function () {
+              // Ignore clipboard errors in non-secure contexts.
+            });
+          });
+        })(pre, copyBtn, zh);
+
+        header.appendChild(langBadge);
+        header.appendChild(copyBtn);
+
+        pre.parentNode.insertBefore(frame, pre);
+        frame.appendChild(header);
+        frame.appendChild(pre);
+      }
+    }
+
+    /* ========================================================================
+       Zero-Dep GitHub Alerts (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION])
+       ======================================================================== */
+
+    var ANANSI_ALERT_META = {
+      note: {
+        en: 'Note',
+        zh: '说明',
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>'
+      },
+      tip: {
+        en: 'Tip',
+        zh: '提示',
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"></path><path d="M10 22h4"></path><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"></path></svg>'
+      },
+      important: {
+        en: 'Important',
+        zh: '重要',
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="15" x2="12.01" y2="15"></line></svg>'
+      },
+      warning: {
+        en: 'Warning',
+        zh: '警告',
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>'
+      },
+      caution: {
+        en: 'Caution',
+        zh: '注意',
+        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>'
+      }
+    };
+
+    function enhanceAlerts() {
+      var section = document.querySelector('.markdown-section');
+      if (!section) {
+        return;
+      }
+      var zh = isZhLocale();
+      var quotes = section.querySelectorAll('blockquote');
+      for (var i = 0; i < quotes.length; i++) {
+        var bq = quotes[i];
+        if (bq.classList.contains('anansi-callout')) {
+          continue;
+        }
+        var firstP = bq.querySelector('p');
+        if (!firstP || firstP.parentNode !== bq) {
+          continue;
+        }
+        var html = firstP.innerHTML || '';
+        var match = html.match(/^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*\/?>|\r?\n|\s+)?/i);
+        if (!match) {
+          continue;
+        }
+        var type = match[1].toLowerCase();
+        var meta = ANANSI_ALERT_META[type];
+        if (!meta) {
+          continue;
+        }
+        var rest = html.slice(match[0].length);
+        if (rest.trim()) {
+          firstP.innerHTML = rest;
+        } else {
+          bq.removeChild(firstP);
+        }
+
+        bq.classList.add('anansi-callout', 'anansi-callout-' + type);
+        var titleDiv = document.createElement('div');
+        titleDiv.className = 'anansi-callout-title';
+        titleDiv.innerHTML = meta.svg + '<span>' + (zh ? meta.zh : meta.en) + '</span>';
+        bq.insertBefore(titleDiv, bq.firstChild);
+      }
+    }
+
+    /* ========================================================================
+       Auto-Breadcrumbs & Document Footer
+       ======================================================================== */
+
+    function normalizeRouteForMatch(hash) {
+      var raw = String(hash || '#/').split('?')[0].replace(/\/+$/, '');
+      if (!raw || raw === '#') {
+        return '#/';
+      }
+      return raw.replace(/\.md$/i, '');
+    }
+
+    function enhanceBreadcrumbs() {
+      var section = document.querySelector('.markdown-section');
+      if (!section) {
+        return;
+      }
+      var existing = section.querySelector('.anansi-breadcrumb');
+      if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
+      if (section.querySelector('.anansi-hero')) {
+        return;
+      }
+      var curNorm = normalizeRouteForMatch(window.location.hash || '#/');
+      if (curNorm === '#/' || curNorm === '#/README' || curNorm === '#/zh-cn' || curNorm === '#/zh-cn/README') {
+        return;
+      }
+
+      var activeLink = document.querySelector('.sidebar-nav li.active > a');
+      if (!activeLink) {
+        var allLinks = document.querySelectorAll('.sidebar-nav a[href^="#/"]');
+        for (var i = 0; i < allLinks.length; i++) {
+          if (normalizeRouteForMatch(allLinks[i].getAttribute('href')) === curNorm) {
+            activeLink = allLinks[i];
+            break;
+          }
+        }
+      }
+      if (!activeLink) {
+        return;
+      }
+
+      var pageTitle = (activeLink.textContent || '').trim();
+      var groupLi = activeLink.closest('.sidebar-nav > ul > li');
+      var catEl = groupLi ? groupLi.querySelector(':scope > p, :scope > strong') : null;
+      var catTitle = catEl ? (catEl.textContent || '').trim() : '';
+      if (!catTitle || !pageTitle) {
+        return;
+      }
+
+      var h1 = section.querySelector('h1');
+      if (!h1 || !h1.parentNode) {
+        return;
+      }
+
+      var nav = document.createElement('nav');
+      nav.className = 'anansi-breadcrumb';
+      nav.setAttribute('aria-label', isZhLocale() ? '当前位置' : 'Breadcrumb');
+
+      var catSpan = document.createElement('span');
+      catSpan.className = 'anansi-bc-cat';
+      catSpan.textContent = catTitle;
+
+      var sepSpan = document.createElement('span');
+      sepSpan.className = 'anansi-bc-sep';
+      sepSpan.setAttribute('aria-hidden', 'true');
+      sepSpan.textContent = '/';
+
+      var pageSpan = document.createElement('span');
+      pageSpan.className = 'anansi-bc-page';
+      pageSpan.textContent = pageTitle;
+
+      nav.appendChild(catSpan);
+      nav.appendChild(sepSpan);
+      nav.appendChild(pageSpan);
+
+      h1.parentNode.insertBefore(nav, h1);
+    }
+
+    function resolveCurrentDocPath() {
+      var raw = String(window.location.hash || '#/').split('?')[0];
+      raw = raw.replace(/^#\/?/, '').replace(/^\/+/, '');
+      if (!raw) {
+        return 'docs/README.md';
+      }
+      if (raw === 'zh-cn' || raw === 'zh-cn/') {
+        return 'docs/zh-cn/README.md';
+      }
+      if (raw.slice(-1) === '/') {
+        raw = raw + 'README.md';
+      } else if (!/\.md$/i.test(raw)) {
+        raw = raw + '.md';
+      }
+      return 'docs/' + raw;
+    }
+
+    function enhanceDocFooter() {
+      var section = document.querySelector('.markdown-section');
+      if (!section) {
+        return;
+      }
+      var existing = section.querySelector('.anansi-doc-footer');
+      if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
+
+      var zh = isZhLocale();
+      var docPath = resolveCurrentDocPath();
+      var editURL = ANANSI_REPO_URL + '/blob/main/' + docPath;
+
+      var footer = document.createElement('footer');
+      footer.className = 'anansi-doc-footer';
+
+      var editLink = document.createElement('a');
+      editLink.className = 'anansi-edit-link';
+      editLink.href = editURL;
+      editLink.target = '_blank';
+      editLink.rel = 'noopener noreferrer';
+      editLink.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>' +
+        '<path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>' +
+        '</svg>' +
+        '<span>' + (zh ? '在 GitHub 上编辑此页' : 'Edit this page on GitHub') + '</span>';
+
+      var meta = document.createElement('span');
+      meta.className = 'anansi-footer-meta';
+      meta.textContent = zh ? 'MITNC-1.0 · Go 1.27 零依赖核心' : 'MITNC-1.0 · Go 1.27 Zero-Dep Core';
+
+      footer.appendChild(editLink);
+      footer.appendChild(meta);
+      section.appendChild(footer);
+
+      // Keep footer positioned after docsify-pagination if pagination mounts later in same turn
+      window.setTimeout(function () {
+        var curSection = document.querySelector('.markdown-section');
+        var curFooter = curSection ? curSection.querySelector('.anansi-doc-footer') : null;
+        var pager = curSection ? curSection.querySelector('.docsify-pagination-container') : null;
+        if (curSection && curFooter && pager && curFooter.nextElementSibling === pager) {
+          curSection.appendChild(curFooter);
+        }
+      }, 0);
+    }
+
+    /* ========================================================================
+       Prefetcher
+       ======================================================================== */
 
     var anansiPrefetch = (function createMarkdownPrefetcher() {
       var MAX_CONCURRENT = 2;
@@ -918,6 +1902,10 @@
       };
     })();
 
+    /* ========================================================================
+       Table Layout & Scroll Fade Cue
+       ======================================================================== */
+
     function measureTableCellVisualWidth(text) {
       var width = 0;
       for (var i = 0; i < text.length; i++) {
@@ -937,6 +1925,29 @@
       return width;
     }
 
+    function syncTableScrollCue(wrap) {
+      if (!wrap) {
+        return;
+      }
+      var scrollable = wrap.scrollWidth > wrap.clientWidth + 1;
+      wrap.classList.toggle('is-scrollable', scrollable);
+      if (scrollable) {
+        var atEnd = wrap.scrollLeft + wrap.clientWidth >= wrap.scrollWidth - 2;
+        wrap.classList.toggle('is-scrolled-end', atEnd);
+      } else {
+        wrap.classList.remove('is-scrolled-end');
+      }
+    }
+
+    function syncAllTableScrollCues() {
+      var wraps = document.querySelectorAll('.markdown-section .table-wrap');
+      for (var i = 0; i < wraps.length; i++) {
+        syncTableScrollCue(wraps[i]);
+      }
+    }
+
+    window.addEventListener('resize', syncAllTableScrollCues, { passive: true });
+
     function enhanceTables() {
       var section = document.querySelector('.markdown-section');
       if (!section) {
@@ -955,14 +1966,28 @@
           }
         }
 
+        if (wrap.dataset.scrollCueBound !== '1') {
+          wrap.dataset.scrollCueBound = '1';
+          (function (w) {
+            w.addEventListener('scroll', function () {
+              syncTableScrollCue(w);
+            }, { passive: true });
+          })(wrap);
+        }
+
         var headerRow = table.querySelector('thead tr') || table.querySelector('tr');
         var cols = 0;
+        var rightAlignedCols = 0;
         if (headerRow && headerRow.children) {
           for (var c = 0; c < headerRow.children.length; c++) {
-            var cellTag = headerRow.children[c].tagName;
+            var cell = headerRow.children[c];
+            var cellTag = cell.tagName;
             if (cellTag === 'TH' || cellTag === 'TD') {
-              var span = parseInt(headerRow.children[c].getAttribute('colspan') || '1', 10);
+              var span = parseInt(cell.getAttribute('colspan') || '1', 10);
               cols += isNaN(span) || span < 1 ? 1 : span;
+              if ((cell.getAttribute('align') || '').toLowerCase() === 'right') {
+                rightAlignedCols++;
+              }
             }
           }
         }
@@ -971,13 +1996,43 @@
         table.dataset.cols = colsStr;
         wrap.dataset.cols = colsStr;
 
-        var isWide = cols >= 4;
+        var isNumeric = cols >= 5 && rightAlignedCols >= 3;
+        table.classList.toggle('table-numeric', isNumeric);
+        wrap.classList.toggle('table-numeric', isNumeric);
+
+        var isWide = cols >= 4 && !isNumeric;
         table.classList.toggle('table-wide', isWide);
         wrap.classList.toggle('table-wide', isWide);
 
+        // Tag compact rightmost columns (e.g. "main.go ↗") so they don't bloat table width
+        if (cols >= 4 && table.rows && table.rows.length > 1) {
+          var lastColIdx = cols - 1;
+          var compactLast = true;
+          for (var cr = 0; cr < table.rows.length; cr++) {
+            var lastCell = table.rows[cr].cells && table.rows[cr].cells[lastColIdx];
+            if (!lastCell) {
+              compactLast = false;
+              break;
+            }
+            var lastText = (lastCell.textContent || '').replace(/\s+/g, ' ').trim();
+            if (measureTableCellVisualWidth(lastText) > 12) {
+              compactLast = false;
+              break;
+            }
+          }
+          if (compactLast) {
+            for (var tr = 0; tr < table.rows.length; tr++) {
+              var lc = table.rows[tr].cells && table.rows[tr].cells[lastColIdx];
+              if (lc) {
+                lc.classList.add('col-compact');
+              }
+            }
+          }
+        }
+
         var isKeyCol = false;
         var isIndexCol = false;
-        if (cols >= 3 && table.rows && table.rows.length > 0) {
+        if (cols >= 3 && !isNumeric && table.rows && table.rows.length > 0) {
           isKeyCol = true;
           isIndexCol = true;
           for (var r = 0; r < table.rows.length; r++) {
@@ -1009,20 +2064,22 @@
 
         table.classList.toggle('table-key-col', isKeyCol);
         table.classList.toggle('table-index-col', isKeyCol && isIndexCol);
+        syncTableScrollCue(wrap);
       }
+      window.requestAnimationFrame(syncAllTableScrollCues);
     }
 
     window.$docsify = {
-      name: '<span class="brand-wrap"><img src="assets/logo.svg" alt="Anansi Spider" class="brand-logo" width="26" height="26"><span class="brand-text">Anansi Spider</span></span>',
+      name: '<span class="brand-wrap"><img src="assets/logo.svg" alt="Anansi Spider" class="brand-logo" width="24" height="24"><span class="brand-text">Anansi Spider</span><span class="brand-version">v0.1.0</span></span>',
       nameLink: {
         '/zh-cn/': '#/zh-cn/',
         '/': '#/'
       },
-      repo: 'ShellMonster/anansi-spider',
+      repo: '',
       relativePath: true,
       loadSidebar: true,
       loadNavbar: true,
-      subMaxLevel: 3,
+      subMaxLevel: 0,
       auto2top: true,
       mergeNavbar: true,
       alias: {
@@ -1046,6 +2103,18 @@
         },
         namespace: 'anansi-spider-docs'
       },
+      pagination: {
+        crossChapter: true,
+        crossChapterText: true,
+        previousText: {
+          '/zh-cn/': '上一篇',
+          '/': 'Previous'
+        },
+        nextText: {
+          '/zh-cn/': '下一篇',
+          '/': 'Next'
+        }
+      },
       markdown: {
         renderer: {
           code: function (code, lang) {
@@ -1059,8 +2128,19 @@
       },
       plugins: [
         function (hook) {
+          hook.beforeEach(function (content) {
+            return preprocessCJKStrong(content);
+          });
+
           hook.doneEach(function () {
+            syncLocaleUI();
+            enhanceSearch();
+            enhanceBreadcrumbs();
+            enhanceAlerts();
+            enhanceCodeBlocks();
             enhanceTables();
+            buildTOC();
+            enhanceDocFooter();
             renderAllMermaid(false);
             anansiPrefetch.scheduleSidebarIdlePrefetch();
           });
@@ -1070,7 +2150,6 @@
   </script>
   <script src="https://cdn.jsdelivr.net/npm/docsify@4/lib/docsify.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/docsify@4/lib/plugins/search.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/docsify-copy-code@2/dist/docsify-copy-code.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/docsify-pagination@2/dist/docsify-pagination.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-go.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1/components/prism-bash.min.js" defer></script>

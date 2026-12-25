@@ -7,53 +7,38 @@ Anansi Spider 是一款分布式 Go 1.27 网络爬虫框架，围绕零依赖核
 ```mermaid
 flowchart TB
     subgraph Scheduling ["1. 调度与出口规划"]
-        Seed["Spider.Seed (iter.Seq2 / SeedURLs / SeedRequests)"]
-        FilterCheck["按需启用 Filter.ContainsBatch"]
-        Frontier["Frontier (Mercator 双层调度)"]
-        Acct["可选 AccountPool.Acquire"]
-        Egress["EgressPlanner (Power-of-K + PeekPacing)"]
-        ProxyPool["ProxyPool (本地快照缓存)"]
-        RateLimiter["RateLimiter (GCRA + TTL 并发槽)"]
-
-        Seed --> FilterCheck
-        FilterCheck --> Frontier
-        Frontier -->|"PopBatch -> Lease"| Acct
-        Acct --> Egress
-        Egress --> ProxyPool
-        Egress --> RateLimiter
-        Egress -->|"节流或饱和时 NackDefer"| Frontier
+        Seed["Spider.Seed<br/>(iter.Seq2)"] --> FilterCheck["Filter.Contains<br/>(按需启用)"]
+        FilterCheck --> Frontier["Frontier<br/>(Mercator)"]
+        Frontier -->|"PopBatch"| Acct["Account /<br/>SessionPool"]
+        Acct --> Egress["EgressPlanner<br/>(Power-of-K)"]
+        ProxyPool["ProxyPool<br/>(快照缓存)"] -.->|"采样 K 个"| Egress
+        RateLimiter["RateLimiter<br/>(GCRA + 槽位)"] -.->|"预留与槽位"| Egress
+        Egress -.->|"NackDefer"| Frontier
     end
 
     subgraph Execution ["2. 下载与解析"]
-        Downloader["中间件链 -> Downloader (HTTP / ext/tls / ext/rod)"]
-        Validator["Validator 与 Router.Lookup"]
-        Handler["HandlerFunc(ctx, *Scope, *Response)"]
-        DLQ["DeadLetterSink + FailedHandler"]
+        Downloader["中间件 -> Downloader<br/>(HTTP / ext/tls / ext/rod)"]
+        Validator["Validator 与<br/>Router"]
+        Handler["HandlerFunc<br/>(ctx, *Scope, *Response)"]
+        DLQ["DeadLetterSink<br/>+ FailedHandler"]
 
-        Downloader -->|"立即释放并发槽"| Validator
+        Downloader -->|"释放并发槽"| Validator
         Validator --> Handler
-        Downloader -->|"策略拒绝 / 致命错误 / 达最大重试"| DLQ
+        Downloader -.->|"致命 / 达重试上限"| DLQ
     end
 
     subgraph Commit ["3. CommitBarrier 与 Ack 后处理"]
-        ItemBuf["列式 ItemBuffer"]
-        Pipeline["Pipeline (PG UNNEST / MySQL / Mongo / CSV / JSONL)"]
-        Barrier["CommitBarrier (引用计数 M:N)"]
-        BloomAdd["Filter.AddBatch"]
-        Listener["EventListener -> 控制面"]
-
-        ItemBuf -->|"刷盘 ItemBatch"| Pipeline
-        Pipeline -->|"批次提交完成"| Barrier
-        Barrier -->|"TaskCommitted / TaskDeadLettered"| Listener
+        ItemBuf["列式<br/>ItemBuffer"] -->|"刷盘"| Pipeline["Pipeline<br/>(PG / MySQL / Mongo / CSV)"]
+        Pipeline -->|"已提交"| Barrier["CommitBarrier<br/>(引用计数 M:N)"]
+        Barrier -->|"仅 Ack 后"| BloomAdd["Filter.AddBatch"]
+        Barrier -->|"TaskEvents"| Listener["EventListener<br/>-> 控制面"]
     end
 
-    Egress -->|"Attempt + 并发槽租约"| Downloader
-    Downloader -->|"ErrHostCoolingDown: NackDefer + CooldownBucket"| Frontier
+    Egress -->|"Attempt + 槽位"| Downloader
+    Downloader -.->|"冷却退避"| Frontier
     Handler -->|"EmitRequest"| Barrier
-    Handler -->|"EmitItem / EmitUpdateItem"| ItemBuf
-    Barrier -->|"推送子请求"| Frontier
-    Barrier -->|"AckBatch (围栏令牌)"| Frontier
-    Frontier -->|"仅 Ack 后执行 (若配置 Filter)"| BloomAdd
+    Handler -->|"EmitItem"| ItemBuf
+    Barrier -.->|"子请求与 Ack"| Frontier
 ```
 
 - **投种与入队前去重**：拉模式 `iter.Seq2[*Request, error]`（`Spider.Seed`）、深度门禁（`WithMaxDepth`、`WithDepthPriority`）、队列/在途活跃去重（`FilterRepeat`）以及按需启用的历史 `Filter.ContainsBatch`。
