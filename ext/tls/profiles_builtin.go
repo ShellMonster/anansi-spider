@@ -85,15 +85,14 @@ var (
 	}
 )
 
-func makeChromeProfile(version string) Profile {
-	key := "chrome_" + version
+func makeChromeProfileWithKey(name, tlsKey, version string) Profile {
 	ua := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + version + ".0.0.0 Safari/537.36"
 	secCHUA, _ := anansi.ChromiumSecCHUA("Google Chrome", version, version+".0.0.0")
 	p := Profile{
-		Name:         key,
+		Name:         name,
 		Browser:      "chrome",
 		Mobile:       false,
-		TLSClientKey: key,
+		TLSClientKey: tlsKey,
 		UserAgent:    ua,
 		HeaderOrder:  slices.Clone(chromeHeaderOrder),
 		DefaultHeaders: http.Header{
@@ -112,6 +111,11 @@ func makeChromeProfile(version string) Profile {
 	}
 	p.compileTemplate()
 	return p
+}
+
+func makeChromeProfile(version string) Profile {
+	key := "chrome_" + version
+	return makeChromeProfileWithKey(key, key, version)
 }
 
 func makeFirefoxProfile(version string) Profile {
@@ -269,6 +273,14 @@ var builtinProfileMap = func() map[string]Profile {
 	m["android"] = ProfileOkHttp4Android13
 	m["crawler"] = ProfileChrome133
 
+	// Chrome PSK variants with coherent UA, Sec-CH-UA, and HeaderOrder so
+	// case-insensitive LookupProfile("chrome_150_psk" / "chrome_150_PSK") works
+	// without falling back to headerless tls-client stubs.
+	for _, ver := range []string{"131", "133", "144", "146", "150", "152", "154"} {
+		pskKey := "chrome_" + ver + "_PSK"
+		m[strings.ToLower(pskKey)] = makeChromeProfileWithKey(pskKey, pskKey, ver)
+	}
+
 	// Root anansi.BrowserProfile.TLSKey bridge aliases ensuring 100% of built-in
 	// root profiles (Desktop Chrome, Mobile Chrome, Firefox, Safari, Edge, Crawler)
 	// resolve cleanly to verified bogdanfinn/tls-client profiles.
@@ -276,6 +288,9 @@ var builtinProfileMap = func() map[string]Profile {
 	m["chrome_134"] = ProfileChrome133
 	m["chrome_132_android"] = ProfileChrome133
 	m["chrome_133_android"] = ProfileChrome133
+	m["chrome_144_android"] = ProfileChrome144
+	m["chrome_146_android"] = ProfileChrome146
+	m["chrome_150_android"] = ProfileChrome150
 	m["firefox_134"] = ProfileFirefox135
 	m["safari_17_6"] = ProfileSafari27_2
 	m["safari_18_2"] = ProfileSafari27_2
