@@ -135,3 +135,12 @@ var (
 	// lockReleaseScript verifies fencing token atomically before deleting the lock.
 	lockReleaseScript = mustLoadLuaScript("lock_release.lua")
 )
+
+// --- HostBreaker CooldownStore Lua Scripts (EVALSHA auto-cached) ---
+
+var (
+	// cooldownSetScript atomically and monotonically updates a host cooldown
+	// deadline and its key TTL without ever shortening an existing longer
+	// deadline or TTL.
+	cooldownSetScript = mustLoadLuaScript("cooldown_set.lua", "_common.lua")
+)
