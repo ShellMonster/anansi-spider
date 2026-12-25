@@ -12,9 +12,14 @@ import (
 	"time"
 
 	"github.com/ShellMonster/anansi-spider/anansi"
+	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+func sqlMicroTime(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Microsecond)
+}
 
 type cooldownKey struct {
 	spider string
@@ -45,20 +50,20 @@ func (db *memCooldownDB) get(spider, host string) (cooldownRow, bool) {
 	return r, ok
 }
 
-func (db *memCooldownDB) upsert(spider, host string, until, updatedAt time.Time, onlyUpdateTimestampIfExtended bool) {
+func (db *memCooldownDB) upsert(spider, host string, until, updatedAt time.Time) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
+	until = sqlMicroTime(until)
+	updatedAt = sqlMicroTime(updatedAt)
 	k := cooldownKey{spider: spider, host: host}
 	cur, exists := db.rows[k]
 	if !exists {
-		db.rows[k] = cooldownRow{until: until.UTC(), updatedAt: updatedAt.UTC()}
+		db.rows[k] = cooldownRow{until: until, updatedAt: updatedAt}
 		return
 	}
 	if until.After(cur.until) {
-		cur.until = until.UTC()
-		cur.updatedAt = updatedAt.UTC()
-	} else if !onlyUpdateTimestampIfExtended {
-		cur.updatedAt = updatedAt.UTC()
+		cur.until = until
+		cur.updatedAt = updatedAt
 	}
 	db.rows[k] = cur
 }
@@ -85,7 +90,7 @@ func (e *statefulPGCooldownExec) Exec(_ context.Context, query string, args ...a
 
 	switch {
 	case strings.HasPrefix(query, "INSERT INTO "):
-		e.db.upsert(args[0].(string), args[1].(string), args[2].(time.Time), args[3].(time.Time), false)
+		e.db.upsert(args[0].(string), args[1].(string), args[2].(time.Time), args[3].(time.Time))
 		return pgconn.NewCommandTag("INSERT 0 1"), nil
 	case strings.HasPrefix(query, "DELETE FROM "):
 		n := e.db.del(args[0].(string), args[1].(string))
@@ -118,7 +123,20 @@ func (e *statefulPGCooldownExec) Close() {
 }
 
 type statefulMySQLCooldownExec struct {
-	db *memCooldownDB
+	db      *memCooldownDB
+	failMu  sync.Mutex
+	failErr []error
+}
+
+func (e *statefulMySQLCooldownExec) popFailErr() error {
+	e.failMu.Lock()
+	defer e.failMu.Unlock()
+	if len(e.failErr) == 0 {
+		return nil
+	}
+	err := e.failErr[0]
+	e.failErr = e.failErr[1:]
+	return err
 }
 
 func (e *statefulMySQLCooldownExec) ExecContext(_ context.Context, query string, args ...any) (stdsql.Result, error) {
@@ -126,9 +144,16 @@ func (e *statefulMySQLCooldownExec) ExecContext(_ context.Context, query string,
 	e.db.queries = append(e.db.queries, query)
 	e.db.mu.Unlock()
 
+	if err := e.popFailErr(); err != nil {
+		return nil, err
+	}
+
 	switch {
 	case strings.HasPrefix(query, "INSERT INTO "):
-		e.db.upsert(args[0].(string), args[1].(string), args[2].(time.Time), args[3].(time.Time), true)
+		if len(args) != 7 {
+			return nil, fmt.Errorf("unexpected MySQL cooldown INSERT args len %d, want 7", len(args))
+		}
+		e.db.upsert(args[0].(string), args[1].(string), args[2].(time.Time), args[3].(time.Time))
 		return fakeSQLResult{affected: 1}, nil
 	case strings.HasPrefix(query, "DELETE FROM "):
 		n := e.db.del(args[0].(string), args[1].(string))
@@ -226,8 +251,9 @@ func TestCooldownStore_ConstructorValidation(t *testing.T) {
 	if pgStore.spider != "default" || !strings.Contains(pgStore.setSQL, `"crawler"."custom_cooldowns"`) {
 		t.Fatalf("unexpected PG store spider=%q sql=%s", pgStore.spider, pgStore.setSQL)
 	}
-	if !strings.Contains(pgStore.setSQL, `GREATEST(t."cooldown_until", EXCLUDED."cooldown_until")`) {
-		t.Fatalf("PG setSQL missing monotonic GREATEST: %s", pgStore.setSQL)
+	if !strings.Contains(pgStore.setSQL, `GREATEST(t."cooldown_until", EXCLUDED."cooldown_until")`) ||
+		!strings.Contains(pgStore.setSQL, `WHERE EXCLUDED."cooldown_until" > t."cooldown_until"`) {
+		t.Fatalf("PG setSQL missing monotonic GREATEST/WHERE guard: %s", pgStore.setSQL)
 	}
 
 	myStore, err := NewMySQLCooldownStore(&fakeSQLExec{}, "", WithCooldownTable("crawler.custom_cooldowns"))
@@ -237,9 +263,12 @@ func TestCooldownStore_ConstructorValidation(t *testing.T) {
 	if myStore.spider != "default" || !strings.Contains(myStore.setSQL, "`crawler`.`custom_cooldowns`") {
 		t.Fatalf("unexpected MySQL store spider=%q sql=%s", myStore.spider, myStore.setSQL)
 	}
-	if !strings.Contains(myStore.setSQL, "AS incoming ON DUPLICATE KEY UPDATE") ||
-		!strings.Contains(myStore.setSQL, "GREATEST(`cooldown_until`, incoming.`cooldown_until`)") {
-		t.Fatalf("MySQL setSQL missing monotonic upsert: %s", myStore.setSQL)
+	if strings.Contains(myStore.setSQL, "AS incoming") || strings.Contains(myStore.setSQL, "VALUES(") {
+		t.Fatalf("MySQL setSQL must avoid AS incoming and VALUES(): %s", myStore.setSQL)
+	}
+	if !strings.Contains(myStore.setSQL, "CAST(? AS DATETIME(6))") ||
+		!strings.Contains(myStore.setSQL, "GREATEST(`cooldown_until`, CAST(? AS DATETIME(6)))") {
+		t.Fatalf("MySQL setSQL missing CAST(? AS DATETIME(6)) monotonic upsert: %s", myStore.setSQL)
 	}
 	// Verify updated_at is evaluated BEFORE cooldown_until (MySQL left-to-right SET rule).
 	if strings.Index(myStore.setSQL, "`updated_at` = IF(") > strings.Index(myStore.setSQL, "`cooldown_until` = GREATEST(") {
@@ -303,18 +332,20 @@ func TestCooldownStore_BehaviorAndHostBreakerIntegration(t *testing.T) {
 			store := b.build(t, db, "shop", clock)
 			otherSpider := b.build(t, db, "news", clock)
 
-			// 1. Absent & empty host no-ops.
+			// 1. Absent, empty, & dot-only host no-ops (SSOT anansi.CanonicalHost).
 			if u, ok, err := store.GetCooldown(ctx, "example.com"); err != nil || ok || !u.IsZero() {
 				t.Fatalf("absent GetCooldown = (%v, %v, %v), want (zero, false, nil)", u, ok, err)
 			}
-			if err := store.SetCooldown(ctx, "   ", now.Add(time.Minute)); err != nil {
-				t.Fatalf("empty host SetCooldown: %v", err)
-			}
-			if u, ok, err := store.GetCooldown(ctx, ""); err != nil || ok || !u.IsZero() {
-				t.Fatalf("empty host GetCooldown = (%v, %v, %v)", u, ok, err)
-			}
-			if err := store.ClearCooldown(ctx, " \t "); err != nil {
-				t.Fatalf("empty host ClearCooldown: %v", err)
+			for _, emptyHost := range []string{"", "   ", " \t ", ".", "..."} {
+				if err := store.SetCooldown(ctx, emptyHost, now.Add(time.Minute)); err != nil {
+					t.Fatalf("empty/dot host %q SetCooldown: %v", emptyHost, err)
+				}
+				if u, ok, err := store.GetCooldown(ctx, emptyHost); err != nil || ok || !u.IsZero() {
+					t.Fatalf("empty/dot host %q GetCooldown = (%v, %v, %v)", emptyHost, u, ok, err)
+				}
+				if err := store.ClearCooldown(ctx, emptyHost); err != nil {
+					t.Fatalf("empty/dot host %q ClearCooldown: %v", emptyHost, err)
+				}
 			}
 
 			// 2. Non-future deadline is a safe no-op.
@@ -328,14 +359,16 @@ func TestCooldownStore_BehaviorAndHostBreakerIntegration(t *testing.T) {
 				t.Fatalf("non-future deadline should not persist: ok=%v err=%v", ok, err)
 			}
 
-			// 3. Normalization + Monotonic deadline extension.
+			// 3. Normalization (including FQDN trailing dots) + Monotonic deadline extension.
 			t1 := now.Add(5 * time.Minute)
-			if err := store.SetCooldown(ctx, "  API.Example.COM ", t1); err != nil {
+			if err := store.SetCooldown(ctx, "  API.Example.COM. ", t1); err != nil {
 				t.Fatalf("SetCooldown(t1): %v", err)
 			}
-			got, ok, err := store.GetCooldown(ctx, "api.example.com")
-			if err != nil || !ok || !got.Equal(t1) {
-				t.Fatalf("GetCooldown(t1) = (%v, %v, %v), want (%v, true, nil)", got, ok, err, t1)
+			for _, lookup := range []string{"api.example.com", "api.example.com.", "API.EXAMPLE.COM..."} {
+				got, ok, err := store.GetCooldown(ctx, lookup)
+				if err != nil || !ok || !got.Equal(t1) {
+					t.Fatalf("GetCooldown(%q) = (%v, %v, %v), want (%v, true, nil)", lookup, got, ok, err, t1)
+				}
 			}
 
 			// Spider isolation.
@@ -343,21 +376,19 @@ func TestCooldownStore_BehaviorAndHostBreakerIntegration(t *testing.T) {
 				t.Fatalf("spider isolation violated: ok=%v err=%v", ok, err)
 			}
 
-			// Shorter future deadline MUST NOT shorten existing deadline.
+			// Shorter future deadline MUST NOT shorten existing deadline or overwrite updated_at.
 			advance(10 * time.Second)
 			shorter := now.Add(1 * time.Minute)
-			if err := store.SetCooldown(ctx, "api.example.com", shorter); err != nil {
+			if err := store.SetCooldown(ctx, "api.example.com.", shorter); err != nil {
 				t.Fatalf("SetCooldown(shorter): %v", err)
 			}
-			got, ok, err = store.GetCooldown(ctx, "API.EXAMPLE.COM")
+			got, ok, err := store.GetCooldown(ctx, "API.EXAMPLE.COM")
 			if err != nil || !ok || !got.Equal(t1) {
 				t.Fatalf("monotonicity violated: got (%v, %v, %v), want %v", got, ok, err, t1)
 			}
-			if b.mysql {
-				row, _ := db.get("shop", "api.example.com")
-				if row.updatedAt.Equal(clock()) {
-					t.Fatalf("MySQL updated_at should not advance when cooldown was not extended")
-				}
+			row, _ := db.get("shop", "api.example.com")
+			if row.updatedAt.Equal(clock()) {
+				t.Fatalf("%s updated_at should not advance when cooldown was not extended", b.name)
 			}
 
 			// Longer future deadline extends.
@@ -481,5 +512,110 @@ func TestMySQLCooldownStore_DateTimeWithoutParseTime(t *testing.T) {
 	got, ok, err := store.GetCooldown(ctx, "raw.example.com")
 	if err != nil || !ok || !got.Equal(wantUntil) {
 		t.Fatalf("GetCooldown raw []byte DATETIME(6) = (%v, %v, %v), want (%v, true, nil)", got, ok, err, wantUntil)
+	}
+}
+
+func TestCooldownStore_SubMicrosecondCeilingAndHostBreaker(t *testing.T) {
+	exact := time.Date(2026, 12, 25, 10, 0, 0, 123_000, time.UTC)
+	if got := ceilToMicrosecond(exact); !got.Equal(exact) {
+		t.Fatalf("ceilToMicrosecond(exact) = %v, want %v", got, exact)
+	}
+	sub := time.Date(2026, 12, 25, 10, 0, 0, 123_500, time.UTC)
+	wantCeil := time.Date(2026, 12, 25, 10, 0, 0, 124_000, time.UTC)
+	if got := ceilToMicrosecond(sub); !got.Equal(wantCeil) {
+		t.Fatalf("ceilToMicrosecond(sub) = %v, want %v", got, wantCeil)
+	}
+
+	backends := []struct {
+		name  string
+		build func(t *testing.T, db *memCooldownDB, clock func() time.Time) cooldownStoreCloser
+	}{
+		{
+			name: "Postgres",
+			build: func(t *testing.T, db *memCooldownDB, clock func() time.Time) cooldownStoreCloser {
+				s, err := NewPostgresCooldownStore(&statefulPGCooldownExec{db: db}, "shop", WithCooldownClock(clock))
+				if err != nil {
+					t.Fatalf("NewPostgresCooldownStore: %v", err)
+				}
+				return s
+			},
+		},
+		{
+			name: "MySQL",
+			build: func(t *testing.T, db *memCooldownDB, clock func() time.Time) cooldownStoreCloser {
+				s, err := NewMySQLCooldownStore(&statefulMySQLCooldownExec{db: db}, "shop", WithCooldownClock(clock))
+				if err != nil {
+					t.Fatalf("NewMySQLCooldownStore: %v", err)
+				}
+				return s
+			},
+		},
+	}
+
+	for _, b := range backends {
+		t.Run(b.name, func(t *testing.T) {
+			ctx := context.Background()
+			db := newMemCooldownDB()
+			now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+			clock := func() time.Time { return now }
+			store := b.build(t, db, clock)
+
+			// Direct sub-microsecond deadline must survive SQL microsecond truncation.
+			if err := store.SetCooldown(ctx, "sub.example.com.", now.Add(500*time.Nanosecond)); err != nil {
+				t.Fatalf("SetCooldown(500ns): %v", err)
+			}
+			got, ok, err := store.GetCooldown(ctx, "sub.example.com")
+			if err != nil || !ok || !got.Equal(now.Add(time.Microsecond)) {
+				t.Fatalf("GetCooldown(500ns) = (%v, %v, %v), want (%v, true, nil)", got, ok, err, now.Add(time.Microsecond))
+			}
+
+			// HostBreaker with sub-microsecond base must NOT have local cooldown wiped on read-back.
+			breaker := anansi.NewHostBreaker(
+				anansi.WithBreakerBase(500*time.Nanosecond),
+				anansi.WithBreakerClock(clock),
+				anansi.WithBreakerCooldownStore(store),
+			)
+			breaker.TripContext(ctx, "micro.example.com.")
+			if rem, cooling := breaker.CooldownContext(ctx, "micro.example.com"); !cooling || rem <= 0 {
+				t.Fatalf("HostBreaker CooldownContext = (%v, %v), want active cooldown", rem, cooling)
+			}
+			if breaker.AllowContext(ctx, "micro.example.com") {
+				t.Fatal("HostBreaker AllowContext = true immediately after 500ns TripContext")
+			}
+		})
+	}
+}
+
+func TestMySQLCooldownStore_DeadlockRetry(t *testing.T) {
+	ctx := context.Background()
+	db := newMemCooldownDB()
+	exec := &statefulMySQLCooldownExec{
+		db: db,
+		failErr: []error{
+			&mysql.MySQLError{Number: mysqlErrLockDeadlock, Message: "deadlock"},
+			&mysql.MySQLError{Number: mysqlErrLockWaitTimeout, Message: "lock wait"},
+		},
+	}
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	store, err := NewMySQLCooldownStore(exec, "shop", WithCooldownClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("NewMySQLCooldownStore: %v", err)
+	}
+
+	want := now.Add(2 * time.Minute)
+	if err := store.SetCooldown(ctx, "retry.example.com", want); err != nil {
+		t.Fatalf("SetCooldown after transient 1213/1205: %v", err)
+	}
+	got, ok, err := store.GetCooldown(ctx, "retry.example.com")
+	if err != nil || !ok || !got.Equal(want) {
+		t.Fatalf("GetCooldown = (%v, %v, %v), want (%v, true, nil)", got, ok, err, want)
+	}
+
+	exec.failErr = []error{&mysql.MySQLError{Number: mysqlErrLockDeadlock, Message: "deadlock"}}
+	if err := store.ClearCooldown(ctx, "retry.example.com"); err != nil {
+		t.Fatalf("ClearCooldown after transient 1213: %v", err)
+	}
+	if _, ok, err := store.GetCooldown(ctx, "retry.example.com"); err != nil || ok {
+		t.Fatalf("GetCooldown after ClearCooldown = (ok=%v, err=%v), want false", ok, err)
 	}
 }

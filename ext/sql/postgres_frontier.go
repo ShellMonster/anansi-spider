@@ -94,16 +94,18 @@ func (f *PostgresFrontier) PushBatchWithCount(ctx context.Context, reqs []*anans
 
 		ids := make([]string, n)
 		buckets := make([]string, n)
+		fps := make([]string, n)
 		prios := make([]int64, n)
 		payloads := make([][]byte, n)
 		for i, item := range chunk {
 			ids[i] = item.id
 			buckets[i] = item.bucketKey
+			fps[i] = item.fingerprint
 			prios[i] = item.priority
 			payloads[i] = item.payload
 		}
 
-		tag, err := f.exec.Exec(ctx, f.pushSQL, f.spider, now, ids, buckets, prios, payloads)
+		tag, err := f.exec.Exec(ctx, f.pushSQL, f.spider, immediateReadyAt, now, ids, buckets, fps, prios, payloads)
 		if err != nil {
 			return inserted, fmt.Errorf("anansi/sql: postgres frontier push: %w", err)
 		}
@@ -201,7 +203,7 @@ func (f *PostgresFrontier) ExtendBatch(ctx context.Context, leases []anansi.Leas
 		ttl = f.defaultLeaseTTL
 	}
 	now := f.nowFn().UTC()
-	leaseUntil := now.Add(ttl)
+	leaseUntil := ceilToMicrosecond(now.Add(ttl))
 
 	var firstErr error
 	for _, lease := range leases {
@@ -281,10 +283,7 @@ func (f *PostgresFrontier) NackBatch(ctx context.Context, decisions []anansi.Nac
 			}
 			continue
 		}
-		readyAt := now
-		if d.Delay > 0 {
-			readyAt = now.Add(d.Delay)
-		}
+		readyAt := resolveNackReadyAt(now, d.Delay)
 
 		var affected int64
 		switch d.Action {
@@ -295,12 +294,14 @@ func (f *PostgresFrontier) NackBatch(ctx context.Context, decisions []anansi.Nac
 			}
 			affected = tag.RowsAffected()
 		case anansi.NackRetry:
-			bk, prio, wire, hasReq, err := prepareNackRetryUpdate(d, f.policy)
+			bk, fp, prio, wire, hasReq, err := prepareNackRetryUpdate(d, f.policy, func() (string, bool) {
+				return f.loadStoredRequestURL(ctx, d.Lease.ID, d.Lease.Token)
+			})
 			if err != nil {
 				return err
 			}
 			if hasReq {
-				tag, err := f.exec.Exec(ctx, f.nackRetryReqSQL, readyAt, bk, prio, wire, now, f.spider, d.Lease.ID, d.Lease.Token)
+				tag, err := f.exec.Exec(ctx, f.nackRetryReqSQL, readyAt, bk, fp, prio, wire, now, f.spider, d.Lease.ID, d.Lease.Token)
 				if err != nil {
 					return fmt.Errorf("anansi/sql: postgres frontier nack retry %q: %w", d.Lease.ID, err)
 				}
@@ -326,6 +327,14 @@ func (f *PostgresFrontier) NackBatch(ctx context.Context, decisions []anansi.Nac
 	return firstErr
 }
 
+func (f *PostgresFrontier) loadStoredRequestURL(ctx context.Context, reqID, token string) (string, bool) {
+	var payload []byte
+	if err := f.exec.QueryRow(ctx, f.loadPayloadSQL, f.spider, reqID, token).Scan(&payload); err != nil {
+		return "", false
+	}
+	return extractRequestURLFromWire(payload)
+}
+
 // CooldownBucket monotonically extends the Mercator cooldown deadline for
 // bucketKey. Empty bucket keys and non-future deadlines are safe no-ops.
 func (f *PostgresFrontier) CooldownBucket(ctx context.Context, bucketKey string, until time.Time) error {
@@ -341,6 +350,7 @@ func (f *PostgresFrontier) CooldownBucket(ctx context.Context, bucketKey string,
 	if !until.After(now) {
 		return nil
 	}
+	until = ceilToMicrosecond(until)
 	if _, err := f.exec.Exec(ctx, f.cooldownSQL, f.spider, bucketKey, until, now); err != nil {
 		return fmt.Errorf("anansi/sql: postgres frontier cooldown bucket %q: %w", bucketKey, err)
 	}

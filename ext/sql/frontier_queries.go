@@ -8,6 +8,7 @@ type postgresFrontierQueries struct {
 	popUpdateSQL      string
 	extendSQL         string
 	ackSQL            string
+	loadPayloadSQL    string
 	nackDeferSQL      string
 	nackRetrySQL      string
 	nackRetryReqSQL   string
@@ -19,11 +20,14 @@ type postgresFrontierQueries struct {
 func newPostgresFrontierQueries(reqT, bktT string) postgresFrontierQueries {
 	return postgresFrontierQueries{
 		pushSQL: fmt.Sprintf(
-			`INSERT INTO %s ("spider", "req_id", "bucket_key", "priority", "state", "ready_at", "lease_token", "lease_until", "deliveries", "failures", "payload", "created_at", "updated_at") `+
-				`SELECT $1, u."req_id", u."bucket_key", u."priority", 0, $2, '', NULL, 0, 0, u."payload", $2, $2 `+
-				`FROM UNNEST($3::text[], $4::text[], $5::bigint[], $6::bytea[]) AS u("req_id", "bucket_key", "priority", "payload") `+
+			`INSERT INTO %s ("spider", "req_id", "bucket_key", "fingerprint", "priority", "state", "ready_at", "lease_token", "lease_until", "deliveries", "failures", "payload", "created_at", "updated_at") `+
+				`SELECT $1, u."req_id", u."bucket_key", u."fingerprint", u."priority", 0, $2, '', NULL, 0, 0, u."payload", $3, $3 `+
+				`FROM UNNEST($4::text[], $5::text[], $6::text[], $7::bigint[], $8::bytea[]) AS u("req_id", "bucket_key", "fingerprint", "priority", "payload") `+
+				`WHERE u."fingerprint" = '' OR NOT EXISTS (`+
+				`SELECT 1 FROM %s AS e WHERE e."spider" = $1 AND e."fingerprint" = u."fingerprint"`+
+				`) `+
 				`ON CONFLICT ("spider", "req_id") DO NOTHING`,
-			reqT,
+			reqT, reqT,
 		),
 		popSelectSQL: fmt.Sprintf(
 			`SELECT r."req_id", r."bucket_key", r."state", r."deliveries", r."failures", r."payload" `+
@@ -49,12 +53,16 @@ func newPostgresFrontierQueries(reqT, bktT string) postgresFrontierQueries {
 			reqT,
 		),
 		extendSQL: fmt.Sprintf(
-			`UPDATE %s SET "lease_until" = $1, "updated_at" = $2 `+
+			`UPDATE %s SET "lease_until" = GREATEST(COALESCE("lease_until", $1), $1), "updated_at" = $2 `+
 				`WHERE "spider" = $3 AND "req_id" = $4 AND "state" = 1 AND "lease_token" = $5`,
 			reqT,
 		),
 		ackSQL: fmt.Sprintf(
 			`DELETE FROM %s WHERE "spider" = $1 AND "req_id" = $2 AND "state" = 1 AND "lease_token" = $3`,
+			reqT,
+		),
+		loadPayloadSQL: fmt.Sprintf(
+			`SELECT "payload" FROM %s WHERE "spider" = $1 AND "req_id" = $2 AND "state" = 1 AND "lease_token" = $3`,
 			reqT,
 		),
 		nackDeferSQL: fmt.Sprintf(
@@ -69,8 +77,8 @@ func newPostgresFrontierQueries(reqT, bktT string) postgresFrontierQueries {
 		),
 		nackRetryReqSQL: fmt.Sprintf(
 			`UPDATE %s SET "state" = 0, "ready_at" = $1, "failures" = "failures" + 1, "lease_token" = '', "lease_until" = NULL, `+
-				`"bucket_key" = $2, "priority" = $3, "payload" = $4, "updated_at" = $5 `+
-				`WHERE "spider" = $6 AND "req_id" = $7 AND "state" = 1 AND "lease_token" = $8`,
+				`"bucket_key" = $2, "fingerprint" = $3, "priority" = $4, "payload" = $5, "updated_at" = $6 `+
+				`WHERE "spider" = $7 AND "req_id" = $8 AND "state" = 1 AND "lease_token" = $9`,
 			reqT,
 		),
 		nackDeadLetterSQL: fmt.Sprintf(
@@ -82,14 +90,15 @@ func newPostgresFrontierQueries(reqT, bktT string) postgresFrontierQueries {
 				`VALUES ($1, $2, $3, $4) `+
 				`ON CONFLICT ("spider", "bucket_key") DO UPDATE `+
 				`SET "cooldown_until" = GREATEST(b."cooldown_until", EXCLUDED."cooldown_until"), `+
-				`"updated_at" = EXCLUDED."updated_at"`,
+				`"updated_at" = EXCLUDED."updated_at" `+
+				`WHERE EXCLUDED."cooldown_until" > b."cooldown_until"`,
 			bktT,
 		),
 		statsSQL: fmt.Sprintf(
 			`SELECT `+
 				`COALESCE(SUM(CASE WHEN "state" = 0 OR ("state" = 1 AND ("lease_until" IS NULL OR "lease_until" <= $2)) THEN 1 ELSE 0 END), 0), `+
 				`COALESCE(SUM(CASE WHEN "state" = 1 AND "lease_until" > $2 THEN 1 ELSE 0 END), 0), `+
-				`COUNT(DISTINCT "bucket_key") `+
+				`COUNT(DISTINCT CASE WHEN "state" = 0 OR ("state" = 1 AND ("lease_until" IS NULL OR "lease_until" <= $2)) THEN "bucket_key" END) `+
 				`FROM %s WHERE "spider" = $1`,
 			reqT,
 		),
@@ -98,10 +107,13 @@ func newPostgresFrontierQueries(reqT, bktT string) postgresFrontierQueries {
 
 type mysqlFrontierQueries struct {
 	pushPfx           string
+	selectActiveFPPfx string
 	popSelectSQL      string
 	popUpdateSQL      string
 	extendSQL         string
+	extendCheckSQL    string
 	ackSQL            string
+	loadPayloadSQL    string
 	nackDeferSQL      string
 	nackRetrySQL      string
 	nackRetryReqSQL   string
@@ -113,7 +125,11 @@ type mysqlFrontierQueries struct {
 func newMySQLFrontierQueries(reqT, bktT string) mysqlFrontierQueries {
 	return mysqlFrontierQueries{
 		pushPfx: fmt.Sprintf(
-			"INSERT IGNORE INTO %s (`spider`, `req_id`, `bucket_key`, `priority`, `state`, `ready_at`, `lease_token`, `lease_until`, `deliveries`, `failures`, `payload`, `created_at`, `updated_at`) VALUES ",
+			"INSERT IGNORE INTO %s (`spider`, `req_id`, `bucket_key`, `fingerprint`, `priority`, `state`, `ready_at`, `lease_token`, `lease_until`, `deliveries`, `failures`, `payload`, `created_at`, `updated_at`) VALUES ",
+			reqT,
+		),
+		selectActiveFPPfx: fmt.Sprintf(
+			"SELECT `fingerprint` FROM %s WHERE `spider` = ? AND `fingerprint` IN (",
 			reqT,
 		),
 		popSelectSQL: fmt.Sprintf(
@@ -139,12 +155,20 @@ func newMySQLFrontierQueries(reqT, bktT string) mysqlFrontierQueries {
 			reqT,
 		),
 		extendSQL: fmt.Sprintf(
-			"UPDATE %s SET `lease_until` = ?, `updated_at` = ? "+
+			"UPDATE %s SET `lease_until` = GREATEST(COALESCE(`lease_until`, CAST(? AS DATETIME(6))), CAST(? AS DATETIME(6))), `updated_at` = ? "+
 				"WHERE `spider` = ? AND `req_id` = ? AND `state` = 1 AND `lease_token` = ?",
+			reqT,
+		),
+		extendCheckSQL: fmt.Sprintf(
+			"SELECT 1 FROM %s WHERE `spider` = ? AND `req_id` = ? AND `state` = 1 AND `lease_token` = ?",
 			reqT,
 		),
 		ackSQL: fmt.Sprintf(
 			"DELETE FROM %s WHERE `spider` = ? AND `req_id` = ? AND `state` = 1 AND `lease_token` = ?",
+			reqT,
+		),
+		loadPayloadSQL: fmt.Sprintf(
+			"SELECT `payload` FROM %s WHERE `spider` = ? AND `req_id` = ? AND `state` = 1 AND `lease_token` = ?",
 			reqT,
 		),
 		nackDeferSQL: fmt.Sprintf(
@@ -159,7 +183,7 @@ func newMySQLFrontierQueries(reqT, bktT string) mysqlFrontierQueries {
 		),
 		nackRetryReqSQL: fmt.Sprintf(
 			"UPDATE %s SET `state` = 0, `ready_at` = ?, `failures` = `failures` + 1, `lease_token` = '', `lease_until` = NULL, "+
-				"`bucket_key` = ?, `priority` = ?, `payload` = ?, `updated_at` = ? "+
+				"`bucket_key` = ?, `fingerprint` = ?, `priority` = ?, `payload` = ?, `updated_at` = ? "+
 				"WHERE `spider` = ? AND `req_id` = ? AND `state` = 1 AND `lease_token` = ?",
 			reqT,
 		),
@@ -169,17 +193,17 @@ func newMySQLFrontierQueries(reqT, bktT string) mysqlFrontierQueries {
 		),
 		cooldownSQL: fmt.Sprintf(
 			"INSERT INTO %s (`spider`, `bucket_key`, `cooldown_until`, `updated_at`) "+
-				"VALUES (?, ?, ?, ?) AS incoming "+
+				"VALUES (?, ?, ?, ?) "+
 				"ON DUPLICATE KEY UPDATE "+
-				"`updated_at` = IF(incoming.`cooldown_until` > `cooldown_until`, incoming.`updated_at`, `updated_at`), "+
-				"`cooldown_until` = GREATEST(`cooldown_until`, incoming.`cooldown_until`)",
+				"`updated_at` = IF(CAST(? AS DATETIME(6)) > `cooldown_until`, CAST(? AS DATETIME(6)), `updated_at`), "+
+				"`cooldown_until` = GREATEST(`cooldown_until`, CAST(? AS DATETIME(6)))",
 			bktT,
 		),
 		statsSQL: fmt.Sprintf(
 			"SELECT "+
 				"COALESCE(SUM(CASE WHEN `state` = 0 OR (`state` = 1 AND (`lease_until` IS NULL OR `lease_until` <= ?)) THEN 1 ELSE 0 END), 0), "+
 				"COALESCE(SUM(CASE WHEN `state` = 1 AND `lease_until` > ? THEN 1 ELSE 0 END), 0), "+
-				"COUNT(DISTINCT `bucket_key`) "+
+				"COUNT(DISTINCT CASE WHEN `state` = 0 OR (`state` = 1 AND (`lease_until` IS NULL OR `lease_until` <= ?)) THEN `bucket_key` END) "+
 				"FROM %s WHERE `spider` = ?",
 			reqT,
 		),

@@ -15,6 +15,24 @@ const (
 	defaultFrontierLeaseTTL = 30 * time.Second
 )
 
+// immediateReadyAt is the sentinel ready_at timestamp written for immediately
+// eligible Frontier rows (PushBatch and non-delayed NackBatch). Using Unix
+// epoch avoids wall-clock/NTP skew and PopParams{Now} mismatches.
+var immediateReadyAt = time.Unix(0, 0).UTC()
+
+// ceilToMicrosecond rounds t upward to the next microsecond boundary in UTC
+// when t has sub-microsecond nanoseconds, leaving exact microsecond timestamps
+// unchanged. Both PostgreSQL TIMESTAMPTZ and MySQL DATETIME(6) truncate
+// sub-microsecond nanoseconds; ceiling future deadlines prevents premature
+// expiry on read-back.
+func ceilToMicrosecond(t time.Time) time.Time {
+	u := t.UTC()
+	if rem := u.Nanosecond() % int(time.Microsecond); rem != 0 {
+		u = u.Add(time.Microsecond - time.Duration(rem))
+	}
+	return u
+}
+
 // FrontierOption configures PostgresFrontier and MySQLFrontier.
 type FrontierOption func(*frontierConfig)
 
@@ -111,14 +129,17 @@ func resolveFrontierConfig(dialect Dialect, spider string, opts ...FrontierOptio
 }
 
 type preparedFrontierReq struct {
-	id        string
-	bucketKey string
-	priority  int64
-	payload   []byte
+	id          string
+	bucketKey   string
+	fingerprint string
+	priority    int64
+	payload     []byte
 }
 
 func prepareFrontierPushBatch(reqs []*anansi.Request, policy anansi.PolicyProvider) ([]preparedFrontierReq, error) {
 	out := make([]preparedFrontierReq, 0, len(reqs))
+	seenIDs := make(map[string]struct{}, len(reqs))
+	seenFPs := make(map[string]struct{}, len(reqs))
 	for _, r := range reqs {
 		if r == nil {
 			continue
@@ -127,17 +148,38 @@ func prepareFrontierPushBatch(reqs []*anansi.Request, policy anansi.PolicyProvid
 		if cp.ID == "" {
 			cp.ID = uuid.NewV7().String()
 		}
+		var fp string
+		if cp.FilterRepeat {
+			var err error
+			fp, err = cp.Fingerprint()
+			if err != nil {
+				return nil, fmt.Errorf("anansi/sql: fingerprint frontier request %q: %w", cp.ID, err)
+			}
+		}
+		if _, dupID := seenIDs[cp.ID]; dupID {
+			continue
+		}
+		if fp != "" {
+			if _, dupFP := seenFPs[fp]; dupFP {
+				continue
+			}
+		}
 		bk := anansi.ResolveBucketKey(cp, policy)
 		cp.BucketKey = bk
 		wire, err := anansi.MarshalWire(cp)
 		if err != nil {
 			return nil, fmt.Errorf("anansi/sql: marshal frontier request %q: %w", cp.ID, err)
 		}
+		seenIDs[cp.ID] = struct{}{}
+		if fp != "" {
+			seenFPs[fp] = struct{}{}
+		}
 		out = append(out, preparedFrontierReq{
-			id:        cp.ID,
-			bucketKey: bk,
-			priority:  int64(cp.Priority),
-			payload:   wire,
+			id:          cp.ID,
+			bucketKey:   bk,
+			fingerprint: fp,
+			priority:    int64(cp.Priority),
+			payload:     wire,
 		})
 	}
 	return out, nil
@@ -202,23 +244,67 @@ func resolvePopTiming(params anansi.PopParams, nowFn func() time.Time, defaultTT
 	if ttl <= 0 {
 		ttl = defaultTTL
 	}
-	return now, now.Add(ttl)
+	return now, ceilToMicrosecond(now.Add(ttl))
+}
+
+func resolveNackReadyAt(now time.Time, delay time.Duration) time.Time {
+	if delay <= 0 {
+		return immediateReadyAt
+	}
+	return ceilToMicrosecond(now.Add(delay))
+}
+
+func extractRequestURLFromWire(payload []byte) (string, bool) {
+	if len(payload) == 0 {
+		return "", false
+	}
+	req, err := anansi.UnmarshalWire[*anansi.Request](payload)
+	if err != nil || req == nil {
+		return "", false
+	}
+	return req.URL, true
 }
 
 func prepareNackRetryUpdate(
 	d anansi.NackDecision,
 	policy anansi.PolicyProvider,
-) (bucketKey string, priority int64, payload []byte, hasReq bool, err error) {
+	loadOrigURL func() (string, bool),
+) (bucketKey, fingerprint string, priority int64, payload []byte, hasReq bool, err error) {
 	if d.Lease.Request == nil {
-		return "", 0, nil, false, nil
+		return "", "", 0, nil, false, nil
 	}
 	cp := d.Lease.Request.CloneForAttempt()
 	cp.ID = d.Lease.ID
-	bk := anansi.ResolveBucketKey(cp, policy)
-	cp.BucketKey = bk
+
+	switch {
+	case cp.BucketKey == "":
+		cp.BucketKey = anansi.ResolveBucketKey(cp, policy)
+	case cp.BucketKey == d.Lease.BucketKey:
+		// Detect callers who cloned Lease.Request and mutated URL while leaving
+		// the inherited BucketKey intact, without clobbering an explicit custom
+		// BucketKey when the URL is unchanged (matching MemoryFrontier/Redis).
+		probe := *cp
+		probe.BucketKey = ""
+		if candidateBK := anansi.ResolveBucketKey(&probe, policy); candidateBK != d.Lease.BucketKey {
+			if loadOrigURL != nil {
+				if origURL, ok := loadOrigURL(); ok && origURL != cp.URL {
+					cp.BucketKey = candidateBK
+				}
+			}
+		}
+	}
+
+	var fp string
+	if cp.FilterRepeat {
+		fp, err = cp.Fingerprint()
+		if err != nil {
+			return "", "", 0, nil, false, fmt.Errorf("anansi/sql: fingerprint retry request %q: %w", d.Lease.ID, err)
+		}
+	}
+
 	wire, err := anansi.MarshalWire(cp)
 	if err != nil {
-		return "", 0, nil, false, fmt.Errorf("anansi/sql: marshal retry request %q: %w", d.Lease.ID, err)
+		return "", "", 0, nil, false, fmt.Errorf("anansi/sql: marshal retry request %q: %w", d.Lease.ID, err)
 	}
-	return bk, int64(cp.Priority), wire, true, nil
+	return cp.BucketKey, fp, int64(cp.Priority), wire, true, nil
 }

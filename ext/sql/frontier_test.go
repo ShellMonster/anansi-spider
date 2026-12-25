@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/ShellMonster/anansi-spider/anansi"
+	"github.com/ShellMonster/anansi-spider/testkit"
+	"github.com/go-sql-driver/mysql"
 )
 
 type staticBucketPolicy struct {
@@ -45,14 +47,19 @@ func TestEnsureFrontierSchemas(t *testing.T) {
 	}
 	for _, want := range []string{
 		`PRIMARY KEY ("spider", "req_id")`,
-		`("spider", "state", "ready_at", "priority", "seq")`,
+		`"fingerprint" TEXT        NOT NULL DEFAULT ''`,
+		`("spider", "priority", "ready_at", "seq")`,
 		`("spider", "state", "lease_until")`,
+		`("spider", "fingerprint")`,
 		`("spider", "bucket_key")`,
 		`PRIMARY KEY ("spider", "bucket_key")`,
 	} {
 		if !strings.Contains(joinedPG.String(), want) {
 			t.Fatalf("PG frontier DDL missing %s", want)
 		}
+	}
+	if strings.Contains(joinedPG.String(), `("spider", "state", "ready_at", "priority", "seq")`) {
+		t.Fatalf("PG frontier DDL must not retain filesort-inducing ready index")
 	}
 	if err := EnsurePostgresFrontierSchema(ctx, nil); err == nil {
 		t.Fatal("expected error for nil PG executor")
@@ -67,13 +74,18 @@ func TestEnsureFrontierSchemas(t *testing.T) {
 	}
 	for _, want := range []string{
 		"PRIMARY KEY (`spider`, `req_id`)",
-		"(`spider`, `state`, `ready_at`, `priority`, `seq`)",
+		"`fingerprint` VARCHAR(128)     NOT NULL DEFAULT ''",
+		"(`spider`, `priority`, `ready_at`, `seq`)",
 		"(`spider`, `state`, `lease_until`)",
+		"(`spider`, `fingerprint`)",
 		"(`spider`, `bucket_key`)",
 	} {
 		if !strings.Contains(myExec.execs[0].SQL, want) {
 			t.Fatalf("MySQL frontier requests DDL missing %s", want)
 		}
+	}
+	if strings.Contains(myExec.execs[0].SQL, "(`spider`, `state`, `ready_at`, `priority`, `seq`)") {
+		t.Fatalf("MySQL frontier DDL must not retain filesort-inducing ready index")
 	}
 	if !strings.Contains(myExec.execs[1].SQL, "PRIMARY KEY (`spider`, `bucket_key`)") {
 		t.Fatalf("MySQL frontier buckets DDL missing PK: %s", myExec.execs[1].SQL)
@@ -107,7 +119,22 @@ func TestFrontier_ConstructorValidation(t *testing.T) {
 		t.Fatalf("MySQL bad buckets table err = %v, want ErrInvalidIdentifier", err)
 	}
 
-	// Verify MySQL popUpdateSQL evaluates failures BEFORE setting state = 1.
+	pgF, err := NewPostgresFrontier(&fakePGExec{}, "shop",
+		WithFrontierTable("crawl.reqs"),
+		WithFrontierBucketsTable("crawl.bkts"),
+	)
+	if err != nil {
+		t.Fatalf("NewPostgresFrontier custom tables: %v", err)
+	}
+	if !strings.Contains(pgF.cooldownSQL, `WHERE EXCLUDED."cooldown_until" > b."cooldown_until"`) {
+		t.Fatalf("PG cooldownSQL missing conditional WHERE guard: %s", pgF.cooldownSQL)
+	}
+	if !strings.Contains(pgF.extendSQL, `GREATEST(COALESCE("lease_until", $1), $1)`) {
+		t.Fatalf("PG extendSQL missing monotonic GREATEST: %s", pgF.extendSQL)
+	}
+
+	// Verify MySQL popUpdateSQL evaluates failures BEFORE setting state = 1,
+	// cooldownSQL uses CAST(? AS DATETIME(6)), and extendSQL is monotonic.
 	myF, err := NewMySQLFrontier(&fakeSQLExec{}, "shop",
 		WithFrontierTable("crawl.reqs"),
 		WithFrontierBucketsTable("crawl.bkts"),
@@ -122,6 +149,40 @@ func TestFrontier_ConstructorValidation(t *testing.T) {
 	if !strings.Contains(myF.popSelectSQL, "`crawl`.`reqs`") || !strings.Contains(myF.popSelectSQL, "`crawl`.`bkts`") {
 		t.Fatalf("MySQL custom table names not quoted properly: %s", myF.popSelectSQL)
 	}
+	if strings.Contains(myF.cooldownSQL, "AS incoming") || strings.Contains(myF.cooldownSQL, "VALUES(") {
+		t.Fatalf("MySQL cooldownSQL must avoid AS incoming and VALUES(): %s", myF.cooldownSQL)
+	}
+	if !strings.Contains(myF.cooldownSQL, "CAST(? AS DATETIME(6))") {
+		t.Fatalf("MySQL cooldownSQL missing CAST(? AS DATETIME(6)): %s", myF.cooldownSQL)
+	}
+	if !strings.Contains(myF.extendSQL, "GREATEST(COALESCE(`lease_until`, CAST(? AS DATETIME(6))), CAST(? AS DATETIME(6)))") {
+		t.Fatalf("MySQL extendSQL missing monotonic GREATEST: %s", myF.extendSQL)
+	}
+}
+
+func TestFrontier_TestkitConformance(t *testing.T) {
+	t.Run("Postgres", func(t *testing.T) {
+		testkit.RunFrontierConformance(t, func(t *testing.T) anansi.Frontier {
+			t.Helper()
+			db := newMemFrontierDB()
+			f, err := NewPostgresFrontier(&statefulPGFrontierExec{db: db}, "conformance")
+			if err != nil {
+				t.Fatalf("NewPostgresFrontier: %v", err)
+			}
+			return f
+		})
+	})
+	t.Run("MySQL", func(t *testing.T) {
+		testkit.RunFrontierConformance(t, func(t *testing.T) anansi.Frontier {
+			t.Helper()
+			db := newMemFrontierDB()
+			f, err := NewMySQLFrontier(&statefulMySQLFrontierExec{db: db, clientFoundRowsFalse: true}, "conformance")
+			if err != nil {
+				t.Fatalf("NewMySQLFrontier: %v", err)
+			}
+			return f
+		})
+	})
 }
 
 func TestFrontier_Conformance(t *testing.T) {
@@ -144,7 +205,7 @@ func TestFrontier_Conformance(t *testing.T) {
 			name: "MySQL",
 			build: func(t *testing.T, db *memFrontierDB, spider string, opts ...FrontierOption) sqlFrontierUnderTest {
 				t.Helper()
-				f, err := NewMySQLFrontier(&statefulMySQLFrontierExec{db: db}, spider, opts...)
+				f, err := NewMySQLFrontier(&statefulMySQLFrontierExec{db: db, clientFoundRowsFalse: true}, spider, opts...)
 				if err != nil {
 					t.Fatalf("NewMySQLFrontier: %v", err)
 				}
@@ -480,13 +541,18 @@ func TestFrontier_Conformance(t *testing.T) {
 					t.Fatalf("Stats(initial) = (%+v, %v), want Ready=3 InFlight=0 Buckets=2", st, err)
 				}
 
-				// Cooldown "slow" for 30s; shorter 5s cooldown must NOT shorten it; past cooldown is no-op.
+				// Cooldown "slow" for 30s; shorter 5s cooldown must NOT shorten it or overwrite updated_at; past cooldown is no-op.
 				cooldownEnd := now.Add(30 * time.Second)
 				if err := f.CooldownBucket(ctx, "slow", cooldownEnd); err != nil {
 					t.Fatalf("CooldownBucket(30s): %v", err)
 				}
+				now = now.Add(2 * time.Second)
 				if err := f.CooldownBucket(ctx, "slow", now.Add(5*time.Second)); err != nil {
 					t.Fatalf("CooldownBucket(shorter): %v", err)
+				}
+				bRow, ok := db.bucketRow("shop", "slow")
+				if !ok || !bRow.cooldownUntil.Equal(cooldownEnd) || bRow.updatedAt.Equal(now) {
+					t.Fatalf("shorter CooldownBucket altered row: %+v", bRow)
 				}
 				if err := f.CooldownBucket(ctx, "fast", now.Add(-time.Second)); err != nil {
 					t.Fatalf("CooldownBucket(past): %v", err)
@@ -503,10 +569,10 @@ func TestFrontier_Conformance(t *testing.T) {
 					}
 				}
 
-				// Stats while fast is in-flight: Ready=1, InFlight=2, Buckets=2.
+				// Stats while fast is exclusively in-flight: Ready=1, InFlight=2, Buckets=1 (only slow has ready rows).
 				st, err = f.Stats(ctx)
-				if err != nil || st.Ready != 1 || st.InFlight != 2 || st.Buckets != 2 {
-					t.Fatalf("Stats(inflight) = (%+v, %v), want Ready=1 InFlight=2 Buckets=2", st, err)
+				if err != nil || st.Ready != 1 || st.InFlight != 2 || st.Buckets != 1 {
+					t.Fatalf("Stats(inflight) = (%+v, %v), want Ready=1 InFlight=2 Buckets=1", st, err)
 				}
 
 				// Advance 15s: fast leases expire -> Stats counts expired state=1 as Ready!
@@ -656,6 +722,192 @@ func TestFrontier_Conformance(t *testing.T) {
 					t.Fatalf("final Stats = (%+v, %v), want drained", st, err)
 				}
 			})
+
+			t.Run("SubMicrosecondDeadlinesAndMonotonicExtend", func(t *testing.T) {
+				ctx := context.Background()
+				db := newMemFrontierDB()
+				now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+				f := b.build(t, db, "micro", WithFrontierClock(func() time.Time { return now }))
+
+				req := anansi.NewRequest("https://micro.example.com/1", anansi.WithBucketKey("micro-bkt"))
+				if err := f.PushBatch(ctx, []*anansi.Request{req}); err != nil {
+					t.Fatalf("PushBatch: %v", err)
+				}
+
+				// 1. Sub-microsecond LeaseTTL (500ns) must ceiling to +1us and stay in-flight at now.
+				leases, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1, LeaseTTL: 500 * time.Nanosecond})
+				if err != nil || len(leases) != 1 {
+					t.Fatalf("PopBatch(500ns): (%d, %v)", len(leases), err)
+				}
+				if again, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1}); err != nil || len(again) != 0 {
+					t.Fatalf("500ns lease expired prematurely: (%d, %v)", len(again), err)
+				}
+
+				// 2. Extend to 30s, then attempt shorter 500ns extend at the same instant:
+				//    monotonic GREATEST must preserve the 30s lease AND not falsely return ErrLeaseLost!
+				if err := f.ExtendBatch(ctx, leases, 30*time.Second); err != nil {
+					t.Fatalf("ExtendBatch(30s): %v", err)
+				}
+				if err := f.ExtendBatch(ctx, leases, 500*time.Nanosecond); err != nil {
+					t.Fatalf("ExtendBatch(shorter 500ns) = %v, want nil", err)
+				}
+				now = now.Add(20 * time.Second)
+				if again, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1}); err != nil || len(again) != 0 {
+					t.Fatalf("shorter ExtendBatch shortened 30s lease: (%d, %v)", len(again), err)
+				}
+
+				// 3. Sub-microsecond NackDefer Delay (500ns) must not become eligible at now.
+				if err := f.NackBatch(ctx, []anansi.NackDecision{{
+					Lease:  leases[0],
+					Action: anansi.NackDefer,
+					Delay:  500 * time.Nanosecond,
+				}}); err != nil {
+					t.Fatalf("NackDefer(500ns): %v", err)
+				}
+				if early, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1}); err != nil || len(early) != 0 {
+					t.Fatalf("500ns NackDefer popped prematurely: (%d, %v)", len(early), err)
+				}
+				now = now.Add(time.Microsecond)
+
+				// 4. Sub-microsecond CooldownBucket (500ns) must block PopBatch at now.
+				if err := f.CooldownBucket(ctx, "micro-bkt", now.Add(500*time.Nanosecond)); err != nil {
+					t.Fatalf("CooldownBucket(500ns): %v", err)
+				}
+				if cooled, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1}); err != nil || len(cooled) != 0 {
+					t.Fatalf("500ns CooldownBucket expired prematurely: (%d, %v)", len(cooled), err)
+				}
+				now = now.Add(time.Microsecond)
+				ready, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1, LeaseTTL: time.Second})
+				if err != nil || len(ready) != 1 {
+					t.Fatalf("PopBatch after 1us cooldown: (%d, %v)", len(ready), err)
+				}
+				if err := f.AckBatch(ctx, ready); err != nil {
+					t.Fatalf("AckBatch: %v", err)
+				}
+			})
+
+			t.Run("FilterRepeatToggle_CustomBucketPreservation_AndFingerprintErrors", func(t *testing.T) {
+				ctx := context.Background()
+				db := newMemFrontierDB()
+				f := b.build(t, db, "fp")
+
+				// Invalid URL with FilterRepeat=true propagates Fingerprint() error.
+				badReq := anansi.NewRequest("://bad url")
+				if _, err := f.PushBatchWithCount(ctx, []*anansi.Request{badReq}); err == nil {
+					t.Fatal("expected Fingerprint() error for invalid URL")
+				}
+
+				// FilterRepeat=false allows duplicate URLs with distinct req_ids.
+				r1 := anansi.NewRequest("https://repeat.example.com/same", anansi.WithFilterRepeat(false), anansi.WithBucketKey("custom-bkt"))
+				r2 := anansi.NewRequest("https://repeat.example.com/same", anansi.WithFilterRepeat(false), anansi.WithBucketKey("custom-bkt"))
+				n, err := f.PushBatchWithCount(ctx, []*anansi.Request{r1, r2})
+				if err != nil || n != 2 {
+					t.Fatalf("PushBatchWithCount(FilterRepeat=false) = (%d, %v), want (2, nil)", n, err)
+				}
+
+				// NackRetry with unchanged URL must preserve explicit custom BucketKey.
+				leases, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1, LeaseTTL: 5 * time.Second})
+				if err != nil || len(leases) != 1 {
+					t.Fatalf("PopBatch: (%d, %v)", len(leases), err)
+				}
+				mutSameURL := leases[0].Request.CloneForAttempt()
+				mutSameURL.Priority = -10
+				leases[0].Request = mutSameURL
+				if err := f.NackBatch(ctx, []anansi.NackDecision{{Lease: leases[0], Action: anansi.NackRetry}}); err != nil {
+					t.Fatalf("NackRetry(same URL): %v", err)
+				}
+				repop, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1, LeaseTTL: 5 * time.Second})
+				if err != nil || len(repop) != 1 || repop[0].BucketKey != "custom-bkt" {
+					t.Fatalf("custom BucketKey clobbered on same-URL NackRetry: %+v err=%v", repop, err)
+				}
+				if err := f.AckBatch(ctx, repop); err != nil {
+					t.Fatalf("AckBatch: %v", err)
+				}
+			})
 		})
+	}
+}
+
+func TestMySQLFrontier_ClientFoundRowsFalse_PushSort_AndDeadlockRetry(t *testing.T) {
+	ctx := context.Background()
+	db := newMemFrontierDB()
+	exec := &statefulMySQLFrontierExec{db: db, clientFoundRowsFalse: true}
+	now := time.Date(2026, 12, 25, 15, 0, 0, 0, time.UTC)
+	f, err := NewMySQLFrontier(exec, "my-extra", WithFrontierClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatalf("NewMySQLFrontier: %v", err)
+	}
+
+	// 1. Multi-row push sorts rows by req_id ascending to prevent lock-order inversions.
+	rZ := anansi.NewRequest("https://sort.example.com/z", anansi.WithID("z-3"))
+	rA := anansi.NewRequest("https://sort.example.com/a", anansi.WithID("a-1"))
+	rM := anansi.NewRequest("https://sort.example.com/m", anansi.WithID("m-2"))
+	n, err := f.PushBatchWithCount(ctx, []*anansi.Request{rZ, rA, rM})
+	if err != nil || n != 3 {
+		t.Fatalf("PushBatchWithCount = (%d, %v), want (3, nil)", n, err)
+	}
+	wantOrder := []string{"a-1", "m-2", "z-3"}
+	if len(db.lastPushIDs) != 3 || db.lastPushIDs[0] != wantOrder[0] || db.lastPushIDs[1] != wantOrder[1] || db.lastPushIDs[2] != wantOrder[2] {
+		t.Fatalf("MySQL push req_id order = %v, want %v", db.lastPushIDs, wantOrder)
+	}
+
+	// 2. clientFoundRows=false: unchanged lease_until + updated_at returns 0 affected rows,
+	//    triggers extendCheckSQL, and succeeds while stale token still returns ErrLeaseLost.
+	leases, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1, LeaseTTL: 30 * time.Second})
+	if err != nil || len(leases) != 1 {
+		t.Fatalf("PopBatch: (%d, %v)", len(leases), err)
+	}
+	beforeChecks := db.extendChecks
+	if err := f.ExtendBatch(ctx, leases, 10*time.Second); err != nil {
+		t.Fatalf("ExtendBatch(unchanged under clientFoundRows=false) = %v, want nil", err)
+	}
+	if db.extendChecks != beforeChecks+1 {
+		t.Fatalf("expected extendCheckSQL verification call, got delta=%d", db.extendChecks-beforeChecks)
+	}
+	stale := leases[0]
+	stale.Token = "wrong-token"
+	if err := f.ExtendBatch(ctx, []anansi.Lease{stale}, 10*time.Second); !errors.Is(err, anansi.ErrLeaseLost) {
+		t.Fatalf("ExtendBatch(stale under clientFoundRows=false) = %v, want ErrLeaseLost", err)
+	}
+
+	// 3. Transient InnoDB deadlock (1213) / lock-wait timeout (1205) retries succeed across all write/tx ops.
+	deadlockErr := &mysql.MySQLError{Number: mysqlErrLockDeadlock, Message: "Deadlock found"}
+	lockWaitErr := &mysql.MySQLError{Number: mysqlErrLockWaitTimeout, Message: "Lock wait timeout"}
+
+	// PushBatchWithCount (with FilterRepeat=true tx path)
+	exec.failErr = []error{deadlockErr}
+	if n, err := f.PushBatchWithCount(ctx, []*anansi.Request{anansi.NewRequest("https://retry.example.com/fp")}); err != nil || n != 1 {
+		t.Fatalf("PushBatchWithCount(fp) after 1213 = (%d, %v), want (1, nil)", n, err)
+	}
+	// PushBatchWithCount (with FilterRepeat=false non-tx path)
+	exec.failErr = []error{lockWaitErr}
+	if n, err := f.PushBatchWithCount(ctx, []*anansi.Request{anansi.NewRequest("https://retry.example.com/nofp", anansi.WithFilterRepeat(false))}); err != nil || n != 1 {
+		t.Fatalf("PushBatchWithCount(nofp) after 1205 = (%d, %v), want (1, nil)", n, err)
+	}
+	// PopBatch
+	exec.failErr = []error{deadlockErr}
+	popped, err := f.PopBatch(ctx, anansi.PopParams{Limit: 1, LeaseTTL: 5 * time.Second})
+	if err != nil || len(popped) != 1 {
+		t.Fatalf("PopBatch after 1213 = (%d, %v), want (1, nil)", len(popped), err)
+	}
+	// ExtendBatch
+	exec.failErr = []error{lockWaitErr}
+	if err := f.ExtendBatch(ctx, popped, 10*time.Second); err != nil {
+		t.Fatalf("ExtendBatch after 1205: %v", err)
+	}
+	// NackBatch
+	exec.failErr = []error{deadlockErr}
+	if err := f.NackBatch(ctx, []anansi.NackDecision{{Lease: popped[0], Action: anansi.NackDefer}}); err != nil {
+		t.Fatalf("NackBatch after 1213: %v", err)
+	}
+	// AckBatch
+	exec.failErr = []error{lockWaitErr}
+	if err := f.AckBatch(ctx, leases); err != nil {
+		t.Fatalf("AckBatch after 1205: %v", err)
+	}
+	// CooldownBucket
+	exec.failErr = []error{deadlockErr}
+	if err := f.CooldownBucket(ctx, "retry-bkt", now.Add(time.Minute)); err != nil {
+		t.Fatalf("CooldownBucket after 1213: %v", err)
 	}
 }

@@ -66,7 +66,7 @@ func normalizeSpiderName(spider string) string {
 }
 
 func normalizeCooldownHost(host string) string {
-	return strings.ToLower(strings.TrimSpace(host))
+	return anansi.CanonicalHost(host)
 }
 
 func checkClosedContext(ctx context.Context, closed *atomic.Bool, closedErr error) (context.Context, error) {
@@ -139,7 +139,8 @@ func NewPostgresCooldownStore(exec PGQueryExecutor, spider string, opts ...Coold
 				`VALUES ($1, $2, $3, $4) `+
 				`ON CONFLICT ("spider", "host") DO UPDATE `+
 				`SET "cooldown_until" = GREATEST(t."cooldown_until", EXCLUDED."cooldown_until"), `+
-				`"updated_at" = EXCLUDED."updated_at"`,
+				`"updated_at" = EXCLUDED."updated_at" `+
+				`WHERE EXCLUDED."cooldown_until" > t."cooldown_until"`,
 			quotedTable,
 		),
 		clearSQL: fmt.Sprintf(
@@ -192,6 +193,7 @@ func (s *PostgresCooldownStore) SetCooldown(ctx context.Context, host string, un
 	if !until.After(now) {
 		return nil
 	}
+	until = ceilToMicrosecond(until)
 	if _, err := s.exec.Exec(ctx, s.setSQL, s.spider, normHost, until, now); err != nil {
 		return fmt.Errorf("anansi/sql: postgres set cooldown %q: %w", normHost, err)
 	}
@@ -258,13 +260,15 @@ func NewMySQLCooldownStore(exec SQLExecutor, spider string, opts ...CooldownStor
 			quotedTable,
 		),
 		// Assign updated_at before cooldown_until because MySQL evaluates
-		// ON DUPLICATE KEY UPDATE assignments left-to-right.
+		// ON DUPLICATE KEY UPDATE assignments left-to-right. Parameterized
+		// CAST(? AS DATETIME(6)) avoids both MySQL 8.0.19+ AS alias and
+		// deprecated VALUES() across MySQL 8.0+, MariaDB 10.6+, and TiDB.
 		setSQL: fmt.Sprintf(
 			"INSERT INTO %s (`spider`, `host`, `cooldown_until`, `updated_at`) "+
-				"VALUES (?, ?, ?, ?) AS incoming "+
+				"VALUES (?, ?, ?, ?) "+
 				"ON DUPLICATE KEY UPDATE "+
-				"`updated_at` = IF(incoming.`cooldown_until` > `cooldown_until`, incoming.`updated_at`, `updated_at`), "+
-				"`cooldown_until` = GREATEST(`cooldown_until`, incoming.`cooldown_until`)",
+				"`updated_at` = IF(CAST(? AS DATETIME(6)) > `cooldown_until`, CAST(? AS DATETIME(6)), `updated_at`), "+
+				"`cooldown_until` = GREATEST(`cooldown_until`, CAST(? AS DATETIME(6)))",
 			quotedTable,
 		),
 		clearSQL: fmt.Sprintf(
@@ -321,7 +325,11 @@ func (s *MySQLCooldownStore) SetCooldown(ctx context.Context, host string, until
 	if !until.After(now) {
 		return nil
 	}
-	if _, err := s.exec.ExecContext(ctx, s.setSQL, s.spider, normHost, until, now); err != nil {
+	until = ceilToMicrosecond(until)
+	if err := retryDefaultMySQLDeadlock(ctx, func() error {
+		_, execErr := s.exec.ExecContext(ctx, s.setSQL, s.spider, normHost, until, now, until, now, until)
+		return execErr
+	}); err != nil {
 		return fmt.Errorf("anansi/sql: mysql set cooldown %q: %w", normHost, err)
 	}
 	return nil
@@ -337,7 +345,10 @@ func (s *MySQLCooldownStore) ClearCooldown(ctx context.Context, host string) err
 	if normHost == "" {
 		return nil
 	}
-	if _, err := s.exec.ExecContext(ctx, s.clearSQL, s.spider, normHost); err != nil {
+	if err := retryDefaultMySQLDeadlock(ctx, func() error {
+		_, execErr := s.exec.ExecContext(ctx, s.clearSQL, s.spider, normHost)
+		return execErr
+	}); err != nil {
 		return fmt.Errorf("anansi/sql: mysql clear cooldown %q: %w", normHost, err)
 	}
 	return nil

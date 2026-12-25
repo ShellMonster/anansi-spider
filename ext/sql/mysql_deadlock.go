@@ -49,6 +49,20 @@ func isMySQLDeadlockError(err error) bool {
 }
 
 func (p *MySQLPipeline) retryMySQLDeadlock(ctx context.Context, op func() error) error {
+	return retryMySQLDeadlock(ctx, p.cfg.MaxDeadlockRetries, p.cfg.DeadlockBaseBackoff, op)
+}
+
+func retryDefaultMySQLDeadlock(ctx context.Context, op func() error) error {
+	return retryMySQLDeadlock(ctx, DefaultMySQLMaxDeadlockRetries, DefaultMySQLDeadlockBaseBackoff, op)
+}
+
+func retryMySQLDeadlock(ctx context.Context, maxRetries int, baseBackoff time.Duration, op func() error) error {
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	if baseBackoff <= 0 {
+		baseBackoff = DefaultMySQLDeadlockBaseBackoff
+	}
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -57,10 +71,10 @@ func (p *MySQLPipeline) retryMySQLDeadlock(ctx context.Context, op func() error)
 		if err == nil {
 			return nil
 		}
-		if attempt >= p.cfg.MaxDeadlockRetries || !isMySQLDeadlockError(err) {
+		if attempt >= maxRetries || !isMySQLDeadlockError(err) {
 			return err
 		}
-		step := anansi.ExponentialBackoff(p.cfg.DeadlockBaseBackoff, p.cfg.DeadlockBaseBackoff<<3, attempt)
+		step := anansi.ExponentialBackoff(baseBackoff, baseBackoff<<3, attempt)
 		delay := step
 		if half := step / 2; half > 0 {
 			delay = half + time.Duration(rand.Int64N(int64(step)))
